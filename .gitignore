@@ -1,0 +1,14 @@
+# Python / backend
+.venv/
+__pycache__/
+*.pyc
+
+# Node / TypeScript / frontend
+node_modules/
+dist/
+
+# Docker / env
+.env
+
+# OS / editor
+.DS_Store
