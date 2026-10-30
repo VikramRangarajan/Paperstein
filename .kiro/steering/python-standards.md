@@ -17,7 +17,8 @@ Applies to all Python under `backend/`. Run every command from inside `backend/`
 - **ruff** for both linting and formatting. Do not add Black, isort, Flake8, or
   autopep8 — ruff covers all of it.
 - **pyrefly** for type checking. Code must pass `uv run pyrefly check` clean.
-- **pytest** + **httpx2** (Pydantic's maintained fork of httpx) for tests.
+- **pytest** + **httpx2** (Pydantic's maintained fork of httpx) for tests, with
+  **pytest-cov** for coverage. Add it via `uv add --dev pytest-cov`.
 
 ## Required local checks before committing
 
@@ -25,7 +26,7 @@ Applies to all Python under `backend/`. Run every command from inside `backend/`
 uv run ruff format .
 uv run ruff check .
 uv run pyrefly check
-uv run pytest
+uv run pytest            # runs with coverage (fails under 100%)
 ```
 
 All four must pass. CI runs the same checks.
@@ -95,7 +96,26 @@ All four must pass. CI runs the same checks.
   not hit the network or real repositories.
 - Cover each endpoint's happy path and at least one error path.
 
+## Coverage (100%, enforced)
+
+- Test coverage for `app/` must be **100%** — the build fails below it. This is
+  enforced by **pytest-cov** via `--cov-fail-under=100`, wired into pytest's
+  default options so a bare `uv run pytest` fails on any gap. Do not lower the
+  threshold.
+- When a line genuinely cannot or should not be tested, exclude it explicitly
+  with a `# pragma: no cover` comment rather than dropping the global threshold.
+  Keep these rare and justified.
+- Cover both happy and error paths — reaching 100% means exercising the failure
+  branches (bad input, unknown IDs, upstream errors), not just the success case.
+
 ## Config lives in `pyproject.toml`
 
-Keep ruff, pyrefly, and pytest configuration in `backend/pyproject.toml` so there
-is a single source of truth. Do not scatter tool config across extra dotfiles.
+Keep ruff, pyrefly, and pytest (including coverage) configuration in
+`backend/pyproject.toml` so there is a single source of truth. Do not scatter
+tool config across extra dotfiles. The pytest config pins the coverage target
+and the 100% gate, e.g.:
+
+```toml
+[tool.pytest.ini_options]
+addopts = "--cov=app --cov-report=term-missing --cov-fail-under=100"
+```
