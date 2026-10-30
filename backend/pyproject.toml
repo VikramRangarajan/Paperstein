@@ -30,6 +30,7 @@ testpaths = ["tests"]
 
 [dependency-groups]
 dev = [
+    "anyio>=4.15.1",
     "hypothesis>=6.170.14",
     "pyrefly>=1.4.0",
     "pytest>=9.2.0",
