@@ -1,0 +1,38 @@
+[project]
+name = "backend"
+version = "0.1.0"
+description = "Paperstein backend: FastAPI service for paper and repository analysis"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi>=0.162.0",
+    "httpx2>=2.16.0",
+    "pgvector>=0.5.1",
+    "sqlmodel>=0.0.48",
+    "uvicorn>=0.54.0",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.format]
+docstring-code-format = true
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pyrefly]
+project-includes = ["app", "tests"]
+
+[tool.pytest.ini_options]
+addopts = "--cov=app --cov-report=term-missing --cov-fail-under=100"
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "anyio>=4.15.1",
+    "hypothesis>=6.170.14",
+    "pyrefly>=1.4.0",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+]
