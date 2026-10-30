@@ -1,0 +1,15 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Block gh --admin bypass",
+      "trigger": "PreToolUse",
+      "description": "Blocks any shell command containing the --admin flag (e.g. gh pr merge --admin) so branch-protection rulesets can never be bypassed.",
+      "matcher": "execute_bash|control_bash_process",
+      "action": {
+        "type": "command",
+        "command": "cmd=$(cat); echo \"$cmd\" | grep -Eq '(^|[[:space:]])--admin([[:space:]]|=|$)' && { echo \"Blocked: '--admin' is forbidden in this repo. Branch protection must never be bypassed. Resolve the merge requirements instead.\" >&2; exit 2; }; exit 0"
+      }
+    }
+  ]
+}
