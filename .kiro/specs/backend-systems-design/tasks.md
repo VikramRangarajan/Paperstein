@@ -19,7 +19,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
 
 ## Tasks
 
-- [ ] 1. Scaffold the uv backend project and tooling gate
+- [x] 1. Scaffold the uv backend project and tooling gate
   - Run `uv init` under `backend/` to create the project; add `app/` package (`app/__init__.py`)
     and `tests/` directory
   - Write `backend/pyproject.toml`: `requires-python = ">=3.14"`; runtime deps `fastapi`,
