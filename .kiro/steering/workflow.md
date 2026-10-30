@@ -41,17 +41,18 @@ inclusion: always
 CI lives in `.github/workflows/ci.yml` and runs on **every pull request** (and on
 pushes to `main`). Standards:
 
-- **Run lint + typecheck + tests on every PR.** A PR cannot merge until these are
-  green (enforce via branch protection / required checks).
+- **Run lint + typecheck + tests (with 100% coverage) on every PR.** A PR cannot
+  merge until these are green (enforce via branch protection / required checks).
+  Tests enforce **100% coverage** on both sides, so a coverage gap fails CI.
 - **Separate jobs for backend and frontend** so failures are isolated and the two
   can run in parallel.
 - **Backend job:** set up uv, install **Python 3.14** (`uv python install 3.14`),
   `uv sync`, then `uv run ruff format --check .`, `uv run ruff check .`,
-  `uv run pyrefly check`, `uv run pytest`. Tests need Postgres (there is no
-  SQLite fallback), so run a **Postgres service container** in the job and point
-  `DATABASE_URL` at it.
+  `uv run pyrefly check`, `uv run pytest` (pytest-cov gates at
+  `--cov-fail-under=100`). Tests need Postgres (there is no SQLite fallback), so
+  run a **Postgres service container** in the job and point `DATABASE_URL` at it.
 - **Frontend job:** set up Bun, `bun install`, then `bun run lint`,
-  `bun run build` (includes typecheck), `bun test`.
+  `bun run build` (includes typecheck), `bun test --coverage` (fails under 100%).
 - **Cache dependencies** (uv cache and Bun's cache / lockfile-keyed) to keep runs
   fast.
 - **Block merge on red** — required status checks must pass.

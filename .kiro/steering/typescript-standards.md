@@ -32,9 +32,18 @@ Applies to all TypeScript under `frontend/`. Run every command from inside
     "preview": "vite preview",
     "format": "biome format --write .",
     "lint": "biome check .",
-    "test": "bun test"
+    "test": "bun test --coverage"
   }
 }
+```
+
+`bun test --coverage` must enforce **100%** coverage. Set the threshold in
+`bunfig.toml` so the run fails below it:
+
+```toml
+[test]
+coverage = true
+coverageThreshold = 1.0   # 100% — fail the run on any gap
 ```
 
 ## Required local checks before committing
@@ -42,8 +51,8 @@ Applies to all TypeScript under `frontend/`. Run every command from inside
 ```bash
 bun run format
 bun run lint
-bun run build     # includes the type check
-bun test
+bun run build          # includes the type check
+bun test --coverage    # fails under 100% coverage
 ```
 
 All must pass. CI runs the same checks.
@@ -76,3 +85,14 @@ keep those types in one small module so the contract lives in a single place.
 - Keep frontend tests lightweight: cover utility/formatting logic and the API
   client's request/response handling. Heavy end-to-end browser testing is out of
   scope for this demo.
+
+## Coverage (100%, enforced)
+
+- Coverage must be **100%** — the build fails below it. Run tests with
+  `bun test --coverage` and set `coverageThreshold = 1.0` in `bunfig.toml` so a
+  gap fails the run. Do not lower the threshold.
+- Reaching 100% means testing both success and error paths (failed fetches,
+  non-OK responses, bad input), not just the happy path.
+- If a line genuinely cannot be covered, exclude it narrowly (e.g. an
+  istanbul-style `/* c8 ignore next */` pragma) rather than dropping the global
+  threshold. Keep these rare and justified.
