@@ -35,6 +35,12 @@ All four must pass. CI runs the same checks.
 
 - Target Python **3.14**. Use modern syntax: `X | None` over `Optional[X]`,
   built-in generics (`list[str]`, `dict[str, int]`).
+- **Prefer `Literal` type aliases over enums for fixed value sets.** Use
+  `type ProjectStatus = Literal["submitted", "analyzing", "completed"]` rather
+  than subclassing `Enum`. It is simpler, needs no imports, and pyrefly narrows
+  `Literal` unions precisely (exhaustiveness checking, no `.value` access). If a
+  runtime enum is genuinely required (iteration over members, attached
+  behavior), use `enum.StrEnum` — never `class X(str, Enum)`.
 - **Type-annotate everything**: all function signatures (params + return) and
   module-level constants. pyrefly is strict; untyped code will fail.
 - Line length **100** (configured in ruff). Let `ruff format` decide formatting;
