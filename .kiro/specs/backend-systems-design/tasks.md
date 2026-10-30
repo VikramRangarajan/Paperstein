@@ -50,14 +50,14 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
   - _Steering: workflow (CI/CD standards — lint + typecheck + tests at 100% coverage on every PR)_
 
 - [ ] 3. Database engine, session, and startup validation
-  - [ ] 3.1 Implement `app/db.py` async engine/session from `DATABASE_URL`
+  - [x] 3.1 Implement `app/db.py` async engine/session from `DATABASE_URL`
     - Read `DATABASE_URL` from the environment; raise with message `"DATABASE_URL required"`
       when unset or empty; raise a "Postgres connection string is required" message when it does
       not begin with `postgresql://`
     - Create the async engine and an async session factory; expose a `get_session` dependency
       (async generator) and a pgvector setup/registration hook for engine init
     - _Requirements: 6.1, 6.2, 6.3_
-  - [ ]* 3.2 Write unit tests for `DATABASE_URL` validation
+  - [x]* 3.2 Write unit tests for `DATABASE_URL` validation
     - Assert unset/empty raises `"DATABASE_URL required"`; non-`postgresql://` raises the Postgres
       message; a valid `postgresql://` URL constructs the engine
     - _Requirements: 6.2, 6.3_
