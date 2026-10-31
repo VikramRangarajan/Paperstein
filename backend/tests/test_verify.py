@@ -9,6 +9,9 @@ baseline's keys, a baseline metric missing from the fixed run is not reproduced,
 fixed-only metrics are ignored, and the empty-baseline case).
 """
 
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
 from app.pipeline import verify
 from app.pipeline.verify import DEFAULT_RTOL, reproduced
 
@@ -86,3 +89,75 @@ def test_empty_baseline_reproduces() -> None:
 def test_verify_module_exports_are_consistent() -> None:
     assert verify.reproduced is reproduced
     assert verify.DEFAULT_RTOL is DEFAULT_RTOL
+
+
+# --- Property-based test -----------------------------------------------------
+
+# Bounded, finite floats: NaN/inf are excluded because they make the ``<=``
+# relative-tolerance comparison meaningless (NaN is unordered; inf arithmetic
+# yields NaN for ``inf - inf``), so the reproduced predicate is only
+# well-defined on finite magnitudes. The magnitude bound keeps the arithmetic
+# well-conditioned while still covering zero, positive, and negative baselines.
+_metric_values = st.floats(
+    allow_nan=False,
+    allow_infinity=False,
+    min_value=-1e9,
+    max_value=1e9,
+)
+# A small shared key universe forces overlapping, disjoint, and missing keys to
+# arise across the baseline and fixed maps rather than being astronomically rare.
+_metric_names = st.sampled_from(["accuracy", "loss", "f1", "score", "extra", "missing"])
+_metric_maps = st.dictionaries(_metric_names, _metric_values, max_size=6)
+# Non-negative relative tolerance, including 0 (exact-match required).
+_rtols = st.floats(allow_nan=False, allow_infinity=False, min_value=0.0, max_value=10.0)
+
+
+def _oracle(
+    metrics_fixed: dict[str, float],
+    metrics_baseline: dict[str, float],
+    rtol: float,
+) -> bool:
+    """Independent reimplementation of the reproduced iff condition.
+
+    Encodes the REAL production contract in a deliberately different shape from
+    the production ``all(...)`` generator, so a shared transcription or
+    mental-model slip would surface as a disagreement rather than being copied:
+
+    1. every baseline key must appear in fixed, checked up front via set
+       containment (``set(baseline) <= set(fixed)``); a baseline-only key means
+       not reproduced; fixed-only keys never enter this check, so they are
+       ignored;
+    2. then an explicit short-circuiting loop compares each baseline metric,
+       computing the absolute difference and the allowed deviation as separate
+       named quantities and returning :data:`False` on the first violation;
+    3. an empty baseline skips both the set check (``set() <= anything``) and the
+       loop, so the function returns :data:`True` vacuously.
+    """
+    if not set(metrics_baseline.keys()) <= set(metrics_fixed.keys()):
+        return False
+    for name, baseline_value in metrics_baseline.items():
+        difference = abs(metrics_fixed[name] - baseline_value)
+        allowed = rtol * abs(baseline_value)
+        if difference > allowed:
+            return False
+    return True
+
+
+# Feature: backend-systems-design, Property 5: Reproduced flag matches the
+# per-metric relative-tolerance comparison
+@settings(max_examples=200)
+@given(fixed=_metric_maps, baseline=_metric_maps, rtol=_rtols)
+def test_reproduced_matches_per_metric_relative_tolerance_oracle(
+    fixed: dict[str, float],
+    baseline: dict[str, float],
+    rtol: float,
+) -> None:
+    """``reproduced`` agrees with the independent iff oracle on every input.
+
+    This exercises overlapping/disjoint/missing keys, zero baselines (tolerance
+    collapses to exact match), negative values (``abs`` handles sign),
+    baseline-only keys (=> False), fixed-only keys (ignored), the empty baseline
+    (=> True), and ``rtol == 0`` (exact match required), all drawn from the
+    strategies above.
+    """
+    assert reproduced(fixed, baseline, rtol) == _oracle(fixed, baseline, rtol)
