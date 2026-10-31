@@ -10,12 +10,13 @@ experiment queue — it opens its own :class:`~sqlalchemy.ext.asyncio.AsyncSessi
 through the :func:`app.db.get_session_factory` seam (substituted by a fake in
 tests, so the DAG is driven deterministically without Postgres).
 
-Scope through Task 15.2 is the happy-path progression, the two credential
+Scope through Task 15.3 is the happy-path progression, the two credential
 preconditions, the single end-to-end agent-pipeline wall-clock budget/timeout,
-and the three-way :class:`~app.pipeline.agent.AgentResult` branching
-(success / rejection / error); the verify loop (Task 15.3) is layered on later
-(the success path still stops at ``fixing``). The DAG drives the agent and
-branches on its reported outcome:
+the three-way :class:`~app.pipeline.agent.AgentResult` branching
+(success / rejection / error), and the verification loop (gate + bounded
+retries) that carries a successful Project from ``fixing`` through ``verifying``
+to the ``completed`` terminal. The DAG drives the agent and branches on its
+reported outcome:
 
 * The whole agent chain (analysis + repo acquisition + fixup) runs under one
   configurable end-to-end budget (:data:`DEFAULT_AGENT_PIPELINE_BUDGET_SECONDS`,
@@ -59,9 +60,49 @@ On the SUCCESS path the agent returns a well-formed
      :func:`app.pipeline.enqueue.enqueue_experiment_run`.
    - **Track B** (Req 4.3, 4.5): each reported :class:`~app.models.Fix_Record`
      is persisted (zero reported fixes persists zero records and continues).
+4. **verifying** (Req 14.1): once the baseline runs finish and fixup completes,
+   ``fixing → verifying``. The orchestrator re-runs the *same* ``config_found``
+   Experiments on the fixed code — ``fixed``-variant ExperimentRuns through the
+   same serialized experiment-queue seam — and compares each ``fixed`` run's
+   metrics to its ``baseline`` counterpart via
+   :func:`app.pipeline.verify.reproduced` (Req 14.2). On a mismatch with retries
+   remaining it lets the agent fix the introduced bug and re-runs the affected
+   experiments, bounded by :data:`DEFAULT_MAX_VERIFY_RETRIES` (Req 14.3).
+   ``verifying → completed`` once every experiment reproduced *or* the retry
+   budget is exhausted without an unrecoverable error (Req 14.4); an
+   unrecoverable error during verification (the agent reports a rejection/error
+   on a re-fix) moves the Project to ``failed``.
 
 Every status change goes through :func:`app.pipeline.status.advance_status`, the
 single legal-transition gate (Property 1).
+
+Design interpretation (queue synchronization + agent re-fix seam)
+-----------------------------------------------------------------
+Two points are not pinned verbatim by design.md; the minimal, design-consistent
+choices are documented here so they stay substitutable and reviewable:
+
+* **Queue synchronization is deterministic via the queue's await point.** Both
+  the baseline fan-out (Track A) and each verification re-run enqueue runs
+  through :func:`app.pipeline.enqueue.enqueue_experiment_run` and then
+  ``await get_experiment_queue().join()`` so the orchestrator blocks until the
+  single consumer has fully processed every enqueued run (Req 14.1 "when the
+  baseline ExperimentRuns finish"). No busy-waiting and no real sleeping: the
+  queue's :meth:`~app.pipeline.queue.ExperimentQueue.join` is the completion
+  signal, after which the orchestrator re-reads the final persisted
+  metrics/status off each run row. The ``verifying`` transition happens only
+  after the baseline runs have joined.
+* **The agent re-fix step re-invokes the existing ``run`` seam.** The
+  :class:`~app.pipeline.agent.AgentRunner` Protocol exposes only ``run`` (Task
+  13); design.md describes the retry as "the agent fixes the introduced bug and
+  re-runs" without defining a new seam method. So the bounded retry re-invokes
+  ``get_agent_runner().run(ctx)`` as the fix signal rather than adding a
+  Protocol method: a re-invocation that *succeeds* means the bug was fixed and
+  the affected experiments are re-run; a re-invocation reporting a rejection or
+  an error is an **unrecoverable** verification error and moves the Project to
+  ``failed`` (consistent with 15.2's agent-outcome handling). The retry does not
+  re-persist analysis/experiments/repository — those were already persisted on
+  the success path and the retry only re-runs the fixed experiments. The loop is
+  bounded by :data:`DEFAULT_MAX_VERIFY_RETRIES` and strictly deterministic.
 """
 
 import asyncio
@@ -78,6 +119,7 @@ from app.models import (
     AgentSession,
     Analysis_Result,
     Experiment,
+    ExperimentRun,
     Fix_Record,
     Paper,
     Project,
@@ -86,8 +128,9 @@ from app.models import (
 )
 from app.pipeline.agent import AgentContext, AgentResult
 from app.pipeline.enqueue import enqueue_experiment_run
-from app.pipeline.providers import get_agent_runner
+from app.pipeline.providers import get_agent_runner, get_experiment_queue
 from app.pipeline.status import advance_status
+from app.pipeline.verify import DEFAULT_RTOL, reproduced
 
 # The working directory the agent container mounts the acquired repository into.
 # The orchestrator only needs a stable path to hand the agent through the
@@ -105,6 +148,20 @@ timeout ``error_message`` (Req 2.4). It is **independent** of
 per-experiment cap: the two budgets happen to share the 1-hour default but are
 separate, separately configurable concepts and deliberately do not reuse the
 same constant (Req 13.4, 15.4)."""
+
+DEFAULT_MAX_VERIFY_RETRIES: int = 3
+"""Default maximum number of verify-loop fix-and-re-run retries (Req 14.3).
+
+Bounds how many times the verification gate lets the agent fix the introduced
+bug and re-run the affected experiments after a mismatch. The loop runs the
+fixed experiments once, then retries at most this many additional times; once
+the retry budget is exhausted without every experiment reproducing (and without
+an unrecoverable agent error) the Project still reaches ``completed`` (Req 14.4)
+— the non-reproduction is recorded on the ``fixed`` runs and surfaced in the
+Report (Task 16), not as a ``failed`` status. Configurable per
+:func:`run_pipeline` call via ``max_verify_retries``; the retry *iteration
+number* is intentionally not persisted (design: retry iterations stay
+in-memory)."""
 
 
 def _mint_agent_token() -> str:
@@ -124,6 +181,8 @@ async def run_pipeline(
     started_by_user_id: UUID,
     *,
     agent_budget_seconds: float = DEFAULT_AGENT_PIPELINE_BUDGET_SECONDS,
+    max_verify_retries: int = DEFAULT_MAX_VERIFY_RETRIES,
+    rtol: float = DEFAULT_RTOL,
 ) -> None:
     """Drive the Project identified by ``project_id`` through the lifecycle DAG.
 
@@ -137,14 +196,25 @@ async def run_pipeline(
     :class:`~app.models.AgentSession` (Req 18.1, 18.4). ``agent_budget_seconds``
     is the configurable end-to-end agent-pipeline wall-clock budget bounding the
     single agent call (default :data:`DEFAULT_AGENT_PIPELINE_BUDGET_SECONDS`,
-    independent of the per-experiment cap). A ``project_id`` that no longer
+    independent of the per-experiment cap). ``max_verify_retries`` bounds the
+    verification loop's fix-and-re-run retries (default
+    :data:`DEFAULT_MAX_VERIFY_RETRIES`) and ``rtol`` is the configurable
+    per-metric relative tolerance the gate compares with (default
+    :data:`app.pipeline.verify.DEFAULT_RTOL`). A ``project_id`` that no longer
     resolves to a row is a no-op.
     """
     async with db.get_session_factory()() as session:
         project = await session.get(Project, project_id)
         if project is None:
             return
-        await _drive(project, started_by_user_id, session, agent_budget_seconds)
+        await _drive(
+            project,
+            started_by_user_id,
+            session,
+            agent_budget_seconds,
+            max_verify_retries=max_verify_retries,
+            rtol=rtol,
+        )
 
 
 async def _drive(
@@ -152,13 +222,18 @@ async def _drive(
     started_by_user_id: UUID,
     session: AsyncSession,
     agent_budget_seconds: float,
+    *,
+    max_verify_retries: int,
+    rtol: float,
 ) -> None:
     """Advance ``project`` through analyzing → forking → fixing on the happy path.
 
     Enforces the two credential preconditions, invokes the agent once under the
     end-to-end budget, then branches on its reported outcome (success /
-    rejection / error). Each stage is a small helper so Task 15.3 can extend the
-    DAG (the verify loop) without rewriting the happy path.
+    rejection / error). On the success path it continues past the fixing fan-out
+    through the verification loop to the ``completed`` terminal. Each stage is a
+    small helper so the DAG stays readable. ``max_verify_retries`` and ``rtol``
+    configure the verification gate.
     """
     # --- analyzing (Req 2.1, 2.6) --------------------------------------------
     # ``submitted`` only legally advances to ``analyzing``; ``failed`` is reached
@@ -245,8 +320,127 @@ async def _drive(
 
     # --- fixing: fan-out Track A + Track B (Req 4.1, 4.3, 4.5, 13.1) ---------
     await advance_status(project, "fixing", session)
-    await _enqueue_baseline_runs(project, result, session)
+    baseline_runs = await _enqueue_baseline_runs(project, result, session)
     await _persist_fix_records(project, result, session)
+
+    # Track A's baseline runs execute asynchronously on the single queue
+    # consumer; block until every enqueued run has been fully processed before
+    # moving on, so the baseline metrics are final before verification compares
+    # against them (Req 14.1, "when the baseline ExperimentRuns finish").
+    await get_experiment_queue().join()
+
+    # --- verifying: gate + bounded retries (Req 14.1–14.4) -------------------
+    await _verify(project, ctx, session, baseline_runs, max_verify_retries, rtol)
+
+
+async def _verify(
+    project: Project,
+    ctx: AgentContext,
+    session: AsyncSession,
+    baseline_runs: list[ExperimentRun],
+    max_verify_retries: int,
+    rtol: float,
+) -> None:
+    """Run the verification gate and bounded retry loop, then terminate.
+
+    Transitions ``fixing → verifying`` (Req 14.1) and re-runs the same
+    ``config_found`` Experiments that produced the baseline runs on the fixed
+    code, producing ``fixed``-variant ExperimentRuns through the serialized
+    experiment-queue seam. After each batch of fixed runs joins, every fixed run
+    is compared to its ``baseline`` counterpart via
+    :func:`app.pipeline.verify.reproduced` (Req 14.2). While some experiment did
+    not reproduce and retries remain, the agent is re-invoked through its ``run``
+    seam to fix the introduced bug (the documented re-fix interpretation): a
+    successful re-invocation re-runs the affected experiments, while a rejection
+    or error reported by the re-invocation is an **unrecoverable** verification
+    error and moves the Project to ``failed``. The loop ends at ``completed``
+    when every experiment reproduced or the retry budget is exhausted without an
+    unrecoverable error (Req 14.4) — exhaustion still completes, leaving the
+    non-reproduction recorded on the fixed runs rather than failing.
+
+    When Track A enqueued no baseline runs (no ``config_found`` experiment),
+    there is nothing to reproduce: the gate is vacuously satisfied and the
+    Project advances straight to ``completed``.
+    """
+    await advance_status(project, "verifying", session)
+
+    # Map each baseline run to its Experiment so a fixed re-run can be enqueued
+    # for the same Experiment and compared to the right baseline metrics. The
+    # queue consumer ran each baseline in its own session, so re-read the final
+    # persisted metrics off the row rather than trusting the stale in-memory
+    # instance returned at enqueue time.
+    baseline_metrics = {
+        run.experiment_id: await _final_metrics(run, session) for run in baseline_runs
+    }
+
+    # The experiments still awaiting reproduction this iteration; initially all
+    # of them. Exhausting this set (every one within tolerance) completes.
+    pending = [run.experiment_id for run in baseline_runs]
+    retries_left = max_verify_retries
+    while pending:
+        fixed_runs = await _rerun_fixed(pending, session)
+        pending = [
+            run.experiment_id
+            for run in fixed_runs
+            if not reproduced(run.metrics, baseline_metrics[run.experiment_id], rtol)
+        ]
+        if not pending:
+            break
+        if retries_left <= 0:
+            # Retries exhausted without reproduction and without an
+            # unrecoverable error: still complete (Req 14.4). The non-reproduced
+            # fixed runs stay persisted for the Report (Task 16).
+            break
+        retries_left -= 1
+        # The agent fixes the introduced bug (documented re-fix seam: re-invoke
+        # run). A rejection/error here is an unrecoverable verification error.
+        retry_result = await get_agent_runner().run(ctx)
+        if not retry_result.succeeded():
+            cause = retry_result.rejection_reason or retry_result.error
+            await _fail(
+                project,
+                session,
+                error_message=f"Verification re-fix did not complete: {cause}",
+            )
+            return
+
+    await advance_status(project, "completed", session)
+
+
+async def _rerun_fixed(experiment_ids: list[UUID], session: AsyncSession) -> list[ExperimentRun]:
+    """Enqueue a ``fixed``-variant run per experiment, await the queue, return them.
+
+    Creates and enqueues one ``fixed``-variant :class:`~app.models.ExperimentRun`
+    for each Experiment id through :func:`app.pipeline.enqueue.enqueue_experiment_run`
+    (the same serialized queue + WorkerPool seam the baseline runs use, so each
+    fixed run is bounded by the per-experiment cap), blocks on the queue's
+    :meth:`~app.pipeline.queue.ExperimentQueue.join` until every run has been
+    processed, then re-reads each run's final persisted metrics/status off its
+    row so the comparison sees the worker's captured results (Req 13.1, 14.1).
+    """
+    runs = [
+        await enqueue_experiment_run(experiment_id, "fixed", session)
+        for experiment_id in experiment_ids
+    ]
+    await get_experiment_queue().join()
+    for run in runs:
+        current = await session.get(ExperimentRun, run.id)
+        if current is not None:
+            run.metrics = current.metrics
+            run.status = current.status
+    return runs
+
+
+async def _final_metrics(run: ExperimentRun, session: AsyncSession) -> dict[str, float]:
+    """Return ``run``'s final persisted metrics after the queue has processed it.
+
+    The queue consumer executes each run in its own session and stamps the
+    captured metrics onto the row; the orchestrator holds a separate instance,
+    so re-read the row and return the freshest metrics. Falls back to the
+    in-memory instance's metrics if the row can no longer be resolved.
+    """
+    current = await session.get(ExperimentRun, run.id)
+    return current.metrics if current is not None else run.metrics
 
 
 async def _fail(project: Project, session: AsyncSession, *, error_message: str) -> None:
@@ -254,12 +448,13 @@ async def _fail(project: Project, session: AsyncSession, *, error_message: str) 
 
     Persists a descriptive ``error_message`` and routes the terminal transition
     through :func:`advance_status`; ``failed`` is a legal successor of every
-    working stage (``analyzing``, ``forking``, ``fixing``), so this is valid from
-    the KIRO_API_KEY precondition (``analyzing``), the budget timeout and the
-    agent-error branch (``analyzing``), and the GITHUB_TOKEN precondition
-    (``forking``). It only sets the terminal status and message: it never deletes
-    or rolls back records, so any Fix_Records already persisted for the Project
-    are retained on a fix-operation failure (Req 4.6).
+    working stage (``analyzing``, ``forking``, ``fixing``, ``verifying``), so
+    this is valid from the KIRO_API_KEY precondition (``analyzing``), the budget
+    timeout and the agent-error branch (``analyzing``), the GITHUB_TOKEN
+    precondition (``forking``), and the unrecoverable verification-error branch
+    (``verifying``, Req 14.4). It only sets the terminal status and message: it
+    never deletes or rolls back records, so any Fix_Records already persisted for
+    the Project are retained on a fix-operation failure (Req 4.6).
     """
     project.error_message = error_message
     await advance_status(project, "failed", session)
@@ -349,7 +544,7 @@ async def _persist_repository(project: Project, result: AgentResult, session: As
 
 async def _enqueue_baseline_runs(
     project: Project, result: AgentResult, session: AsyncSession
-) -> None:
+) -> list[ExperimentRun]:
     """Fan out Track A: enqueue a baseline run for each ``config_found`` experiment.
 
     For every Experiment the agent reported with ``config_found`` set, creates
@@ -357,15 +552,19 @@ async def _enqueue_baseline_runs(
     through :func:`app.pipeline.enqueue.enqueue_experiment_run`, so the single
     serialized queue consumer runs each baseline one at a time (Req 13.1).
     Experiments without a located config are skipped: no baseline run is
-    enqueued for them.
+    enqueued for them. Returns the created baseline runs (empty when no
+    ``config_found`` experiment exists) so the verification gate knows which
+    Experiments to reproduce and which baseline metrics to compare against.
     """
     config_found_names = {spec.name for spec in result.experiments if spec.config_found}
     if not config_found_names:
-        return
+        return []
     experiments = await _load_project_experiments(project.id, session)
-    for experiment in experiments:
-        if experiment.name in config_found_names:
-            await enqueue_experiment_run(experiment.id, "baseline", session)
+    return [
+        await enqueue_experiment_run(experiment.id, "baseline", session)
+        for experiment in experiments
+        if experiment.name in config_found_names
+    ]
 
 
 async def _load_project_experiments(project_id: UUID, session: AsyncSession) -> list[Experiment]:

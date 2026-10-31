@@ -239,7 +239,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       agent-reported GPU/too-heavy judgement → `rejected` with `rejection_reason`; keep the
       agent-pipeline budget independent of the per-experiment cap
     - _Requirements: 2.4, 2.5, 3.4, 4.6, 15.1, 15.3, 15.4_
-  - [ ] 15.3 Implement the verification loop (gate + bounded retries)
+  - [x] 15.3 Implement the verification loop (gate + bounded retries)
     - `fixing → verifying`; re-run the smaller experiments on fixed code producing `fixed`-variant
       `ExperimentRun`s; compare each via `verify.reproduced`; on mismatch let the agent fix and
       re-run, bounded by a configured max retry count; `verifying → completed` when all within
