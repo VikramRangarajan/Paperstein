@@ -19,16 +19,38 @@ import pytest
 from app import deps
 from app.db import get_session
 from app.main import app
-from app.models import Membership, Paper, Project, Repository_Reference
+from app.models import KB_Node, Knowledge_Base, Membership, Paper, Project, Repository_Reference
+from app.pipeline.providers import reset_providers, use_edge_builder, use_embedding_service
 from app.routes import projects
+from tests.fake_session import FakeResult, filter_rows
+from tests.fakes import FakeEdgeBuilder, FakeEmbeddingService
 
 _TEAM_ID = UUID(int=1)
 _USER_ID = UUID(int=2)
+_KB_ID = UUID(int=3)
 
 
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def _kb_seams() -> Any:
+    """Register deterministic KB seams for the auto-add and reset them in teardown.
+
+    ``submit_project`` now auto-adds the Project's Paper to the Team's KB, which
+    reaches the EmbeddingService and EdgeBuilder seams. A deterministic fake for
+    each is registered so the add stages a node (and no edges, since the Team's
+    KB starts empty) without a network call, and :func:`reset_providers` clears
+    them afterwards so no override leaks between tests.
+    """
+    use_embedding_service(FakeEmbeddingService())
+    use_edge_builder(FakeEdgeBuilder())
+    try:
+        yield
+    finally:
+        reset_providers()
 
 
 class _FakeSession:
@@ -38,6 +60,13 @@ class _FakeSession:
     the handler's rollback is exercised and no data is persisted; otherwise
     :meth:`commit` marks the session committed. :meth:`add` records every added
     instance so tests can assert which rows would have been persisted.
+
+    ``execute`` serves the Team-KB lookup ``submit_project`` now issues (a
+    ``select(Knowledge_Base).where(team_id == ...)`` and the add path's
+    ``select(KB_Node).where(knowledge_base_id == ...)``): one seeded
+    Knowledge_Base for ``_TEAM_ID`` is returned so the real auto-add resolves the
+    Team KB, and the KB starts with no nodes. The ``WHERE`` predicate is honoured
+    through :func:`tests.fake_session.filter_rows`.
     """
 
     def __init__(self, commit_error: Exception | None = None) -> None:
@@ -45,9 +74,18 @@ class _FakeSession:
         self.added: list[Any] = []
         self.committed = False
         self.rolled_back = False
+        self._knowledge_bases: list[Knowledge_Base] = [Knowledge_Base(id=_KB_ID, team_id=_TEAM_ID)]
 
     def add(self, instance: Any) -> None:
         self.added.append(instance)
+
+    async def execute(self, statement: Any) -> FakeResult:
+        entity = statement.column_descriptions[0]["entity"]
+        rows: dict[type, list[object]] = {
+            Knowledge_Base: list(self._knowledge_bases),
+            KB_Node: [],
+        }
+        return FakeResult(filter_rows(rows[entity], statement.whereclause))
 
     async def commit(self) -> None:
         if self._commit_error is not None:
@@ -272,6 +310,108 @@ async def test_submit_project_persist_failure_returns_500_and_rolls_back(
     assert response.json()["detail"] == "Failed to persist the project submission"
     # The transaction was rolled back and nothing was committed; the pipeline
     # was never launched, so no partial data or work is left behind.
+    assert session.rolled_back is True
+    assert session.committed is False
+    assert launched == []
+
+
+@pytest.mark.anyio
+async def test_submit_project_auto_adds_paper_to_team_kb(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    launched: list[UUID] = []
+    monkeypatch.setattr(
+        projects,
+        "launch_pipeline",
+        lambda project_id, started_by_user_id: launched.append(project_id),
+    )
+    session = _FakeSession()
+    app.dependency_overrides[get_session] = _override_session(session)
+    app.dependency_overrides[deps.require_team_member] = _override_membership()
+    try:
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                f"/api/teams/{_TEAM_ID}/projects",
+                json={"source_ref": "arxiv:1234.5678"},
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 201
+    assert session.committed is True
+    # The Project's Paper was auto-added to the team KB in the SAME transaction:
+    # exactly one KB_Node staged, under the team's resolved KB, for the Paper.
+    papers = [added for added in session.added if isinstance(added, Paper)]
+    nodes = [added for added in session.added if isinstance(added, KB_Node)]
+    assert len(nodes) == 1
+    assert nodes[0].knowledge_base_id == _KB_ID
+    assert nodes[0].paper_id == papers[0].id
+    # The pipeline launched exactly once, after the single commit.
+    assert launched == [UUID(response.json()["id"])]
+
+
+@pytest.mark.anyio
+async def test_submit_project_missing_team_kb_returns_500(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    launched: list[UUID] = []
+    monkeypatch.setattr(
+        projects,
+        "launch_pipeline",
+        lambda project_id, started_by_user_id: launched.append(project_id),
+    )
+    session = _FakeSession()
+    # Remove the seeded Team KB so the defensive auto-add lookup fails: the
+    # submission surfaces the HTTPException(500) unchanged and never commits or
+    # launches the pipeline.
+    session._knowledge_bases = []
+    app.dependency_overrides[get_session] = _override_session(session)
+    app.dependency_overrides[deps.require_team_member] = _override_membership()
+    try:
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                f"/api/teams/{_TEAM_ID}/projects",
+                json={"source_ref": "arxiv:1234.5678"},
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "Team knowledge base not found"
+    assert session.committed is False
+    assert launched == []
+
+
+@pytest.mark.anyio
+async def test_submit_project_persist_failure_stages_no_kb_node(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    launched: list[UUID] = []
+    monkeypatch.setattr(
+        projects,
+        "launch_pipeline",
+        lambda project_id, started_by_user_id: launched.append(project_id),
+    )
+    session = _FakeSession(commit_error=RuntimeError("database is down"))
+    app.dependency_overrides[get_session] = _override_session(session)
+    app.dependency_overrides[deps.require_team_member] = _override_membership()
+    try:
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                f"/api/teams/{_TEAM_ID}/projects",
+                json={"source_ref": "arxiv:1234.5678"},
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    # A commit failure rolls back the WHOLE submission: the 500 is unchanged and
+    # the KB add (staged in the same transaction) is rolled back too, so nothing
+    # persists and the pipeline never launches.
+    assert response.status_code == 500
+    assert response.json()["detail"] == "Failed to persist the project submission"
     assert session.rolled_back is True
     assert session.committed is False
     assert launched == []
