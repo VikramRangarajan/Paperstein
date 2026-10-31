@@ -45,6 +45,7 @@ from app.models import (
     Team,
     User,
 )
+from tests.fake_session import FakeResult, filter_rows
 
 # Entity types that participate in the identity-map / backing-store model: they
 # are the canonical persisted rows a session flushes its own copies onto and
@@ -132,27 +133,6 @@ def _sync_state(dst: object, src: object) -> None:
     """
     dst.__dict__.clear()
     dst.__dict__.update(copy.deepcopy(src.__dict__))
-
-
-class _FakeResult:
-    """A minimal stand-in for an async ``Result`` yielding scalar rows."""
-
-    def __init__(self, rows: list[object]) -> None:
-        self._rows = rows
-
-    def scalars(self) -> _FakeScalars:
-        return _FakeScalars(self._rows)
-
-
-class _FakeScalars:
-    def __init__(self, rows: list[object]) -> None:
-        self._rows = rows
-
-    def all(self) -> list[object]:
-        return self._rows
-
-    def first(self) -> object | None:
-        return self._rows[0] if self._rows else None
 
 
 class FakeSession:
@@ -250,33 +230,17 @@ class FakeSession:
         if backing is not None and backing is not obj:
             _sync_state(obj, backing)
 
-    async def execute(self, statement: object) -> _FakeResult:
+    async def execute(self, statement: object) -> FakeResult:
         # Serve the ORM ``select`` queries the deps/routes/report code issue. The
         # selected entity and the equality filter(s) are introspected off the
         # statement so the fake returns exactly the matching backing rows. A
         # ``WHERE`` may be a single ``col == value`` or two ``and_``-ed
-        # equalities (the Membership lookup), handled uniformly below.
+        # equalities (the Membership lookup), evaluated by the shared
+        # :func:`tests.fake_session.filter_rows` so the predicate is honoured
+        # faithfully.
         entity = statement.column_descriptions[0]["entity"]  # type: ignore[attr-defined]
-        predicates = _equality_predicates(statement.whereclause)  # type: ignore[attr-defined]
-        rows = [
-            row
-            for row in self._store.rows(entity)
-            if all(getattr(row, column) == value for column, value in predicates)
-        ]
-        return _FakeResult(rows)
-
-
-def _equality_predicates(whereclause: object) -> list[tuple[str, object]]:
-    """Return the ``(column_key, value)`` equalities of a ``WHERE`` clause.
-
-    Handles the two shapes the production queries use: a single ``col == value``
-    comparison, and a conjunction of such comparisons (SQLAlchemy's ``and_`` /
-    multiple positional ``.where(...)`` args, e.g. the ``(user_id, team_id)``
-    Membership lookup). The conjunction exposes its operands as ``clauses``.
-    """
-    clauses = getattr(whereclause, "clauses", None)
-    comparisons = clauses if clauses is not None else [whereclause]
-    return [(cmp.left.key, cmp.right.value) for cmp in comparisons]
+        rows = filter_rows(self._store.rows(entity), statement.whereclause)  # type: ignore[attr-defined]
+        return FakeResult(rows)
 
 
 class FakeSessionFactory:

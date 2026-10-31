@@ -58,6 +58,7 @@ from types import TracebackType
 from uuid import UUID, uuid4
 
 import pytest
+from sqlmodel import select
 
 from app import db
 from app.models import (
@@ -85,6 +86,7 @@ from app.pipeline.containers import ExperimentOutcome
 from app.pipeline.orchestrator import DEFAULT_MAX_VERIFY_RETRIES, run_pipeline
 from app.pipeline.queue import ExperimentQueue
 from app.pipeline.report import persist_report
+from tests.fake_session import FakeResult, filter_rows
 from tests.fakes import FakeAgentRunner, HangingAgentRunner
 
 
@@ -235,41 +237,22 @@ class _FakeSession:
         if backing is not None and backing is not obj:
             _sync_state(obj, backing)
 
-    async def execute(self, statement: object) -> _FakeResult:
+    async def execute(self, statement: object) -> FakeResult:
         # Serve the ORM ``select`` queries the orchestrator and the Report
         # helper issue: Experiments for a Project (baseline fan-out), and the
         # Report/Experiment/ExperimentRun lookups in ``persist_report``. The
-        # selected entity and the single ``col == value`` filter are introspected
-        # off the statement so the fake serves exactly the matching backing rows.
+        # selected entity is introspected off the statement and the ``WHERE``
+        # clause is evaluated faithfully by the shared
+        # :func:`tests.fake_session.filter_rows`, so the fake serves only the
+        # rows satisfying *every* equality predicate — a single ``col == value``
+        # or an ``and_``-ed conjunction alike. A query that dropped or mis-scoped
+        # a predicate would therefore see fewer rows here, never the whole table.
         entity = statement.column_descriptions[0]["entity"]  # type: ignore[attr-defined]
-        where = statement.whereclause  # type: ignore[attr-defined]
-        column = where.left.key
-        value = where.right.value
-        rows = [
-            row for row in self._store._by_type(entity).values() if getattr(row, column) == value
-        ]
-        return _FakeResult(rows)
-
-
-class _FakeResult:
-    """A minimal stand-in for an async ``Result`` yielding scalar rows."""
-
-    def __init__(self, rows: list[object]) -> None:
-        self._rows = rows
-
-    def scalars(self) -> _FakeScalars:
-        return _FakeScalars(self._rows)
-
-
-class _FakeScalars:
-    def __init__(self, rows: list[object]) -> None:
-        self._rows = rows
-
-    def all(self) -> list[object]:
-        return self._rows
-
-    def first(self) -> object | None:
-        return self._rows[0] if self._rows else None
+        rows = filter_rows(
+            list(self._store._by_type(entity).values()),
+            statement.whereclause,  # type: ignore[attr-defined]
+        )
+        return FakeResult(rows)
 
 
 class _FakeSessionFactory:
@@ -400,6 +383,52 @@ def _reset_providers():
 def _both_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("KIRO_API_KEY", "kiro-key")
     monkeypatch.setenv("GITHUB_TOKEN", "gh-token")
+
+
+@pytest.mark.anyio
+async def test_fake_session_honors_single_and_conjunction_where_predicates(
+    store: _Store,
+) -> None:
+    """The fake must filter by the ``WHERE`` predicate, not return the whole table.
+
+    The orchestrator/report queries this fake serves rely on the fake returning
+    only the rows satisfying the statement's ``WHERE`` clause. This pins that
+    guarantee for both a single equality and the ``and_``-ed conjunction the
+    internal experiment-submission route uses to scope an Experiment to its
+    Project (``Experiment.id == ... AND Experiment.project_id == ...`` — the
+    Req 17.3/17.4 trust boundary): an Experiment belonging to a *different*
+    Project must NOT be returned by the scoped query. A fake that ignored the
+    ``project_id`` predicate (or returned the whole table) would fail here.
+    """
+    session = _FakeSession(store)
+    project_a, project_b = uuid4(), uuid4()
+    exp_a = Experiment(project_id=project_a, name="a", number=1)
+    exp_b = Experiment(project_id=project_b, name="b", number=1)
+    store.experiments[exp_a.id] = exp_a
+    store.experiments[exp_b.id] = exp_b
+
+    # Single equality (the baseline fan-out shape): only project A's experiments.
+    by_project = await session.execute(select(Experiment).where(Experiment.project_id == project_a))
+    assert by_project.scalars().all() == [exp_a]
+
+    # Conjunction scoped to the correct project returns the one matching row.
+    scoped = await session.execute(
+        select(Experiment).where(
+            Experiment.id == exp_a.id,
+            Experiment.project_id == project_a,
+        )
+    )
+    assert scoped.scalars().first() is exp_a
+
+    # The SAME experiment id scoped to the WRONG project returns nothing: the
+    # conjunction's ``project_id`` predicate is actually enforced.
+    mis_scoped = await session.execute(
+        select(Experiment).where(
+            Experiment.id == exp_a.id,
+            Experiment.project_id == project_b,
+        )
+    )
+    assert mis_scoped.scalars().first() is None
 
 
 @pytest.mark.anyio
