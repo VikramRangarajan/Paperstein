@@ -42,7 +42,7 @@ from app.pipeline.launch import launch_pipeline
 
 router = APIRouter(tags=["projects"])
 
-_GITHUB_URL_PATTERN = re.compile(r"^https://github\.com/(?P<owner>[^/]+)/(?P<name>[^/]+)$")
+_GITHUB_URL_PATTERN = re.compile(r"^https://github\.com/(?P<owner>[^/?#]+)/(?P<name>[^/?#]+)$")
 
 
 def _require_github_repo_url(value: HttpUrl) -> HttpUrl:

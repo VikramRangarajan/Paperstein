@@ -196,7 +196,24 @@ async def test_submit_project_both_omitted_returns_422() -> None:
 
 
 @pytest.mark.anyio
-async def test_submit_project_bad_url_returns_422_with_no_project() -> None:
+@pytest.mark.parametrize(
+    "repository_url",
+    [
+        # Wrong host: not github.com.
+        "https://gitlab.com/octocat/Hello-World",
+        # A query string must not be absorbed into the repository name.
+        "https://github.com/octocat/Hello-World?x=1",
+        # A fragment must not be absorbed into the repository name.
+        "https://github.com/octocat/Hello-World#frag",
+        # An extra trailing path segment is more than {owner}/{name}.
+        "https://github.com/octocat/Hello-World/extra",
+        # A trailing slash leaves an empty third segment.
+        "https://github.com/octocat/Hello-World/",
+        # A non-https scheme is rejected.
+        "http://github.com/octocat/Hello-World",
+    ],
+)
+async def test_submit_project_bad_url_returns_422_with_no_project(repository_url: str) -> None:
     session = _FakeSession()
     app.dependency_overrides[get_session] = _override_session(session)
     app.dependency_overrides[deps.require_team_member] = _override_membership()
@@ -207,13 +224,15 @@ async def test_submit_project_bad_url_returns_422_with_no_project() -> None:
                 f"/api/teams/{_TEAM_ID}/projects",
                 json={
                     "source_ref": "arxiv:1234.5678",
-                    "repository_url": "https://gitlab.com/octocat/Hello-World",
+                    "repository_url": repository_url,
                 },
             )
     finally:
         app.dependency_overrides.clear()
 
     assert response.status_code == 422
+    # The request-model validation rejects the URL before the handler runs, so
+    # no Project (or any row) is created.
     assert session.added == []
     assert session.committed is False
 
