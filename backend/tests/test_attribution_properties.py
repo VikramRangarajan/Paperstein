@@ -92,10 +92,10 @@ _segment_strategy = st.text(
 ).filter(lambda segment: segment not in (".", ".."))
 
 # ``source_ref`` is a 1–2048 char free string (Req 1.1). Exercise Unicode and
-# the length boundaries, excluding only NUL (not a realistic reference value and
-# awkward over HTTP).
+# the length boundaries, excluding NUL and surrogate codepoints: the value is
+# JSON-encoded as UTF-8 over HTTP, which cannot encode lone surrogates.
 _source_ref_strategy = st.text(
-    alphabet=st.characters(blacklist_characters="\x00"),
+    alphabet=st.characters(blacklist_characters="\x00", blacklist_categories=("Cs",)),
     min_size=1,
     max_size=64,
 )
