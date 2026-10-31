@@ -134,7 +134,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       unknown `/api/` path → `404`
     - _Requirements: 7.3, 7.4, 7.5, 7.6_
 
-- [ ] 8. Project submission and retrieval routes
+- [x] 8. Project submission and retrieval routes
   - [x] 8.1 Implement `POST /api/teams/{team_id}/projects` submission
     - Member-guarded; validate the paper `source_ref` (1–2048 chars) and optional repository URL
       against `https://github.com/{owner}/{name}` using Pydantic semantic types; create Paper,
@@ -143,14 +143,14 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       and status; `422` when both source ref and repo are omitted or the URL is malformed (no
       Project created); `500` with no partial data on persist failure; launch the pipeline task
     - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 11.1, 11.2_
-  - [ ] 8.2 Implement `GET /api/projects/{project_id}` and `GET /api/teams/{team_id}/projects`
+  - [x] 8.2 Implement `GET /api/projects/{project_id}` and `GET /api/teams/{team_id}/projects`
     - Single project: return id, status, repo reference, acquired repo URL when present,
       fix-records list when `completed` (empty list when none), `error_message` when `failed`,
       `rejection_reason` when `rejected`, and the report; enforce access (member or public
       project, else `403`); `400` on malformed id, `404` on unknown id; list route returns the
       acting user's team projects (empty collection when none)
     - _Requirements: 5.1, 5.2, 5.3, 5.4, 5.5, 5.6, 5.7, 5.8, 11.3, 11.4, 16.4_
-  - [ ]* 8.3 Write tests for submission and retrieval happy and error paths
+  - [x]* 8.3 Write tests for submission and retrieval happy and error paths
     - `201` success; `422` missing-both and bad-URL (no Project); `500` persist failure; status /
       repo-url / fix-records / error / rejection-reason shapes; `400`/`404`/`403`; empty list
     - _Requirements: 1.3, 1.4, 1.5, 5.3, 5.4, 5.5, 5.6, 5.7, 5.8, 11.3_

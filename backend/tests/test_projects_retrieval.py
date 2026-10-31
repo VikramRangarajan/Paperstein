@@ -1,0 +1,384 @@
+"""Integration tests for the Project retrieval routes.
+
+Covers ``GET /api/projects/{project_id}`` and
+``GET /api/teams/{team_id}/projects`` without a live Postgres connection. The
+:func:`app.db.get_session` dependency is overridden with a fake async session
+that returns canned Project/Repository_Reference/Fix_Record/Report rows for the
+various query shapes, and :func:`app.deps.get_current_user` /
+:func:`app.deps.require_team_member` are overridden to drive the member,
+non-member-public, and non-member-private (``403``) access paths. The app is
+driven in-process through httpx2's ASGI transport; the real SQL runs against the
+Postgres service container in CI.
+"""
+
+from typing import Any
+from uuid import UUID, uuid4
+
+import httpx2
+import pytest
+from sqlmodel.sql.expression import SelectOfScalar
+
+from app import deps
+from app.db import get_session
+from app.main import app
+from app.models import (
+    Fix_Record,
+    Membership,
+    Paper,
+    Project,
+    Report,
+    Repository_Reference,
+    User,
+)
+
+_TEAM_ID = UUID(int=1)
+_USER_ID = UUID(int=2)
+_PROJECT_ID = UUID(int=3)
+_PAPER_ID = UUID(int=4)
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+class _FakeResult:
+    """A minimal stand-in for a SQLAlchemy ``Result``.
+
+    Wraps a list of canned rows and exposes the ``scalars().first()`` /
+    ``scalars().all()`` shape the routes use.
+    """
+
+    def __init__(self, rows: list[Any]) -> None:
+        self._rows = rows
+
+    def scalars(self) -> _FakeResult:
+        return self
+
+    def first(self) -> Any:
+        return self._rows[0] if self._rows else None
+
+    def all(self) -> list[Any]:
+        return list(self._rows)
+
+
+class _FakeSession:
+    """A fake async session returning canned rows keyed by queried entity.
+
+    ``rows`` maps a SQLModel entity type to the list of rows
+    :meth:`execute` returns for a ``select`` of that entity, so a single session
+    can answer the Project, Paper, Repository_Reference, Membership, Fix_Record,
+    and Report queries the routes issue.
+    """
+
+    def __init__(self, rows: dict[type, list[Any]]) -> None:
+        self._rows = rows
+
+    async def execute(self, statement: SelectOfScalar[Any]) -> _FakeResult:
+        entity = statement.column_descriptions[0]["entity"]
+        return _FakeResult(self._rows.get(entity, []))
+
+
+def _override_session(session: _FakeSession):
+    """Build a ``get_session`` override yielding the given fake session."""
+
+    async def _dependency():
+        yield session
+
+    return _dependency
+
+
+def _override_current_user():
+    """Build a ``get_current_user`` override yielding the acting User."""
+
+    async def _dependency() -> User:
+        return User(id=_USER_ID, name="Ada", auth_reference="ref")
+
+    return _dependency
+
+
+def _override_membership():
+    """Build a ``require_team_member`` override yielding the acting Membership."""
+
+    async def _dependency() -> Membership:
+        return Membership(id=uuid4(), user_id=_USER_ID, team_id=_TEAM_ID, role="member")
+
+    return _dependency
+
+
+def _project(**overrides: Any) -> Project:
+    """Build a canned Project with sensible defaults for retrieval tests."""
+    fields: dict[str, Any] = {
+        "id": _PROJECT_ID,
+        "name": "demo",
+        "team_id": _TEAM_ID,
+        "paper_id": _PAPER_ID,
+        "created_by_user_id": _USER_ID,
+        "visibility": "private",
+        "status": "submitted",
+    }
+    fields.update(overrides)
+    return Project(**fields)
+
+
+async def _get_project(rows: dict[type, list[Any]], override_user: bool = True) -> httpx2.Response:
+    """Drive ``GET /api/projects/{project_id}`` against a canned session.
+
+    When the caller does not pin a ``Membership`` row, the acting User is seeded
+    as a member of the Project's team so the shape-focused tests exercise the
+    member-read path; the access-control tests pass an explicit (possibly empty)
+    ``Membership`` list to drive the member / non-member branches themselves.
+    """
+    if Membership not in rows:
+        rows = {
+            **rows,
+            Membership: [Membership(id=uuid4(), user_id=_USER_ID, team_id=_TEAM_ID, role="member")],
+        }
+    session = _FakeSession(rows)
+    app.dependency_overrides[get_session] = _override_session(session)
+    if override_user:
+        app.dependency_overrides[deps.get_current_user] = _override_current_user()
+    try:
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
+            return await client.get(f"/api/projects/{_PROJECT_ID}")
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.anyio
+async def test_get_project_completed_with_fix_records() -> None:
+    project = _project(status="completed", repo_url="https://github.com/octocat/Hello-World")
+    paper = Paper(id=_PAPER_ID, source_ref="arxiv:1", repository_reference_id=None)
+    fix = Fix_Record(project_id=_PROJECT_ID, category="dependencies", summary="pinned deps")
+    response = await _get_project(
+        {
+            Project: [project],
+            Paper: [paper],
+            Fix_Record: [fix],
+            Report: [],
+        }
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["id"] == str(_PROJECT_ID)
+    assert body["status"] == "completed"
+    assert body["repo_url"] == "https://github.com/octocat/Hello-World"
+    assert body["error_message"] is None
+    assert body["rejection_reason"] is None
+    assert body["report"] is None
+    assert body["repository_reference"] is None
+    assert len(body["fix_records"]) == 1
+    assert body["fix_records"][0]["category"] == "dependencies"
+    assert body["fix_records"][0]["summary"] == "pinned deps"
+
+
+@pytest.mark.anyio
+async def test_get_project_completed_with_empty_fix_records() -> None:
+    project = _project(status="completed")
+    paper = Paper(id=_PAPER_ID, source_ref="arxiv:1", repository_reference_id=None)
+    response = await _get_project({Project: [project], Paper: [paper], Fix_Record: [], Report: []})
+
+    assert response.status_code == 200
+    assert response.json()["fix_records"] == []
+
+
+@pytest.mark.anyio
+async def test_get_project_failed_includes_error_message() -> None:
+    project = _project(status="failed", error_message="agent timed out")
+    paper = Paper(id=_PAPER_ID, source_ref="arxiv:1", repository_reference_id=None)
+    response = await _get_project({Project: [project], Paper: [paper], Report: []})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "failed"
+    assert body["error_message"] == "agent timed out"
+    # Fix records are only surfaced for a completed Project.
+    assert body["fix_records"] is None
+
+
+@pytest.mark.anyio
+async def test_get_project_rejected_includes_rejection_reason() -> None:
+    project = _project(status="rejected", rejection_reason="needs a GPU")
+    paper = Paper(id=_PAPER_ID, source_ref="arxiv:1", repository_reference_id=None)
+    response = await _get_project({Project: [project], Paper: [paper], Report: []})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "rejected"
+    assert body["rejection_reason"] == "needs a GPU"
+
+
+@pytest.mark.anyio
+async def test_get_project_includes_repository_reference() -> None:
+    repo_id = uuid4()
+    project = _project(status="forking")
+    paper = Paper(id=_PAPER_ID, source_ref="arxiv:1", repository_reference_id=repo_id)
+    repository = Repository_Reference(
+        id=repo_id,
+        host_url="https://github.com/octocat/Hello-World",
+        owner="octocat",
+        name="Hello-World",
+    )
+    response = await _get_project(
+        {
+            Project: [project],
+            Paper: [paper],
+            Repository_Reference: [repository],
+            Report: [],
+        }
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    reference = body["repository_reference"]
+    assert reference["id"] == str(repo_id)
+    assert reference["owner"] == "octocat"
+    assert reference["name"] == "Hello-World"
+    assert reference["host_url"] == "https://github.com/octocat/Hello-World"
+
+
+@pytest.mark.anyio
+async def test_get_project_repository_reference_missing_row() -> None:
+    # The Paper links a repository id, but the referenced row is absent.
+    project = _project(status="forking")
+    paper = Paper(id=_PAPER_ID, source_ref="arxiv:1", repository_reference_id=uuid4())
+    response = await _get_project(
+        {Project: [project], Paper: [paper], Repository_Reference: [], Report: []}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["repository_reference"] is None
+
+
+@pytest.mark.anyio
+async def test_get_project_missing_paper_has_no_repository_reference() -> None:
+    project = _project(status="forking")
+    response = await _get_project({Project: [project], Paper: [], Report: []})
+
+    assert response.status_code == 200
+    assert response.json()["repository_reference"] is None
+
+
+@pytest.mark.anyio
+async def test_get_project_includes_report() -> None:
+    experiment_id = uuid4()
+    project = _project(status="completed")
+    paper = Paper(id=_PAPER_ID, source_ref="arxiv:1", repository_reference_id=None)
+    report = Report(
+        project_id=_PROJECT_ID,
+        reproduced=[experiment_id],
+        not_reproduced=[],
+        repo_url="https://github.com/octocat/Hello-World",
+        rejected_for_resources=False,
+        rejection_reason=None,
+        summary="all reproduced",
+    )
+    response = await _get_project(
+        {Project: [project], Paper: [paper], Fix_Record: [], Report: [report]}
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["report"]["reproduced"] == [str(experiment_id)]
+    assert body["report"]["not_reproduced"] == []
+    assert body["report"]["repo_url"] == "https://github.com/octocat/Hello-World"
+    assert body["report"]["rejected_for_resources"] is False
+    assert body["report"]["summary"] == "all reproduced"
+
+
+@pytest.mark.anyio
+async def test_get_project_malformed_id_returns_400() -> None:
+    app.dependency_overrides[deps.get_current_user] = _override_current_user()
+    app.dependency_overrides[get_session] = _override_session(_FakeSession({}))
+    try:
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.get("/api/projects/not-a-uuid")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Malformed project identifier"
+
+
+@pytest.mark.anyio
+async def test_get_project_unknown_id_returns_404() -> None:
+    response = await _get_project({Project: [], Report: []})
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Project not found"
+
+
+@pytest.mark.anyio
+async def test_get_private_project_non_member_returns_403() -> None:
+    # A private project whose owning-team membership lookup resolves nothing.
+    project = _project(visibility="private")
+    response = await _get_project({Project: [project], Membership: [], Report: []})
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Not a member of this project's team"
+
+
+@pytest.mark.anyio
+async def test_get_private_project_member_allowed() -> None:
+    project = _project(visibility="private", status="analyzing")
+    paper = Paper(id=_PAPER_ID, source_ref="arxiv:1", repository_reference_id=None)
+    membership = Membership(id=uuid4(), user_id=_USER_ID, team_id=_TEAM_ID, role="member")
+    response = await _get_project(
+        {Project: [project], Paper: [paper], Membership: [membership], Report: []}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "analyzing"
+
+
+@pytest.mark.anyio
+async def test_get_public_project_readable_by_non_member() -> None:
+    # A public project is readable even with no Membership resolved.
+    project = _project(visibility="public", status="submitted")
+    paper = Paper(id=_PAPER_ID, source_ref="arxiv:1", repository_reference_id=None)
+    response = await _get_project({Project: [project], Paper: [paper], Membership: [], Report: []})
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "submitted"
+
+
+@pytest.mark.anyio
+async def test_list_team_projects_returns_summaries() -> None:
+    projects = [
+        _project(id=UUID(int=10), status="submitted"),
+        _project(id=UUID(int=11), status="completed"),
+    ]
+    session = _FakeSession({Project: projects})
+    app.dependency_overrides[get_session] = _override_session(session)
+    app.dependency_overrides[deps.require_team_member] = _override_membership()
+    try:
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.get(f"/api/teams/{_TEAM_ID}/projects")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body) == 2
+    assert {entry["id"] for entry in body} == {str(UUID(int=10)), str(UUID(int=11))}
+    assert {entry["status"] for entry in body} == {"submitted", "completed"}
+
+
+@pytest.mark.anyio
+async def test_list_team_projects_empty_collection() -> None:
+    session = _FakeSession({Project: []})
+    app.dependency_overrides[get_session] = _override_session(session)
+    app.dependency_overrides[deps.require_team_member] = _override_membership()
+    try:
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.get(f"/api/teams/{_TEAM_ID}/projects")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert response.json() == []
