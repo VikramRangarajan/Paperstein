@@ -24,9 +24,9 @@ Gate behaviour (Req 17.3, 17.4):
 - A token that does not match the referenced Project yields ``403``.
 - An ``experiment_id`` that is not an Experiment declared for that specific
   Project yields ``403``.
-- On a match, the declared Experiment's run is enqueued through the
+- On a match, a ``queued`` ExperimentRun is created and enqueued through the
   :func:`~app.pipeline.enqueue.enqueue_experiment_run` seam and ``202`` is
-  returned.
+  returned with the enqueued run's id.
 """
 
 import hmac
@@ -63,14 +63,15 @@ class ExperimentSubmissionRequest(BaseModel):
 class ExperimentSubmissionResponse(BaseModel):
     """Payload returned when an ExperimentRun is enqueued (Req 17.3).
 
-    Echoes the Project and Experiment the run was enqueued for and the enqueued
-    ``variant``, so the agent can correlate the submission with the run it
-    requested.
+    Echoes the Project and Experiment the run was enqueued for, the enqueued
+    ``variant``, and the id of the newly created ``queued`` run, so the agent
+    can correlate the submission with the run it requested.
     """
 
     project_id: UUID
     experiment_id: UUID
     variant: RunVariant
+    run_id: UUID
 
 
 def _resolve_project_token(project: Project) -> str | None:
@@ -114,9 +115,9 @@ async def submit_experiment(
     **that specific** Project may be enqueued, so the ``experiment_id`` is
     looked up scoped to the
     Project's id; an experiment that is not declared for the Project yields
-    ``403`` (Req 17.3, 17.4). On a match the run is handed to the
-    :func:`~app.pipeline.enqueue.enqueue_experiment_run` seam and ``202`` is
-    returned.
+    ``403`` (Req 17.3, 17.4). On a match a ``queued`` ExperimentRun is created
+    and handed to the :func:`~app.pipeline.enqueue.enqueue_experiment_run` seam
+    and ``202`` is returned with the enqueued run's id.
 
     Raises:
         HTTPException: ``404`` on an unknown Project, or ``403`` when the token
@@ -152,9 +153,10 @@ async def submit_experiment(
             detail="Experiment is not declared for this project",
         )
 
-    enqueue_experiment_run(experiment.id, payload.variant)
+    run = await enqueue_experiment_run(experiment.id, payload.variant, session)
     return ExperimentSubmissionResponse(
         project_id=project.id,
         experiment_id=experiment.id,
         variant=payload.variant,
+        run_id=run.id,
     )

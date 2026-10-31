@@ -16,11 +16,12 @@ from uuid import UUID, uuid4
 
 import httpx2
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
 from app.db import get_session
 from app.main import app
-from app.models import Experiment, Project
+from app.models import Experiment, ExperimentRun, Project, RunVariant
 from app.routes import internal
 
 _PROJECT_ID = UUID(int=1)
@@ -28,6 +29,7 @@ _EXPERIMENT_ID = UUID(int=2)
 _TEAM_ID = UUID(int=3)
 _PAPER_ID = UUID(int=4)
 _USER_ID = UUID(int=5)
+_RUN_ID = UUID(int=6)
 _TOKEN = "project-1-agent-token"
 
 
@@ -146,8 +148,13 @@ async def test_matching_token_enqueues_declared_experiment(
 ) -> None:
     calls: list[tuple[UUID, str]] = []
 
-    def _record(experiment_id: UUID, variant: str) -> None:
+    async def _record(
+        experiment_id: UUID, variant: RunVariant, session: AsyncSession
+    ) -> ExperimentRun:
         calls.append((experiment_id, variant))
+        return ExperimentRun(
+            id=_RUN_ID, experiment_id=experiment_id, variant=variant, status="queued"
+        )
 
     monkeypatch.setattr(internal, "enqueue_experiment_run", _record)
 
@@ -166,6 +173,7 @@ async def test_matching_token_enqueues_declared_experiment(
     assert body["project_id"] == str(_PROJECT_ID)
     assert body["experiment_id"] == str(_EXPERIMENT_ID)
     assert body["variant"] == "fixed"
+    assert body["run_id"] == str(_RUN_ID)
     # The declared experiment's run was enqueued exactly once, in the variant asked for.
     assert calls == [(_EXPERIMENT_ID, "fixed")]
 
