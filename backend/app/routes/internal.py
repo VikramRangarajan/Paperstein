@@ -29,6 +29,7 @@ Gate behaviour (Req 17.3, 17.4):
   returned.
 """
 
+import hmac
 from typing import Annotated
 from uuid import UUID
 
@@ -107,9 +108,11 @@ async def submit_experiment(
     ``X-Agent-Token`` header rather than by a User (Req 17.2). The referenced
     Project is loaded first: an unknown ``project_id`` yields ``404``. The
     presented token is then compared against the Project's expected token
-    (resolved through :func:`_resolve_project_token`); a mismatch yields ``403``
-    (Req 17.4). Only an Experiment already declared for **that specific** Project
-    may be enqueued, so the ``experiment_id`` is looked up scoped to the
+    (resolved through :func:`_resolve_project_token`) using a constant-time
+    comparison (:func:`hmac.compare_digest`) to avoid a timing side-channel; a
+    mismatch yields ``403`` (Req 17.4). Only an Experiment already declared for
+    **that specific** Project may be enqueued, so the ``experiment_id`` is
+    looked up scoped to the
     Project's id; an experiment that is not declared for the Project yields
     ``403`` (Req 17.3, 17.4). On a match the run is handed to the
     :func:`~app.pipeline.enqueue.enqueue_experiment_run` seam and ``202`` is
@@ -128,7 +131,7 @@ async def submit_experiment(
         )
 
     expected_token = _resolve_project_token(project)
-    if expected_token is None or agent_token != expected_token:
+    if expected_token is None or not hmac.compare_digest(agent_token, expected_token):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Agent token does not match the project",
