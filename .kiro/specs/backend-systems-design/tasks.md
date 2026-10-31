@@ -34,7 +34,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     `uv run pyrefly check` all run clean on an empty surface
   - _Requirements: 6.1, 7.1_
 
-- [ ] 2. Set up CI (GitHub Actions)
+- [x] 2. Set up CI (GitHub Actions)
   - Create `.github/workflows/ci.yml` running on every pull request and on pushes to `main`
   - Define two separate, parallel jobs so backend and frontend failures are isolated:
     - **Backend job**: set up uv, install Python 3.14 (`uv python install 3.14`), `uv sync`, then
@@ -49,7 +49,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     repo settings (out of band from the workflow file) so merges are blocked on red
   - _Steering: workflow (CI/CD standards — lint + typecheck + tests at 100% coverage on every PR)_
 
-- [ ] 3. Database engine, session, and startup validation
+- [x] 3. Database engine, session, and startup validation
   - [x] 3.1 Implement `app/db.py` async engine/session from `DATABASE_URL`
     - Read `DATABASE_URL` from the environment; raise with message `"DATABASE_URL required"`
       when unset or empty; raise a "Postgres connection string is required" message when it does
@@ -100,7 +100,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     - **Property 7: Attribution is always set**
     - **Validates: Requirements 9.3, 11.1, 13.1**
 
-- [ ] 5. Dependency injection: user resolution and team guards
+- [x] 5. Dependency injection: user resolution and team guards
   - [x] 5.1 Implement `app/deps.py` current-user resolver and team guards
     - `get_current_user` resolving the opaque `X-Auth-Reference` header to a seeded `User` (demo
       stub); `require_team_member` (403 when no Membership in `team_id`); `require_team_leader`
@@ -113,7 +113,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     - **Property 3: Exactly one leader per team**
     - **Validates: Requirements 10.1, 10.3**
 
-- [ ] 6. Project status machine
+- [x] 6. Project status machine
   - [x] 6.1 Implement `advance_status` transition helper
     - Define the legal `ProjectStatus` transition set and an `advance_status(project, target)`
       helper that asserts the target is a legal successor and that `completed`/`failed`/`rejected`
