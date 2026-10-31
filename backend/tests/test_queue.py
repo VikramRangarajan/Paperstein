@@ -19,6 +19,7 @@ from types import TracebackType
 from uuid import UUID, uuid4
 
 import pytest
+from sqlmodel import select
 
 from app.models import Experiment, ExperimentRun, Project, Report
 from app.pipeline import providers
@@ -28,6 +29,7 @@ from app.pipeline.queue import (
     DEFAULT_EXPERIMENT_WALLCLOCK_SECONDS,
     ExperimentQueue,
 )
+from tests.fake_session import FakeResult, filter_rows
 from tests.fakes import FakeWorkerPool
 
 
@@ -56,7 +58,20 @@ class _Store:
 
 
 class _FakeSession:
-    """A fake async session backed by a shared :class:`_Store`."""
+    """A fake async session backed by a shared :class:`_Store`.
+
+    ``execute(select(...))`` honours the statement's ``WHERE`` predicate
+    faithfully through the shared :func:`tests.fake_session.filter_rows`: it
+    returns only the backing rows that satisfy *every* equality in the clause
+    (a single ``col == value`` or an ``and_``-ed conjunction), exactly as a real
+    database would, so a query that mis-scoped or dropped a predicate would be
+    caught here rather than passing against the whole table. This fake keeps the
+    queue unit tests' single-session-per-run model: it has no identity map and
+    mutates the shared store rows in place (``get`` returns the stored instance,
+    ``commit``/``refresh`` are no-ops), which is the semantics those tests rely
+    on and is intentionally simpler than the identity-map fakes in
+    :mod:`tests.test_orchestrator` / :mod:`tests.e2e_support`.
+    """
 
     def __init__(self, store: _Store) -> None:
         self._store = store
@@ -88,38 +103,21 @@ class _FakeSession:
     async def refresh(self, obj: object) -> None:
         return None
 
-    async def execute(self, statement: object) -> _FakeResult:
+    async def execute(self, statement: object) -> FakeResult:
         # Serve the ORM ``select`` queries ``persist_report`` issues (the Report
         # existence check and the Experiment/ExperimentRun lookups). The selected
-        # entity and the single ``col == value`` filter are introspected off the
-        # statement so only the matching backing rows are returned.
+        # entity is introspected off the statement and the ``WHERE`` clause is
+        # evaluated faithfully by the shared
+        # :func:`tests.fake_session.filter_rows`, so only the rows satisfying
+        # *every* equality predicate are returned — a single ``col == value`` or
+        # an ``and_``-ed conjunction alike. A query that dropped a scoping
+        # predicate would therefore see fewer rows here, never the whole table.
         entity = statement.column_descriptions[0]["entity"]  # type: ignore[attr-defined]
-        where = statement.whereclause  # type: ignore[attr-defined]
-        column = where.left.key
-        value = where.right.value
-        rows = [row for row in self._store._table(entity).values() if getattr(row, column) == value]
-        return _FakeResult(rows)
-
-
-class _FakeResult:
-    """A minimal stand-in for an async ``Result`` yielding scalar rows."""
-
-    def __init__(self, rows: list[object]) -> None:
-        self._rows = rows
-
-    def scalars(self) -> _FakeScalars:
-        return _FakeScalars(self._rows)
-
-
-class _FakeScalars:
-    def __init__(self, rows: list[object]) -> None:
-        self._rows = rows
-
-    def all(self) -> list[object]:
-        return self._rows
-
-    def first(self) -> object | None:
-        return self._rows[0] if self._rows else None
+        rows = filter_rows(
+            list(self._store._table(entity).values()),
+            statement.whereclause,  # type: ignore[attr-defined]
+        )
+        return FakeResult(rows)
 
 
 class _FakeSessionFactory:
@@ -174,6 +172,64 @@ def _make_queue(store: _Store, pool: object, **kwargs: object) -> ExperimentQueu
 def _reset_providers():
     yield
     providers.reset_providers()
+
+
+@pytest.mark.anyio
+async def test_fake_session_honors_single_and_conjunction_where_predicates() -> None:
+    """The fake must filter by the ``WHERE`` predicate, not return the whole table.
+
+    This pins the representativeness guarantee the fake exists to provide: a
+    ``select`` must yield only the rows satisfying the clause, for both a single
+    equality and the ``and_``-ed conjunction the internal experiment-submission
+    route uses to scope an Experiment to its Project
+    (``Experiment.id == ... AND Experiment.project_id == ...`` — the Req 17.3/17.4
+    trust boundary). An Experiment belonging to a *different* Project must NOT be
+    returned by the scoped query, so a fake that ignored ``project_id`` (or
+    returned the whole table) would fail this test.
+    """
+    store = _Store()
+    project_a, project_b = uuid4(), uuid4()
+    exp_a = Experiment(project_id=project_a, name="a", number=1)
+    exp_b = Experiment(project_id=project_b, name="b", number=1)
+    # An Experiment in project B that happens to share exp_a's project-less id
+    # space: only the project scoping distinguishes the two queries below.
+    store.experiments[exp_a.id] = exp_a
+    store.experiments[exp_b.id] = exp_b
+    session = _FakeSession(store)
+
+    # Single equality: only exp_a matches ``id == exp_a.id``.
+    single = await session.execute(select(Experiment).where(Experiment.id == exp_a.id))
+    assert single.scalars().all() == [exp_a]
+
+    # Conjunction scoped to the correct project returns the one matching row.
+    scoped = await session.execute(
+        select(Experiment).where(
+            Experiment.id == exp_a.id,
+            Experiment.project_id == project_a,
+        )
+    )
+    assert scoped.scalars().all() == [exp_a]
+
+    # The SAME experiment id scoped to the WRONG project returns nothing: the
+    # conjunction's ``project_id`` predicate is actually enforced. A fake that
+    # dropped that predicate would wrongly return exp_a here.
+    mis_scoped = await session.execute(
+        select(Experiment).where(
+            Experiment.id == exp_a.id,
+            Experiment.project_id == project_b,
+        )
+    )
+    assert mis_scoped.scalars().first() is None
+
+    # And a run lookup by experiment never leaks another experiment's runs.
+    run_a = ExperimentRun(experiment_id=exp_a.id, variant="baseline", status="queued")
+    run_b = ExperimentRun(experiment_id=exp_b.id, variant="baseline", status="queued")
+    store.runs[run_a.id] = run_a
+    store.runs[run_b.id] = run_b
+    run_result = await session.execute(
+        select(ExperimentRun).where(ExperimentRun.experiment_id == exp_a.id)
+    )
+    assert run_result.scalars().all() == [run_a]
 
 
 def test_defaults_are_one_hour_and_a_memory_ceiling() -> None:
