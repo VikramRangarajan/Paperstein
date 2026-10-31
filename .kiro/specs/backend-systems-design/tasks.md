@@ -173,12 +173,12 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     - _Requirements: 18.3, 20.5_
 
 - [ ] 10. Internal per-project experiment-submission route
-  - [ ] 10.1 Implement `POST /api/internal/experiments`
+  - [x] 10.1 Implement `POST /api/internal/experiments`
     - Gate by the per-project agent token minted at container launch; enqueue only
       `ExperimentRun`s for Experiments already declared for that specific project; `403` on
       token/project mismatch or undeclared experiment; `404` on unknown project
     - _Requirements: 17.1, 17.2, 17.3, 17.4_
-  - [ ]* 10.2 Write unit tests for token scope enforcement
+  - [x]* 10.2 Write unit tests for token scope enforcement
     - Matching token enqueues a declared experiment; mismatched token → `403`; undeclared
       experiment → `403`
     - _Requirements: 17.3, 17.4_
