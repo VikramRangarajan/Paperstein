@@ -116,15 +116,34 @@ def test_is_legal_transition_rejects_illegal_edges(
     assert is_legal_transition(current, target) is False
 
 
+LEGAL_EDGES: tuple[tuple[ProjectStatus, ProjectStatus], ...] = tuple(
+    (current, target)
+    for current, targets in LEGAL_TRANSITIONS.items()
+    for target in sorted(targets)
+)
+"""Every ``(current, target)`` pair that is a legal transition.
+
+Derived from :data:`LEGAL_TRANSITIONS` so the persisting success-path test below
+covers *all* legal edges: dropping an edge from the mapping (e.g. a regressed
+``verifying → completed``) removes the corresponding parametrization case, and a
+mapping/persistence regression on any surviving edge is caught by the assertions.
+"""
+
+
 @pytest.mark.anyio
-async def test_advance_status_persists_a_legal_transition() -> None:
-    project = _project("submitted")
+@pytest.mark.parametrize(("current", "target"), LEGAL_EDGES)
+async def test_advance_status_persists_a_legal_transition(
+    current: ProjectStatus, target: ProjectStatus
+) -> None:
+    project = _project(current)
     session = _FakeSession()
 
-    result = await advance_status(project, "analyzing", session)  # type: ignore[arg-type]
+    result = await advance_status(project, target, session)  # type: ignore[arg-type]
 
+    # The returned object is the same instance, moved to the target status.
     assert result is project
-    assert project.status == "analyzing"
+    assert project.status == target
+    # Exactly one add + one commit + one refresh persist the transition.
     assert session.added == [project]
     assert session.commits == 1
     assert session.refreshed == [project]
