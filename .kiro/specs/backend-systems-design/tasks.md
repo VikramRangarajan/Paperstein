@@ -63,7 +63,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     - _Requirements: 6.2, 6.3_
 
 - [ ] 4. Data model: Literal aliases and all SQLModel entities
-  - [ ] 4.1 Define `Literal` type aliases and shared column helpers in `app/models.py`
+  - [x] 4.1 Define `Literal` type aliases and shared column helpers in `app/models.py`
     - `type Role`, `type Visibility`, `type ProjectStatus`, `type FixCategory`, `type RunVariant`,
       `type RunStatus` as `Literal[...]`; shared UUID4 PK default and UTC `created_at` default
       (≥1s precision) helpers; no `Enum` subclasses
