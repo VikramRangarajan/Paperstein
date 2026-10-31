@@ -10,12 +10,16 @@ them and substitute them through :mod:`app.pipeline.providers`.
   (analysis + repo URL + experiments + fix records) by default, and can be
   configured to simulate a capability-gap ``rejection_reason`` or an ``error``
   instead (Req 8.4, 8.8, 8.9).
+* :class:`HangingAgentRunner` never returns (it awaits an Event that is never
+  set), so a tiny agent-pipeline budget deterministically trips the
+  orchestrator's end-to-end wall-clock timeout without real sleeping (Req 2.4).
 * :class:`FakeContainerService` returns canned container results, including a
   cap-exceeded worker outcome (Req 8.5).
 * :class:`FakeWorkerPool` returns canned :class:`ExperimentOutcome`\\ s,
   including a cap-exceeded one (Req 8.6, 13.4, 15.2).
 """
 
+import asyncio
 from pathlib import Path
 
 from app.models import ExperimentRun
@@ -87,6 +91,38 @@ class FakeAgentRunner:
         if self.error is not None:
             return AgentResult(error=self.error)
         return _canned_success()
+
+
+class HangingAgentRunner:
+    """An :class:`~app.pipeline.agent.AgentRunner` that never returns.
+
+    Satisfies the :class:`~app.pipeline.agent.AgentRunner` Protocol structurally.
+    :meth:`run` awaits an :class:`asyncio.Event` that is never set, so the call
+    only ever completes by being cancelled. Paired with a tiny agent-pipeline
+    budget this deterministically triggers the orchestrator's
+    :class:`asyncio.wait_for` timeout (Req 2.4) without any real sleeping. The
+    :attr:`cancelled` flag records whether the awaiting ``run`` was cancelled, so
+    a test can assert the agent was torn down on timeout.
+    """
+
+    def __init__(self) -> None:
+        self.contexts: list[AgentContext] = []
+        self.cancelled = False
+
+    async def run(self, ctx: AgentContext) -> AgentResult:
+        """Record ``ctx`` and block on an Event that is never set.
+
+        Awaiting the Event yields control so :class:`asyncio.wait_for` can fire
+        its timeout and cancel this coroutine; the ``except`` records the
+        cancellation and re-raises so cancellation still propagates.
+        """
+        self.contexts.append(ctx)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        return _canned_success()  # pragma: no cover - the Event is never set
 
 
 class FakeContainerService:

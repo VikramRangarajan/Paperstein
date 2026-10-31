@@ -232,7 +232,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       (persist reported `Fix_Record`s); all transitions through `advance_status`; persist a
       `started_by_user_id` AgentSession
     - _Requirements: 2.1, 2.2, 2.3, 2.6, 3.1, 3.2, 3.3, 3.5, 4.1, 4.2, 4.3, 4.5, 12.1, 12.2, 12.3, 13.1, 18.1, 18.4_
-  - [ ] 15.2 Implement timeouts, failure, and rejection handling
+  - [x] 15.2 Implement timeouts, failure, and rejection handling
     - Enforce the single end-to-end agent-pipeline wall-clock budget (default 3600s) → `failed`
       with a timeout `error_message`; malformed `AnalysisResult` → `failed`, persist no
       `Analysis_Result`; fix-operation failure → `failed` retaining persisted `Fix_Record`s;

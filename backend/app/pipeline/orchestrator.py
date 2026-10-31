@@ -10,11 +10,31 @@ experiment queue — it opens its own :class:`~sqlalchemy.ext.asyncio.AsyncSessi
 through the :func:`app.db.get_session_factory` seam (substituted by a fake in
 tests, so the DAG is driven deterministically without Postgres).
 
-Scope of this task (15.1) is the happy-path progression plus the two
-credential preconditions; the end-to-end agent-pipeline budget/timeout,
-malformed-analysis/fix-failure → ``failed``, agent GPU/too-heavy → ``rejected``
-(Task 15.2), and the verify loop (Task 15.3) are layered on later. The DAG here
-assumes the agent returns a well-formed SUCCESS :class:`~app.pipeline.agent.AgentResult`:
+Scope through Task 15.2 is the happy-path progression, the two credential
+preconditions, the single end-to-end agent-pipeline wall-clock budget/timeout,
+and the three-way :class:`~app.pipeline.agent.AgentResult` branching
+(success / rejection / error); the verify loop (Task 15.3) is layered on later
+(the success path still stops at ``fixing``). The DAG drives the agent and
+branches on its reported outcome:
+
+* The whole agent chain (analysis + repo acquisition + fixup) runs under one
+  configurable end-to-end budget (:data:`DEFAULT_AGENT_PIPELINE_BUDGET_SECONDS`,
+  default 3600s); exceeding it moves the Project to ``failed`` with a timeout
+  ``error_message`` and cancels the agent (Req 2.4). This budget is independent
+  of the per-experiment wall-clock cap in :mod:`app.pipeline.queue` — they are
+  two separately configurable caps and must not share a constant (Req 13.4,
+  15.4).
+* An agent-reported **rejection** (the experiments need a GPU / are too heavy for
+  this CPU-only demo) moves the Project to ``rejected`` with the
+  ``rejection_reason`` and persists no partial data (Req 15.1, 15.3, 15.4).
+* An agent-reported **error** (a malformed/incomplete analysis, a failed fix
+  operation, or any other inability to complete) moves the Project to ``failed``
+  with an ``error_message`` and persists no ``Analysis_Result`` (Req 2.5); any
+  ``Fix_Record``\\ s already persisted for the Project are retained, never
+  rolled back (Req 4.6).
+
+On the SUCCESS path the agent returns a well-formed
+:class:`~app.pipeline.agent.AgentResult` and the DAG advances:
 
 1. **analyzing** (Req 2.1): ``submitted → analyzing``. ``KIRO_API_KEY`` must be
    present and non-empty — absent/empty moves the Project to ``failed`` *before*
@@ -44,6 +64,7 @@ Every status change goes through :func:`app.pipeline.status.advance_status`, the
 single legal-transition gate (Property 1).
 """
 
+import asyncio
 import os
 import secrets
 from pathlib import Path
@@ -73,6 +94,18 @@ from app.pipeline.status import advance_status
 # AgentContext; the real container launch (Task 20) binds it to a host path.
 _AGENT_MOUNT = Path("/workspace/repo")
 
+DEFAULT_AGENT_PIPELINE_BUDGET_SECONDS: float = 3600.0
+"""Default end-to-end agent-pipeline wall-clock budget in seconds (1 hour).
+
+Bounds the *whole* agent chain — analysis, repository acquisition, and fixup —
+as a single :meth:`~app.pipeline.agent.AgentRunner.run` call wrapped in
+:func:`asyncio.wait_for`; exceeding it moves the Project to ``failed`` with a
+timeout ``error_message`` (Req 2.4). It is **independent** of
+:data:`app.pipeline.queue.DEFAULT_EXPERIMENT_WALLCLOCK_SECONDS`, the
+per-experiment cap: the two budgets happen to share the 1-hour default but are
+separate, separately configurable concepts and deliberately do not reuse the
+same constant (Req 13.4, 15.4)."""
+
 
 def _mint_agent_token() -> str:
     """Return a fresh, unguessable per-project agent token (Req 17.2).
@@ -86,7 +119,12 @@ def _mint_agent_token() -> str:
     return secrets.token_urlsafe(32)
 
 
-async def run_pipeline(project_id: UUID, started_by_user_id: UUID) -> None:
+async def run_pipeline(
+    project_id: UUID,
+    started_by_user_id: UUID,
+    *,
+    agent_budget_seconds: float = DEFAULT_AGENT_PIPELINE_BUDGET_SECONDS,
+) -> None:
     """Drive the Project identified by ``project_id`` through the lifecycle DAG.
 
     The background ``asyncio`` entry point (scheduled by
@@ -96,23 +134,31 @@ async def run_pipeline(project_id: UUID, started_by_user_id: UUID) -> None:
     before the agent runs when ``KIRO_API_KEY`` is absent/empty (Req 2.6) and at
     acquisition when ``GITHUB_TOKEN`` is absent/empty (Req 3.5). ``started_by_user_id``
     is the User who submitted the Project; it attributes the recorded
-    :class:`~app.models.AgentSession` (Req 18.1, 18.4). A ``project_id`` that no
-    longer resolves to a row is a no-op.
+    :class:`~app.models.AgentSession` (Req 18.1, 18.4). ``agent_budget_seconds``
+    is the configurable end-to-end agent-pipeline wall-clock budget bounding the
+    single agent call (default :data:`DEFAULT_AGENT_PIPELINE_BUDGET_SECONDS`,
+    independent of the per-experiment cap). A ``project_id`` that no longer
+    resolves to a row is a no-op.
     """
     async with db.get_session_factory()() as session:
         project = await session.get(Project, project_id)
         if project is None:
             return
-        await _drive(project, started_by_user_id, session)
+        await _drive(project, started_by_user_id, session, agent_budget_seconds)
 
 
-async def _drive(project: Project, started_by_user_id: UUID, session: AsyncSession) -> None:
+async def _drive(
+    project: Project,
+    started_by_user_id: UUID,
+    session: AsyncSession,
+    agent_budget_seconds: float,
+) -> None:
     """Advance ``project`` through analyzing → forking → fixing on the happy path.
 
-    Enforces the two credential preconditions, invokes the agent once, and
-    persists every reported record. Each stage is a small helper so Task 15.2/15.3
-    can extend the DAG (timeouts, rejection, the verify loop) without rewriting
-    the happy path.
+    Enforces the two credential preconditions, invokes the agent once under the
+    end-to-end budget, then branches on its reported outcome (success /
+    rejection / error). Each stage is a small helper so Task 15.3 can extend the
+    DAG (the verify loop) without rewriting the happy path.
     """
     # --- analyzing (Req 2.1, 2.6) --------------------------------------------
     # ``submitted`` only legally advances to ``analyzing``; ``failed`` is reached
@@ -136,15 +182,54 @@ async def _drive(project: Project, started_by_user_id: UUID, session: AsyncSessi
 
     paper = await session.get(Paper, project.paper_id)
     source_ref = paper.source_ref if paper is not None else ""
-    result = await get_agent_runner().run(
-        AgentContext(
-            project_id=project.id,
-            paper_source_ref=source_ref,
-            agent_token=token,
-            mount_path=str(_AGENT_MOUNT),
-        )
+    ctx = AgentContext(
+        project_id=project.id,
+        paper_source_ref=source_ref,
+        agent_token=token,
+        mount_path=str(_AGENT_MOUNT),
     )
 
+    # --- agent-pipeline budget (Req 2.4, independent of the per-experiment cap) -
+    # The whole agent chain (analysis + acquisition + fixup) is one call bounded
+    # by the single end-to-end budget. On timeout, ``wait_for`` cancels the agent
+    # and the Project fails with a timeout message; no partial data is persisted
+    # because the result never arrived.
+    try:
+        result = await asyncio.wait_for(get_agent_runner().run(ctx), timeout=agent_budget_seconds)
+    except TimeoutError:
+        await _fail(
+            project,
+            session,
+            error_message=(
+                "The agent pipeline exceeded its end-to-end wall-clock budget of "
+                f"{agent_budget_seconds:g}s; the agent run was cancelled."
+            ),
+        )
+        return
+
+    # --- agent-outcome branching (Req 15.1/15.3, 2.5) ------------------------
+    # The AgentResult validator guarantees exactly one of success / rejection /
+    # error, so the three branches are mutually exclusive.
+    if result.rejection_reason is not None:
+        # Capability gap (needs a GPU / too heavy): a distinct terminal state
+        # from ``failed`` reached via the legal analyzing→rejected edge. The
+        # validator guarantees the result carries no partial success data, so
+        # nothing is persisted (no Analysis_Result, experiments, repo, fixes).
+        await _reject(project, session, rejection_reason=result.rejection_reason)
+        return
+    if result.error is not None:
+        # The agent could not complete (malformed/incomplete analysis, a failed
+        # fix operation, ...). Fail with the reported cause and persist no
+        # Analysis_Result (Req 2.5). Any Fix_Records already persisted for the
+        # Project are retained — ``_fail`` never rolls records back (Req 4.6).
+        await _fail(
+            project,
+            session,
+            error_message=f"The agent run did not complete: {result.error}",
+        )
+        return
+
+    # --- SUCCESS: persist analysis + experiments (Req 2.3, 12.1, 12.2) -------
     await _persist_analysis(project, result, session)
 
     # --- forking (Req 3.1, 3.3, 3.5) -----------------------------------------
@@ -169,11 +254,30 @@ async def _fail(project: Project, session: AsyncSession, *, error_message: str) 
 
     Persists a descriptive ``error_message`` and routes the terminal transition
     through :func:`advance_status`; ``failed`` is a legal successor of every
-    working stage, so this is valid from both ``submitted`` (the KIRO_API_KEY
-    precondition) and ``forking`` (the GITHUB_TOKEN precondition).
+    working stage (``analyzing``, ``forking``, ``fixing``), so this is valid from
+    the KIRO_API_KEY precondition (``analyzing``), the budget timeout and the
+    agent-error branch (``analyzing``), and the GITHUB_TOKEN precondition
+    (``forking``). It only sets the terminal status and message: it never deletes
+    or rolls back records, so any Fix_Records already persisted for the Project
+    are retained on a fix-operation failure (Req 4.6).
     """
     project.error_message = error_message
     await advance_status(project, "failed", session)
+
+
+async def _reject(project: Project, session: AsyncSession, *, rejection_reason: str) -> None:
+    """Move ``project`` to ``rejected`` with ``rejection_reason`` through the gate.
+
+    Records the capability gap and routes the terminal transition through
+    :func:`advance_status`. The agent reports a rejection right after analysis,
+    so this is reached via the legal ``analyzing → rejected`` edge. ``rejected``
+    is a distinct terminal state from ``failed`` (Req 15.3, 15.4): it carries a
+    ``rejection_reason`` rather than an error and persists no partial success
+    data (the AgentResult validator already guarantees a rejection result has
+    none).
+    """
+    project.rejection_reason = rejection_reason
+    await advance_status(project, "rejected", session)
 
 
 async def _record_agent_session(
