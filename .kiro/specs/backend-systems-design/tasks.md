@@ -160,7 +160,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     - Return the `AgentSession` only when the acting user is a member of the session's owning
       team, else `403`
     - _Requirements: 18.3_
-  - [ ] 9.2 Implement `GET /api/feed` home feed
+  - [x] 9.2 Implement `GET /api/feed` home feed
     - Return every `public` Project across teams, ranked by `kb_add_count` (distinct teams whose
       KB holds the project's Paper) descending, `created_at` descending as tiebreaker; exclude
       private; empty feed when no public project
