@@ -77,6 +77,7 @@ from app.models import (
     Experiment,
     ExperimentRun,
     Fix_Record,
+    Knowledge_Base,
     Membership,
     Paper,
     Project,
@@ -85,8 +86,10 @@ from app.models import (
     Team,
     User,
 )
+from app.pipeline.providers import reset_providers, use_edge_builder, use_embedding_service
 from app.routes import projects
 from tests.e2e_support import FakeSession, Store
+from tests.fakes import FakeEdgeBuilder, FakeEmbeddingService
 
 # ---------------------------------------------------------------------------
 # Shared value strategies for generating valid entity field values.
@@ -479,6 +482,13 @@ def test_property6_failed_persist_leaves_no_partial_record(submission: dict[str,
 
     async def _drive() -> None:
         store = Store()
+        # The submission now resolves and auto-adds to the Team KB, so seed the
+        # Team's one Knowledge_Base and register deterministic KB seams; the
+        # commit (not the KB lookup) is what fails here, driving the 500.
+        knowledge_base = Knowledge_Base(team_id=_TEAM_ID)
+        store.knowledge_bases[knowledge_base.id] = knowledge_base
+        use_embedding_service(FakeEmbeddingService())
+        use_edge_builder(FakeEdgeBuilder())
         session = _CommitFailingSession(store)
         launched: list[UUID] = []
         app.dependency_overrides[get_session] = _override_session(session)
@@ -497,6 +507,7 @@ def test_property6_failed_persist_leaves_no_partial_record(submission: dict[str,
         finally:
             projects.launch_pipeline = original_launch  # type: ignore[assignment]
             app.dependency_overrides.clear()
+            reset_providers()
 
         assert response.status_code == 500
         assert response.json()["detail"] == "Failed to persist the project submission"

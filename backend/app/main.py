@@ -16,7 +16,7 @@ from fastapi import FastAPI
 from app.db import get_database_url
 from app.pipeline.providers import use_experiment_queue
 from app.pipeline.queue import ExperimentQueue
-from app.routes import feed, health, internal, projects, sessions, teams
+from app.routes import feed, health, internal, knowledge, projects, sessions, teams
 
 
 @asynccontextmanager
@@ -51,6 +51,7 @@ def create_app() -> FastAPI:
     app.include_router(sessions.router, prefix="/api")
     app.include_router(teams.router, prefix="/api")
     app.include_router(feed.router, prefix="/api")
+    app.include_router(knowledge.router, prefix="/api")
     app.include_router(internal.router, prefix="/api")
     return app
 

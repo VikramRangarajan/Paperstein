@@ -279,14 +279,14 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       computing candidate edges by authors, keywords, and/or semantic embedding similarity; add a
       thin default implementation and an in-test fake
     - _Requirements: 8.3, 8.7, 14.5_
-  - [ ] 19.2 Implement `app/routes/knowledge.py` KB add and search
+  - [x] 19.2 Implement `app/routes/knowledge.py` KB add and search
     - `POST /api/teams/{team_id}/knowledge/papers` (member) accepts a raw paper source or a
       `public_project_id` reference (adds that public Project's Paper, bumping its
       `kb_add_count`), creates a `KB_Node`, and computes/persists `KB_Edge`s against existing
       nodes; `POST /api/teams/{team_id}/knowledge/search` returns nodes ranked by semantic
       relevance (member only, else `403`); auto-add a Project's Paper to its team KB on creation
     - _Requirements: 14.1, 14.2, 14.3, 14.4, 14.5, 14.6, 14.7_
-  - [ ]* 19.3 Write unit tests for KB add, edges, and search access
+  - [x]* 19.3 Write unit tests for KB add, edges, and search access
     - Adding via `public_project_id` creates a node and bumps `kb_add_count`; edges computed on
       add; `403` non-member search
     - _Requirements: 14.4, 14.5, 14.7_

@@ -59,6 +59,7 @@ from sqlmodel import select
 
 from app.db import get_session
 from app.deps import get_current_user, require_team_member
+from app.knowledge import add_paper_to_kb, get_team_knowledge_base
 from app.models import (
     Fix_Record,
     Membership,
@@ -158,16 +159,30 @@ async def submit_project(
     persisted and associated with the Paper (Req 1.2). The
     :class:`~app.models.Project` is created with ``status`` ``submitted``, the
     path team as owner, ``created_by_user_id`` set to the acting User, and the
-    default ``private`` visibility (Req 1.1, 11.1, 11.2). All inserts share one
-    transaction; a failure rolls it back so no partial data remains (Req 1.6).
+    default ``private`` visibility (Req 1.1, 11.1, 11.2).
+
+    The Project's Paper is also auto-added to the owning Team's Knowledge Base as
+    a :class:`~app.models.KB_Node` (plus its edges) within this *same*
+    transaction (Req 14.1, 14.2): the Team's KB is resolved by lookup on the
+    unique ``team_id`` (:func:`app.knowledge.get_team_knowledge_base` — never
+    created here, the ``POST /api/teams`` transaction owns that) and the node /
+    edges are staged alongside the Paper and Project. The KB add is transactional
+    rather than best-effort on purpose: a KB-add failure must never leave a
+    half-committed submission, so it fails the whole submission as the unchanged
+    ``500`` and rolls back everything (no Project, no Paper, no KB_Node),
+    consistent with the submission's atomic persistence contract (Req 1.6). All
+    inserts share the one ``commit``; a failure rolls it back so no partial data
+    remains.
 
     On success the pipeline is launched for the new Project and a ``201`` with
-    the Project id and status is returned (Req 1.3).
+    the Project id and status is returned (Req 1.3). ``launch_pipeline`` runs
+    after the single ``commit`` so the pipeline only starts once the submission
+    (and its KB add) is durably persisted.
 
     Raises:
-        HTTPException: ``500`` when persisting the submission fails; the
-            transaction is rolled back first so no partial data is left behind
-            (Req 1.6).
+        HTTPException: ``500`` when persisting the submission (or its KB add)
+            fails; the transaction is rolled back first so no partial data is
+            left behind (Req 1.6).
     """
     repository: Repository_Reference | None = None
     if payload.repository_url is not None:
@@ -186,7 +201,20 @@ async def submit_project(
             paper.repository_reference_id = repository.id
         session.add(paper)
         session.add(project)
+        knowledge_base = await get_team_knowledge_base(session, team_id)
+        await add_paper_to_kb(session, knowledge_base, paper)
         await session.commit()
+    except HTTPException:
+        # Let a defensive HTTPException (today only the missing-KB 500 from
+        # get_team_knowledge_base) propagate with its own detail instead of being
+        # rewritten to the generic 500 below. This branch deliberately does NOT
+        # call session.rollback(): it can only be reached BEFORE session.commit()
+        # has run (the KB lookup happens before the commit), so there is no
+        # committed or partial data to undo, and the request-scoped AsyncSession
+        # discards the uncommitted transaction when its `async with` context
+        # manager closes. WARNING: if this handler is ever refactored so a commit
+        # could precede an HTTPException, this branch MUST call rollback() first.
+        raise
     except Exception as exc:
         await session.rollback()
         raise HTTPException(

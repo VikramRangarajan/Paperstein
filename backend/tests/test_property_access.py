@@ -71,6 +71,7 @@ from app.db import get_session
 from app.main import app
 from app.models import (
     Fix_Record,
+    Knowledge_Base,
     Membership,
     Paper,
     Project,
@@ -80,8 +81,10 @@ from app.models import (
     User,
     Visibility,
 )
+from app.pipeline.providers import reset_providers, use_edge_builder, use_embedding_service
 from app.routes import projects
 from tests.e2e_support import FakeSession, FakeSessionFactory, Store
+from tests.fakes import FakeEdgeBuilder, FakeEmbeddingService
 
 _REPO_URL = "https://github.com/acme/demo"
 
@@ -140,6 +143,10 @@ def _seed_store(
     store.projects[project.id] = project
     store.fix_records.append(fix)
     store.reports[report.id] = report
+    # Every API-created Team owns one Knowledge_Base; seed it so a member's
+    # successful submit can auto-add the Paper to the Team KB (Req 14.1).
+    knowledge_base = Knowledge_Base(team_id=team_id)
+    store.knowledge_bases[knowledge_base.id] = knowledge_base
 
     if is_member:
         membership = Membership(user_id=user.id, team_id=team_id, role=role)
@@ -173,6 +180,9 @@ def _install_store(store: Store) -> None:
 
     app.dependency_overrides[get_session] = _override_get_session
     projects.launch_pipeline = lambda project_id, started_by_user_id: None  # type: ignore[assignment]
+    # A member's submit auto-adds to the Team KB, reaching the KB seams.
+    use_embedding_service(FakeEmbeddingService())
+    use_edge_builder(FakeEdgeBuilder())
 
 
 def _client() -> httpx2.AsyncClient:
@@ -267,3 +277,4 @@ def test_property2_access_invariant(visibility: Visibility, is_member: bool, rol
         app.dependency_overrides.clear()
         db.get_session_factory = original_factory  # type: ignore[assignment]
         projects.launch_pipeline = original_launch  # type: ignore[assignment]
+        reset_providers()

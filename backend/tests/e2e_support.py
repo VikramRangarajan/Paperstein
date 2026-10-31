@@ -37,6 +37,9 @@ from app.models import (
     Experiment,
     ExperimentRun,
     Fix_Record,
+    KB_Edge,
+    KB_Node,
+    Knowledge_Base,
     Membership,
     Paper,
     Project,
@@ -61,6 +64,9 @@ _KEYED: tuple[type, ...] = (
     Repository_Reference,
     ExperimentRun,
     Report,
+    Knowledge_Base,
+    KB_Node,
+    KB_Edge,
 )
 
 
@@ -85,6 +91,9 @@ class Store:
         self.repositories: dict[UUID, Repository_Reference] = {}
         self.runs: dict[UUID, ExperimentRun] = {}
         self.reports: dict[UUID, Report] = {}
+        self.knowledge_bases: dict[UUID, Knowledge_Base] = {}
+        self.kb_nodes: dict[UUID, KB_Node] = {}
+        self.kb_edges: dict[UUID, KB_Edge] = {}
         self.analyses: list[Analysis_Result] = []
         self.fix_records: list[Fix_Record] = []
         self.agent_sessions: list[AgentSession] = []
@@ -101,6 +110,9 @@ class Store:
             Repository_Reference: self.repositories,  # type: ignore[dict-item]
             ExperimentRun: self.runs,  # type: ignore[dict-item]
             Report: self.reports,  # type: ignore[dict-item]
+            Knowledge_Base: self.knowledge_bases,  # type: ignore[dict-item]
+            KB_Node: self.kb_nodes,  # type: ignore[dict-item]
+            KB_Edge: self.kb_edges,  # type: ignore[dict-item]
         }
         return tables[model]
 

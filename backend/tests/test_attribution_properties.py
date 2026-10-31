@@ -60,11 +60,11 @@ from hypothesis import strategies as st
 from app import db
 from app.db import get_session
 from app.main import app
-from app.models import Membership, Team, User
+from app.models import Knowledge_Base, Membership, Team, User
 from app.pipeline import launch, providers
 from app.pipeline.queue import ExperimentQueue
 from tests.e2e_support import FakeSession, FakeSessionFactory, Store
-from tests.fakes import FakeAgentRunner, FakeWorkerPool
+from tests.fakes import FakeAgentRunner, FakeEdgeBuilder, FakeEmbeddingService, FakeWorkerPool
 
 # ---------------------------------------------------------------------------
 # Input strategies
@@ -140,9 +140,13 @@ def _seed_members(store: Store, count: int) -> list[tuple[UUID, UUID, str]]:
         user = User(name=f"Member {index}", auth_reference=auth_reference)
         team = Team(name=f"Team {index}")
         membership = Membership(user_id=user.id, team_id=team.id, role="member")
+        knowledge_base = Knowledge_Base(team_id=team.id)
         store.users[user.id] = user
         store.teams[team.id] = team
         store.memberships[membership.id] = membership
+        # Every API-created Team owns one KB; seed it so the submission auto-add
+        # resolves the Team KB and stages the KB_Node through the real path.
+        store.knowledge_bases[knowledge_base.id] = knowledge_base
         seeded.append((team.id, user.id, auth_reference))
     return seeded
 
@@ -196,6 +200,9 @@ async def _harness(store: Store) -> AsyncGenerator[ExperimentQueue]:
     app.dependency_overrides[get_session] = _override_get_session
     providers.use_agent_runner(FakeAgentRunner())
     providers.use_worker_pool(FakeWorkerPool())
+    # The submission auto-adds the Paper to the Team KB, reaching the KB seams.
+    providers.use_embedding_service(FakeEmbeddingService())
+    providers.use_edge_builder(FakeEdgeBuilder())
 
     queue = ExperimentQueue(session_factory=db.get_session_factory)
     queue.start()

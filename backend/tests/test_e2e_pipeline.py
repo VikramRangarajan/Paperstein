@@ -62,12 +62,12 @@ import pytest
 from app import db
 from app.db import get_session
 from app.main import app
-from app.models import Membership, Project, Team, User
+from app.models import Knowledge_Base, Membership, Project, Team, User
 from app.pipeline import launch, providers
 from app.pipeline.orchestrator import DEFAULT_MAX_VERIFY_RETRIES
 from app.pipeline.queue import ExperimentQueue
 from tests.e2e_support import FakeSession, FakeSessionFactory, Store
-from tests.fakes import FakeAgentRunner, FakeWorkerPool
+from tests.fakes import FakeAgentRunner, FakeEdgeBuilder, FakeEmbeddingService, FakeWorkerPool
 
 _AUTH_REFERENCE = "auth-ref-e2e"
 _REPO_URL = "https://github.com/acme/demo"
@@ -89,9 +89,14 @@ def _seed_member(store: Store) -> tuple[UUID, UUID]:
     user = User(name="E2E Member", auth_reference=_AUTH_REFERENCE)
     team = Team(name="E2E Team")
     membership = Membership(user_id=user.id, team_id=team.id, role="member")
+    knowledge_base = Knowledge_Base(team_id=team.id)
     store.users[user.id] = user
     store.teams[team.id] = team
     store.memberships[membership.id] = membership
+    # Every API-created Team owns exactly one Knowledge_Base; seed it so the real
+    # submission auto-adds the Project's Paper as a KB_Node through the resolved
+    # Team KB without a parallel create path.
+    store.knowledge_bases[knowledge_base.id] = knowledge_base
     return team.id, user.id
 
 
@@ -134,6 +139,12 @@ async def queue(store: Store) -> AsyncGenerator[ExperimentQueue]:
     queue = ExperimentQueue(session_factory=db.get_session_factory)
     queue.start()
     providers.use_experiment_queue(queue)
+    # The submission route auto-adds the Project's Paper to its Team KB, reaching
+    # the EmbeddingService / EdgeBuilder seams; register deterministic fakes so
+    # that staging runs DB-/network-free. reset_providers() clears them (and the
+    # per-test agent/worker fakes) on teardown.
+    providers.use_embedding_service(FakeEmbeddingService())
+    providers.use_edge_builder(FakeEdgeBuilder())
     yield queue
     await queue.stop()
     providers.reset_providers()
