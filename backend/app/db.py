@@ -22,6 +22,9 @@ from sqlalchemy.ext.asyncio import (
 
 _ASYNC_DRIVER = "postgresql+asyncpg"
 
+_engine: AsyncEngine | None = None
+_session_factory: async_sessionmaker[AsyncSession] | None = None
+
 
 def get_database_url() -> str:
     """Return the validated Postgres connection URL from the environment.
@@ -70,12 +73,38 @@ def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSessi
     return async_sessionmaker(engine, expire_on_commit=False)
 
 
+def get_engine() -> AsyncEngine:
+    """Return the shared async engine, creating it once on first use.
+
+    The engine is cached as a module-level singleton so the connection pool is
+    built a single time and reused across requests, rather than rebuilt on every
+    session. Construction stays lazy: importing the module opens no connection.
+    """
+    global _engine
+    if _engine is None:
+        _engine = create_engine()
+    return _engine
+
+
+def get_session_factory() -> async_sessionmaker[AsyncSession]:
+    """Return the shared session factory, creating it once on first use.
+
+    The factory is cached as a module-level singleton bound to the shared engine
+    so every request reuses the same engine and connection pool.
+    """
+    global _session_factory
+    if _session_factory is None:
+        _session_factory = create_session_factory(get_engine())
+    return _session_factory
+
+
 async def get_session() -> AsyncGenerator[AsyncSession]:
     """Yield an :class:`AsyncSession`, closing it when the request finishes.
 
-    This is the FastAPI dependency used by routes; the engine and session
-    factory are created on first use so importing the module never connects.
+    This is the FastAPI dependency used by routes; the shared engine and session
+    factory are created on first use and reused thereafter, so importing the
+    module never connects and no per-request pool is leaked.
     """
-    factory = create_session_factory(create_engine())
+    factory = get_session_factory()
     async with factory() as session:
         yield session
