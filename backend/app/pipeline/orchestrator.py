@@ -132,7 +132,7 @@ from app.models import (
 from app.pipeline.agent import AgentContext, AgentResult
 from app.pipeline.enqueue import enqueue_experiment_run
 from app.pipeline.providers import get_agent_runner, get_experiment_queue
-from app.pipeline.report import persist_report
+from app.pipeline.report import ReportVerdict, persist_report
 from app.pipeline.status import advance_status
 from app.pipeline.verify import DEFAULT_RTOL, reproduced
 
@@ -399,6 +399,24 @@ async def _verify(
     analysis-time rejection. The behavior is intentionally left as-is here;
     re-routing a verifying-phase breach is out of scope (Task 16/beyond may
     revisit).
+
+    The Report's verdict is the gate's own decision (Req 16.2)
+    ----------------------------------------------------------
+    On reaching ``completed`` the loop already knows, from its final iteration,
+    exactly which Experiments reproduced and which did not: ``pending`` holds the
+    non-reproduced ids and the rest of the baseline set reproduced. That verdict
+    is handed to :func:`app.pipeline.report.persist_report` as a
+    :class:`~app.pipeline.report.ReportVerdict` so the persisted Report records
+    the gate's own classification verbatim. This is deliberately *not* re-derived
+    by :func:`persist_report` from the persisted runs: the retry loop creates one
+    ``fixed`` run per iteration and successive retries fire within the same whole
+    second, so those runs share an identical :func:`~app.models.utc_now`
+    ``created_at``; picking "the latest fixed run" by ``created_at`` would break
+    that tie by unordered query-row order and could select a stale early-mismatch
+    run, recording an Experiment as not-reproduced even though a later run
+    reproduced and drove the Project to ``completed``. Threading the verdict makes
+    the Report provably consistent with the gate, independent of row ordering or
+    timestamp ties.
     """
     await advance_status(project, "verifying", session)
 
@@ -411,9 +429,13 @@ async def _verify(
         run.experiment_id: await _final_metrics(run, session) for run in baseline_runs
     }
 
+    # The full set of Experiments the gate must reproduce (every config_found
+    # baseline), preserved so the final verdict can name the reproduced ones as
+    # "all of them minus whatever is still pending at loop exit".
+    all_experiment_ids = [run.experiment_id for run in baseline_runs]
     # The experiments still awaiting reproduction this iteration; initially all
     # of them. Exhausting this set (every one within tolerance) completes.
-    pending = [run.experiment_id for run in baseline_runs]
+    pending = list(all_experiment_ids)
     retries_left = max_verify_retries
     while pending:
         fixed_runs = await _rerun_fixed(pending, session)
@@ -443,10 +465,22 @@ async def _verify(
             return
 
     await advance_status(project, "completed", session)
-    # Terminal state reached: persist the one Report (reproduced vs not from the
-    # per-metric comparison, repo handoff) at the same rtol the gate used so the
-    # Report's classification matches the loop's decision (Req 16.1, 16.2).
-    await persist_report(project, session, rtol=rtol)
+    # Terminal state reached: persist the one Report (Req 16.1). Hand the gate's
+    # OWN final-iteration verdict to persist_report rather than letting it
+    # re-derive the lists from the persisted runs: ``pending`` holds exactly the
+    # Experiments that did NOT reproduce on the final iteration (a mismatch this
+    # pass, or still mismatching when the retry budget was exhausted), so the
+    # rest reproduced. Threading this verdict makes the Report provably
+    # consistent with the gate and immune to the whole-second ``created_at``
+    # tie / unordered-query ambiguity that a timestamp-based "latest fixed run"
+    # selection would suffer when a retry created several fixed runs in the same
+    # second (Req 16.2).
+    not_reproduced_ids = pending
+    reproduced_ids = [
+        experiment_id for experiment_id in all_experiment_ids if experiment_id not in pending
+    ]
+    verdict = ReportVerdict(reproduced=reproduced_ids, not_reproduced=not_reproduced_ids)
+    await persist_report(project, session, rtol=rtol, verdict=verdict)
 
 
 async def _rerun_fixed(experiment_ids: list[UUID], session: AsyncSession) -> list[ExperimentRun]:

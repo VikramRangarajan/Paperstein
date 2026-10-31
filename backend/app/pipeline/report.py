@@ -13,14 +13,33 @@ surface (Task 8.2) reads back that same row by ``project_id`` (Req 16.4).
 What the Report records (Req 16.2, 16.3)
 ----------------------------------------
 * ``reproduced`` / ``not_reproduced`` are the Experiment ids on each side of the
-  per-metric comparison. They are derived from the persisted ExperimentRuns: for
-  each Experiment with both a ``fixed`` and a ``baseline`` run, the Experiment is
-  *reproduced* when its latest ``fixed`` run's metrics match its latest
-  ``baseline`` run's within the relative tolerance
-  (:func:`app.pipeline.verify.reproduced`), else *not reproduced*. This mirrors
-  exactly the verify-loop gate that drove a ``completed`` Project, read back off
-  the rows so the Report is consistent with what the loop decided and needs no
-  recomputation threaded through from the orchestrator.
+  per-metric comparison. How they are derived depends on the terminal path:
+
+  - **completed (gate verdict threaded in).** The verify loop
+    (:func:`app.pipeline.orchestrator._verify`) already knows, at loop exit,
+    exactly which Experiments reproduced and which did not — that final-iteration
+    verdict is *why* the Project completed. It hands that verdict to
+    :func:`persist_report` as a :class:`ReportVerdict`, and the Report records it
+    verbatim. This makes the completed Report **provably consistent with the
+    gate by construction**: it is the gate's own decision, not a re-derivation.
+    The earlier design re-derived the lists by picking each Experiment's "latest"
+    ``fixed`` run by ``created_at`` and re-running the comparison, but
+    ``created_at`` is :func:`~app.models.utc_now`-stamped to whole seconds, so
+    the several ``fixed`` runs a retry loop creates within the same second share
+    an identical timestamp; ``max`` over that tie returns whichever run the
+    unordered ``select(...).where(experiment_id == ...)`` happened to yield
+    first, so a stale early-mismatch run could be chosen over the final
+    reproducing one and the Report could contradict the gate (Req 16.2). Passing
+    the gate's verdict removes that dependence on ordering/ties entirely.
+  - **failed / rejected / queue cap-breach (no gate verdict).** These terminals
+    had no verification gate to supply a verdict, so ``verdict`` is not passed
+    and the Report falls back to reading the persisted runs back
+    (:func:`_classify_experiments`): for each Experiment with both a ``fixed``
+    and a ``baseline`` run it classifies via
+    :func:`app.pipeline.verify.reproduced` at ``rtol``. A ``failed`` Project that
+    never reached verification has no ``fixed`` run, so both lists come out empty
+    (see below); a queue cap-breach may have ``baseline`` runs but no ``fixed``
+    counterpart, so those Experiments are omitted from both lists.
 * ``repo_url`` is the cleaned/acquired repository URL the agent reported, taken
   from ``project.repo_url`` (``None`` when acquisition never happened).
 * ``rejected_for_resources`` is ``True`` exactly when the Project is in the
@@ -36,6 +55,11 @@ reproduced vs not-reproduced from the per-metric comparisons, and a ``rejected``
 Report records ``rejected_for_resources`` + ``rejection_reason``. It does not
 spell out ``reproduced``/``not_reproduced`` for the non-``completed`` terminals,
 so the minimal, consistent choice is taken and documented here:
+
+* **The completed Report equals the verify gate's verdict (Req 16.2).** Rather
+  than re-deriving the lists from ambiguous row ordering, the ``completed`` path
+  threads the gate's final-iteration verdict (:class:`ReportVerdict`) in; the
+  Report then cannot disagree with the gate about which Experiments reproduced.
 
 * **failed / rejected derive from whatever runs exist.** The same read-back
   comparison is applied regardless of terminal state. A ``failed`` Project that
@@ -55,6 +79,7 @@ so the minimal, consistent choice is taken and documented here:
   when (defensively) more than one exists.
 """
 
+from dataclasses import dataclass, field
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -64,18 +89,54 @@ from app.models import Experiment, ExperimentRun, Project, Report
 from app.pipeline.verify import DEFAULT_RTOL, reproduced
 
 
+@dataclass(frozen=True)
+class ReportVerdict:
+    """The verify gate's final per-experiment reproduction verdict.
+
+    Threaded from :func:`app.pipeline.orchestrator._verify` into
+    :func:`persist_report` on the ``completed`` path so the Report records the
+    gate's actual decision rather than re-deriving it from the persisted runs
+    (which is ambiguous on whole-second ``created_at`` ties / unordered query
+    order — see the module docstring). ``reproduced`` and ``not_reproduced`` are
+    the Experiment ids the gate's final iteration classified on each side; an
+    Experiment the gate never compared (no ``config_found`` baseline) appears in
+    neither.
+    """
+
+    reproduced: list[UUID] = field(default_factory=list)
+    not_reproduced: list[UUID] = field(default_factory=list)
+
+
 async def persist_report(
-    project: Project, session: AsyncSession, *, rtol: float = DEFAULT_RTOL
+    project: Project,
+    session: AsyncSession,
+    *,
+    rtol: float = DEFAULT_RTOL,
+    verdict: ReportVerdict | None = None,
 ) -> None:
     """Persist the one :class:`~app.models.Report` for ``project``'s terminal state.
 
     Called once per terminal transition (``completed`` / ``failed`` /
-    ``rejected``) from the orchestrator and the queue's cap-breach path. Derives
-    ``reproduced`` / ``not_reproduced`` from the persisted ExperimentRuns via the
-    per-metric comparison (:func:`app.pipeline.verify.reproduced` at ``rtol``),
-    takes ``repo_url`` from the Project, sets ``rejected_for_resources`` +
-    ``rejection_reason`` when the Project is ``rejected`` (Req 16.3), and writes a
-    human-readable ``summary``.
+    ``rejected``) from the orchestrator and the queue's cap-breach path.
+
+    ``reproduced`` / ``not_reproduced`` come from one of two sources:
+
+    * When the caller passes the verify gate's final-iteration ``verdict`` (the
+      ``completed`` path in :func:`app.pipeline.orchestrator._verify`), the
+      Report records that verdict verbatim, so it is **provably consistent with
+      the gate** and does not depend on re-deriving "the latest fixed run" from
+      ambiguous row ordering / whole-second timestamp ties (Req 16.2).
+    * When no ``verdict`` is given (the ``failed`` / ``rejected`` orchestrator
+      paths and the queue cap-breach path, none of which ran a verification
+      gate), the lists are derived by reading the persisted ExperimentRuns back
+      and applying the per-metric comparison
+      (:func:`app.pipeline.verify.reproduced` at ``rtol``) to each Experiment
+      with both a ``fixed`` and a ``baseline`` run — which yields empty lists
+      when nothing was verified (see :func:`_classify_experiments`).
+
+    ``repo_url`` is taken from the Project, ``rejected_for_resources`` +
+    ``rejection_reason`` are set when the Project is ``rejected`` (Req 16.3), and
+    a human-readable ``summary`` is written.
 
     Exactly one Report per Project (Req 16.1): the ``Report.project_id`` column is
     unique, and this helper additionally guards against a duplicate by returning
@@ -89,7 +150,15 @@ async def persist_report(
         # (Req 16.1, also guarded by the unique project_id constraint).
         return
 
-    reproduced_ids, not_reproduced_ids = await _classify_experiments(project.id, session, rtol)
+    if verdict is not None:
+        # The gate supplied its final verdict (completed path): record it
+        # verbatim so the Report cannot disagree with the gate (Req 16.2).
+        reproduced_ids = list(verdict.reproduced)
+        not_reproduced_ids = list(verdict.not_reproduced)
+    else:
+        # No gate verdict (failed / rejected / queue cap-breach): fall back to
+        # reading the persisted runs back.
+        reproduced_ids, not_reproduced_ids = await _classify_experiments(project.id, session, rtol)
     rejected_for_resources = project.status == "rejected"
 
     report = Report(
@@ -115,12 +184,21 @@ async def _classify_experiments(
 ) -> tuple[list[UUID], list[UUID]]:
     """Return ``(reproduced, not_reproduced)`` Experiment ids for ``project_id``.
 
-    Loads the Project's Experiments and their ExperimentRuns, pairs each
-    Experiment's latest ``fixed`` run against its latest ``baseline`` run, and
-    classifies it via :func:`app.pipeline.verify.reproduced` at ``rtol``. An
-    Experiment missing either variant has no comparison and is placed in neither
-    list (see the module docstring), so the two lists together mean exactly
-    "compared and matched" vs "compared and did not match".
+    The read-back fallback used only when no gate ``verdict`` is threaded in
+    (the ``failed`` / ``rejected`` / queue cap-breach terminals, which ran no
+    verification gate — see :func:`persist_report`). Loads the Project's
+    Experiments and their ExperimentRuns, pairs each Experiment's ``fixed`` run
+    against its ``baseline`` run, and classifies it via
+    :func:`app.pipeline.verify.reproduced` at ``rtol``. An Experiment missing
+    either variant has no comparison and is placed in neither list (see the
+    module docstring), so the two lists together mean exactly "compared and
+    matched" vs "compared and did not match".
+
+    These non-completed terminals never create more than one ``fixed`` run per
+    Experiment (the retry loop that could create several only runs on the path
+    to ``completed``, which threads its verdict instead), so there is no
+    whole-second ``created_at`` tie to break here; :func:`_latest` is applied
+    defensively for a singular run of each variant.
     """
     experiments_result = await session.execute(
         select(Experiment).where(Experiment.project_id == project_id)
@@ -150,10 +228,13 @@ async def _classify_experiments(
 def _latest(runs: list[ExperimentRun], variant: str) -> ExperimentRun | None:
     """Return the most recently created ``variant`` run, or ``None`` when absent.
 
-    The verify loop creates one ``fixed`` run per retry iteration, so an
-    Experiment may have several; the latest by ``created_at`` is the one the gate
-    last compared, so it is the one the Report reflects. ``baseline`` is normally
-    singular but the same rule applies defensively.
+    Used only by the read-back fallback (:func:`_classify_experiments`), on the
+    non-completed terminals that create at most one ``fixed`` and one
+    ``baseline`` run per Experiment — so there is no whole-second ``created_at``
+    tie to break and ``max`` by ``created_at`` is unambiguous. The completed
+    path does not use this: it threads the gate's verdict in, which is the only
+    reproduction classification that must survive the retry loop's several
+    same-second ``fixed`` runs (see the module docstring).
     """
     candidates = [run for run in runs if run.variant == variant]
     if not candidates:
