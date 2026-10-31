@@ -25,6 +25,9 @@ from app.pipeline.agent import (
     AgentResult,
     AgentRunner,
     AnalysisResultInput,
+    ExperimentSpec,
+    FixRecordInput,
+    RepositoryReferenceInput,
 )
 from app.pipeline.containers import ContainerService, ExperimentOutcome, WorkerPool
 from tests.fakes import FakeAgentRunner, FakeContainerService, FakeWorkerPool
@@ -116,15 +119,88 @@ async def test_fake_agent_runner_error_path() -> None:
     assert result.rejection_reason is None
 
 
-def test_agent_result_succeeded_predicate() -> None:
-    analysis = AnalysisResultInput(content={})
-    # Present analysis with no failure marker → success.
-    assert AgentResult(analysis=analysis).succeeded() is True
-    # Missing analysis is never a success, even with no error set.
-    assert AgentResult().succeeded() is False
-    # A failure marker overrides a present analysis (defensive: never partial).
-    assert AgentResult(analysis=analysis, rejection_reason="gpu").succeeded() is False
-    assert AgentResult(analysis=analysis, error="boom").succeeded() is False
+def test_agent_result_valid_success_constructs() -> None:
+    result = AgentResult(
+        analysis=AnalysisResultInput(content={}),
+        repo_url="https://github.com/acme/demo",
+    )
+    assert result.succeeded() is True
+
+
+def test_agent_result_valid_rejection_constructs() -> None:
+    result = AgentResult(rejection_reason="Requires a GPU unavailable in the demo")
+    assert result.succeeded() is False
+    assert result.analysis is None
+    assert result.repo_url is None
+
+
+def test_agent_result_valid_error_constructs() -> None:
+    result = AgentResult(error="Agent crashed while cloning")
+    assert result.succeeded() is False
+    assert result.analysis is None
+    assert result.repo_url is None
+
+
+def test_agent_result_rejects_both_failure_markers() -> None:
+    # A result is at most one kind of failure.
+    with pytest.raises(ValueError, match="both rejection_reason and error"):
+        AgentResult(rejection_reason="gpu", error="boom")
+
+
+def test_agent_result_rejects_failure_carrying_partial_analysis() -> None:
+    # A failure must carry no partial success data (Req 8.9).
+    with pytest.raises(ValueError, match="no partial success data"):
+        AgentResult(
+            rejection_reason="gpu",
+            analysis=AnalysisResultInput(content={}),
+        )
+
+
+def test_agent_result_rejects_error_carrying_repo_url() -> None:
+    with pytest.raises(ValueError, match="no partial success data"):
+        AgentResult(error="boom", repo_url="https://github.com/acme/demo")
+
+
+def test_agent_result_rejects_failure_carrying_repository_reference() -> None:
+    with pytest.raises(ValueError, match="no partial success data"):
+        AgentResult(
+            rejection_reason="gpu",
+            repository_reference=RepositoryReferenceInput(
+                host_url="https://github.com", owner="acme", name="demo"
+            ),
+        )
+
+
+def test_agent_result_rejects_failure_carrying_experiments() -> None:
+    with pytest.raises(ValueError, match="no partial success data"):
+        AgentResult(
+            error="boom",
+            experiments=[ExperimentSpec(name="exp", number=1)],
+        )
+
+
+def test_agent_result_rejects_failure_carrying_fix_records() -> None:
+    with pytest.raises(ValueError, match="no partial success data"):
+        AgentResult(
+            rejection_reason="gpu",
+            fix_records=[FixRecordInput(category="dependencies", summary="pinned numpy")],
+        )
+
+
+def test_agent_result_rejects_all_none_non_failure() -> None:
+    # Not a failure, but missing analysis/repo_url is not a well-formed success.
+    with pytest.raises(ValueError, match="must set both analysis and repo_url"):
+        AgentResult()
+
+
+def test_agent_result_rejects_success_missing_repo_url() -> None:
+    with pytest.raises(ValueError, match="must set both analysis and repo_url"):
+        AgentResult(analysis=AnalysisResultInput(content={}))
+
+
+def test_agent_result_rejects_success_missing_analysis() -> None:
+    with pytest.raises(ValueError, match="must set both analysis and repo_url"):
+        AgentResult(repo_url="https://github.com/acme/demo")
 
 
 # --- ContainerService -------------------------------------------------------

@@ -9,7 +9,10 @@ structural contract without inheritance.
 A single :meth:`AgentRunner.run` call drives the whole agent chain — analyze the
 paper, acquire a repository, and report fixes — under one end-to-end
 agent-pipeline budget, and returns a single :class:`AgentResult`. That result is
-a tagged shape that represents every outcome the agent can report:
+a tagged shape that represents every outcome the agent can report, and the shape
+is enforced at construction by a ``@model_validator`` so an invalid
+success/rejection/error combination can never be represented (the Task 15
+orchestrator branches on this contract and must never see an ambiguous result):
 
 * **Success** (Req 8.8): an :class:`AnalysisResultInput` (the structured analysis
   content), the acquired ``repo_url``, the extracted :class:`ExperimentSpec`
@@ -33,7 +36,7 @@ here.
 from typing import Any, Protocol, runtime_checkable
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from app.models import FixCategory
 
@@ -121,9 +124,17 @@ class AgentResult(BaseModel):
     so no partial :class:`~app.models.Analysis_Result` is ever persisted
     (Req 8.9), and ``repo_url`` is ``None`` because the chain did not complete.
 
+    The three-way invariant is enforced at construction by
+    :meth:`_check_outcome_invariant` (a ``@model_validator``), so an invalid
+    combination raises ``ValueError`` and can never be represented: a result is
+    at most one kind of failure, a failure carries no partial success data, and
+    a non-failure is always a well-formed success (``analysis`` *and*
+    ``repo_url`` present).
+
     :meth:`succeeded` is the single predicate the orchestrator uses to branch:
     it is a pure check that the run both carries an analysis and reports no
-    failure, so success and the two failure variants never overlap.
+    failure, so success and the two failure variants never overlap. Given the
+    validator it is ``True`` exactly for the SUCCESS shape.
     """
 
     analysis: AnalysisResultInput | None = None
@@ -133,6 +144,46 @@ class AgentResult(BaseModel):
     fix_records: list[FixRecordInput] = []
     rejection_reason: str | None = None
     error: str | None = None
+
+    @model_validator(mode="after")
+    def _check_outcome_invariant(self) -> AgentResult:
+        """Enforce the mutually-exclusive success/rejection/error shape.
+
+        Raises ``ValueError`` when the fields do not form exactly one of the
+        three valid outcomes, so an ambiguous result cannot be constructed:
+
+        1. ``rejection_reason`` and ``error`` are never both set (a result is at
+           most one kind of failure).
+        2. When it *is* a failure (either marker set), it carries no partial
+           success data: ``analysis``, ``repo_url`` and ``repository_reference``
+           must be ``None`` and ``experiments``/``fix_records`` must be empty
+           (Req 8.9).
+        3. When it is *not* a failure, it must be a well-formed success:
+           ``analysis`` and ``repo_url`` are both not ``None``.
+        """
+        if self.rejection_reason is not None and self.error is not None:
+            raise ValueError(
+                "AgentResult cannot set both rejection_reason and error: "
+                "a result is at most one kind of failure."
+            )
+        is_failure = self.rejection_reason is not None or self.error is not None
+        if is_failure:
+            if (
+                self.analysis is not None
+                or self.repo_url is not None
+                or self.repository_reference is not None
+                or self.experiments
+                or self.fix_records
+            ):
+                raise ValueError(
+                    "A failed AgentResult (rejection_reason or error) must carry "
+                    "no partial success data: analysis, repo_url and "
+                    "repository_reference must be None and experiments/fix_records "
+                    "must be empty (Req 8.9)."
+                )
+        elif self.analysis is None or self.repo_url is None:
+            raise ValueError("A successful AgentResult must set both analysis and repo_url.")
+        return self
 
     def succeeded(self) -> bool:
         """Return whether this result is a completed success.
