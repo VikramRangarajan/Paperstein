@@ -43,6 +43,7 @@ from app import db
 from app.models import Experiment, ExperimentRun, Project, utc_now
 from app.pipeline.containers import ExperimentOutcome
 from app.pipeline.providers import get_worker_pool
+from app.pipeline.report import persist_report
 from app.pipeline.status import advance_status, is_legal_transition
 
 logger = logging.getLogger(__name__)
@@ -271,6 +272,13 @@ class ExperimentQueue:
         to ``failed`` is deliberately out of scope here; Task 15 owns verify-loop
         semantics.) A run whose Experiment or Project can no longer be resolved
         is skipped.
+
+        When the legal transition fires, the Project has reached the ``rejected``
+        terminal, so the one Report for it is persisted here
+        (:func:`app.pipeline.report.persist_report`) recording
+        ``rejected_for_resources`` + ``rejection_reason`` (Req 16.1, 16.3). The
+        guarded (illegal) branch does not reach a terminal state on this path, so
+        it persists no Report.
         """
         experiment = await session.get(Experiment, run.experiment_id)
         if experiment is None:
@@ -282,6 +290,12 @@ class ExperimentQueue:
         if is_legal_transition(project.status, "rejected"):
             # advance_status validates, mutates, and commits the transition.
             await advance_status(project, "rejected", session)
+            # The cap breach drove the Project to the ``rejected`` terminal, so
+            # persist its one Report recording rejected_for_resources + the
+            # rejection_reason (Req 16.1, 16.3). Only on the legal transition:
+            # when the guard below skips the transition the Project did not
+            # reach a terminal state here, so no Report is persisted on this path.
+            await persist_report(project, session)
         else:
             # Transition is illegal from the current status (e.g. ``verifying``
             # or an already-terminal state). Record the breach reason without an

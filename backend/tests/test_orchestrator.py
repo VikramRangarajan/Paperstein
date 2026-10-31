@@ -52,6 +52,7 @@ unrecoverable agent error during the re-fix moves the Project to ``failed``.
 from __future__ import annotations
 
 import copy
+from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
 from uuid import UUID, uuid4
@@ -67,6 +68,7 @@ from app.models import (
     Fix_Record,
     Paper,
     Project,
+    Report,
     Repository_Reference,
 )
 from app.pipeline import orchestrator, providers
@@ -82,6 +84,7 @@ from app.pipeline.agent import (
 from app.pipeline.containers import ExperimentOutcome
 from app.pipeline.orchestrator import DEFAULT_MAX_VERIFY_RETRIES, run_pipeline
 from app.pipeline.queue import ExperimentQueue
+from app.pipeline.report import persist_report
 from tests.fakes import FakeAgentRunner, HangingAgentRunner
 
 
@@ -93,7 +96,7 @@ def anyio_backend() -> str:
 # Keyed entity types participate in the identity-map/backing-store model; the
 # remaining types (Analysis_Result/Fix_Record/AgentSession) are append-only
 # "persisted" lists the tests assert against directly.
-_KEYED = (Project, Paper, Experiment, Repository_Reference, ExperimentRun)
+_KEYED = (Project, Paper, Experiment, Repository_Reference, ExperimentRun, Report)
 
 
 class _Store:
@@ -115,6 +118,7 @@ class _Store:
         self.fix_records: list[Fix_Record] = []
         self.agent_sessions: list[AgentSession] = []
         self.runs: dict[UUID, ExperimentRun] = {}
+        self.reports: dict[UUID, Report] = {}
 
     def _by_type(self, model: type) -> dict[UUID, object]:
         if model is Project:
@@ -125,6 +129,8 @@ class _Store:
             return self.experiments  # type: ignore[return-value]
         if model is Repository_Reference:
             return self.repositories  # type: ignore[return-value]
+        if model is Report:
+            return self.reports  # type: ignore[return-value]
         return self.runs  # type: ignore[return-value]
 
     def _backing_for(self, obj: object) -> object:
@@ -230,9 +236,19 @@ class _FakeSession:
             _sync_state(obj, backing)
 
     async def execute(self, statement: object) -> _FakeResult:
-        # The only ORM query the orchestrator issues selects the Project's
-        # Experiments for the baseline fan-out; serve the persisted rows.
-        return _FakeResult(list(self._store.experiments.values()))
+        # Serve the ORM ``select`` queries the orchestrator and the Report
+        # helper issue: Experiments for a Project (baseline fan-out), and the
+        # Report/Experiment/ExperimentRun lookups in ``persist_report``. The
+        # selected entity and the single ``col == value`` filter are introspected
+        # off the statement so the fake serves exactly the matching backing rows.
+        entity = statement.column_descriptions[0]["entity"]  # type: ignore[attr-defined]
+        where = statement.whereclause  # type: ignore[attr-defined]
+        column = where.left.key
+        value = where.right.value
+        rows = [
+            row for row in self._store._by_type(entity).values() if getattr(row, column) == value
+        ]
+        return _FakeResult(rows)
 
 
 class _FakeResult:
@@ -251,6 +267,9 @@ class _FakeScalars:
 
     def all(self) -> list[object]:
         return self._rows
+
+    def first(self) -> object | None:
+        return self._rows[0] if self._rows else None
 
 
 class _FakeSessionFactory:
@@ -986,3 +1005,280 @@ def test_mint_agent_token_is_unguessable_and_unique() -> None:
     second = orchestrator._mint_agent_token()
     assert first != second
     assert len(first) >= 32
+
+
+# --- Task 16.1: Report persistence at terminal states ------------------------
+
+
+@pytest.mark.anyio
+async def test_completed_persists_exactly_one_report_with_reproduced(
+    store: _Store, _both_credentials: None
+) -> None:
+    """A completed Project persists one Report listing the reproduced experiment.
+
+    The single ``config_found`` experiment reproduces on the first fixed run, so
+    its id is in ``reproduced`` and ``not_reproduced`` is empty; the cleaned repo
+    URL is recorded and ``rejected_for_resources`` is False (Req 16.1, 16.2).
+    """
+    project, submitter = _seed_project(store)
+    providers.use_agent_runner(FakeAgentRunner())
+    pool = _VerifyWorkerPool(
+        baseline_metrics={"accuracy": 0.90}, fixed_metrics=[{"accuracy": 0.90}]
+    )
+    queue = _install_real_queue(store, pool)
+    queue.start()
+
+    await run_pipeline(project.id, submitter)
+    await queue.stop()
+
+    assert project.status == "completed"
+    reports = list(store.reports.values())
+    assert len(reports) == 1
+    report = reports[0]
+    assert report.project_id == project.id
+    experiment_id = next(iter(store.experiments))
+    assert report.reproduced == [experiment_id]
+    assert report.not_reproduced == []
+    assert report.repo_url == "https://github.com/acme/demo"
+    assert report.rejected_for_resources is False
+    assert report.rejection_reason is None
+    assert "1 of 1 experiment(s) reproduced" in report.summary
+
+
+@pytest.mark.anyio
+async def test_completed_report_reproduced_reflects_final_fixed_run_not_a_stale_one(
+    store: _Store, _both_credentials: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The completed Report's reproduced set equals the verify gate's verdict.
+
+    Regression guard for the whole-second ``created_at`` tie bug (Req 16.2). The
+    single ``config_found`` experiment's FIRST fixed run mismatches (0.50 vs
+    baseline 0.80), triggering one re-fix, and the SECOND fixed run reproduces
+    (0.80), so the Project completes *because* the final attempt reproduced. Both
+    fixed runs are stamped with the same whole-second ``created_at`` (:func:`utc_now`
+    truncates to seconds and the retries fire within the same second), and the
+    fake store returns runs in insertion order — the mismatching 0.50 run first.
+
+    Under the OLD read-back code, ``persist_report`` loaded both fixed runs and
+    picked "the latest" via ``max(..., key=created_at)``; with the timestamps
+    tied, ``max`` returns the FIRST element — the stale 0.50 run — so the
+    experiment was wrongly recorded in ``not_reproduced``, contradicting the gate
+    that completed the Project. The fix threads the gate's final verdict into the
+    Report, so the experiment is in ``reproduced`` regardless of run ordering or
+    timestamp ties.
+    """
+    project, submitter = _seed_project(store)
+
+    # Freeze ExperimentRun.created_at to a single instant so both fixed runs are
+    # provably tied (not merely "likely in the same second"): this is the exact
+    # whole-second collision utc_now() produces for same-second retries, made
+    # deterministic so the test cannot flake on a second-boundary crossing.
+    frozen = datetime(2026, 1, 1, tzinfo=UTC)
+    monkeypatch.setattr(ExperimentRun.model_fields["created_at"], "default_factory", lambda: frozen)
+
+    providers.use_agent_runner(_RefixAgentRunner(successful_refixes=DEFAULT_MAX_VERIFY_RETRIES))
+    # baseline 0.80; first fixed run 0.50 (mismatch → retry); second 0.80 (reproduces).
+    pool = _VerifyWorkerPool(
+        baseline_metrics={"accuracy": 0.80},
+        fixed_metrics=[{"accuracy": 0.50}, {"accuracy": 0.80}],
+    )
+    queue = _install_real_queue(store, pool)
+    queue.start()
+
+    await run_pipeline(project.id, submitter)
+    await queue.stop()
+
+    # Completed because the second fixed run reproduced after one re-fix.
+    assert project.status == "completed"
+    assert pool.variants == ["baseline", "fixed", "fixed"]
+
+    # Both fixed runs exist, share an identical whole-second created_at (so a
+    # timestamp "latest" selection is genuinely ambiguous), and the mismatching
+    # 0.50 run is returned first by the store — exactly what would trip the old
+    # tie-broken max() toward the stale run.
+    fixed_runs = [r for r in store.runs.values() if r.variant == "fixed"]
+    assert len(fixed_runs) == 2
+    assert fixed_runs[0].metrics == {"accuracy": 0.50}
+    assert fixed_runs[1].metrics == {"accuracy": 0.80}
+    assert fixed_runs[0].created_at == fixed_runs[1].created_at
+
+    # The Report reflects the gate's verdict: the experiment reproduced (its
+    # FINAL fixed run reproduced), so it is in ``reproduced``, NOT in
+    # ``not_reproduced``.
+    reports = list(store.reports.values())
+    assert len(reports) == 1
+    experiment_id = next(iter(store.experiments))
+    assert reports[0].reproduced == [experiment_id]
+    assert reports[0].not_reproduced == []
+    assert "1 of 1 experiment(s) reproduced" in reports[0].summary
+
+
+@pytest.mark.anyio
+async def test_completed_report_records_non_reproduction_when_retries_exhausted(
+    store: _Store, _both_credentials: None
+) -> None:
+    """A completed-but-unreproduced Project lists the experiment in not_reproduced.
+
+    Every fixed run mismatches the baseline, so retries are exhausted and the
+    Project still completes (Req 14.4); the Report records the experiment id in
+    ``not_reproduced`` (and ``reproduced`` empty), derived from the persisted
+    fixed-vs-baseline runs (Req 16.2).
+    """
+    project, submitter = _seed_project(store)
+    providers.use_agent_runner(_RefixAgentRunner(successful_refixes=DEFAULT_MAX_VERIFY_RETRIES))
+    pool = _VerifyWorkerPool(
+        baseline_metrics={"accuracy": 0.80}, fixed_metrics=[{"accuracy": 0.50}]
+    )
+    queue = _install_real_queue(store, pool)
+    queue.start()
+
+    await run_pipeline(project.id, submitter, max_verify_retries=1)
+    await queue.stop()
+
+    assert project.status == "completed"
+    reports = list(store.reports.values())
+    assert len(reports) == 1
+    experiment_id = next(iter(store.experiments))
+    assert reports[0].reproduced == []
+    assert reports[0].not_reproduced == [experiment_id]
+    assert reports[0].rejected_for_resources is False
+    assert "0 of 1 experiment(s) reproduced" in reports[0].summary
+
+
+@pytest.mark.anyio
+async def test_failed_persists_one_report_with_empty_reproduction(
+    store: _Store, _both_credentials: None
+) -> None:
+    """A failed Project (agent error before verification) persists one Report.
+
+    No fixed runs exist, so both reproduction lists are empty and
+    ``rejected_for_resources`` is False (the failure is not a resource gap);
+    the one Report is still persisted at the terminal state (Req 16.1).
+    """
+    project, submitter = _seed_project(store)
+    providers.use_agent_runner(FakeAgentRunner(error="malformed analysis"))
+    queue = _FakeQueue()
+    providers.use_experiment_queue(queue)  # type: ignore[arg-type]
+
+    await run_pipeline(project.id, submitter)
+
+    assert project.status == "failed"
+    reports = list(store.reports.values())
+    assert len(reports) == 1
+    assert reports[0].project_id == project.id
+    assert reports[0].reproduced == []
+    assert reports[0].not_reproduced == []
+    assert reports[0].rejected_for_resources is False
+    assert reports[0].rejection_reason is None
+    assert "failed" in reports[0].summary
+
+
+@pytest.mark.anyio
+async def test_agent_rejected_persists_report_flagging_resources(
+    store: _Store, _both_credentials: None
+) -> None:
+    """An agent-rejected Project persists a Report flagged rejected_for_resources.
+
+    The agent reports a capability gap, so the Report records
+    ``rejected_for_resources`` True with the ``rejection_reason`` (Req 16.3) and
+    empty reproduction lists (no runs executed).
+    """
+    reason = "Experiments require a GPU; too heavy for the demo."
+    project, submitter = _seed_project(store)
+    providers.use_agent_runner(FakeAgentRunner(rejection_reason=reason))
+    queue = _FakeQueue()
+    providers.use_experiment_queue(queue)  # type: ignore[arg-type]
+
+    await run_pipeline(project.id, submitter)
+
+    assert project.status == "rejected"
+    reports = list(store.reports.values())
+    assert len(reports) == 1
+    assert reports[0].rejected_for_resources is True
+    assert reports[0].rejection_reason == reason
+    assert reports[0].reproduced == []
+    assert reports[0].not_reproduced == []
+    assert reason in reports[0].summary
+
+
+@pytest.mark.anyio
+async def test_persist_report_fallback_classifies_runs_when_no_verdict_given(
+    store: _Store, _both_credentials: None
+) -> None:
+    """Without a gate verdict, the Report is derived from the persisted runs.
+
+    The no-verdict fallback (used by the ``failed`` / ``rejected`` / queue
+    cap-breach terminals, which ran no verification gate) reads the persisted
+    ExperimentRuns back and classifies each Experiment with both a ``baseline``
+    and a ``fixed`` run via the per-metric comparison. This covers both sides of
+    that read-back: a reproducing pair lands in ``reproduced`` and a mismatching
+    pair in ``not_reproduced``. (On the ``completed`` path the orchestrator
+    threads its gate verdict instead, so this read-back is the fallback only.)
+    """
+    project, submitter = _seed_project(store)
+    # A failed Project that — defensively — has persisted baseline+fixed pairs:
+    # one experiment reproduces (0.80 vs 0.80), the other does not (0.50 vs 0.80).
+    project.status = "failed"
+    repro_exp = Experiment(project_id=project.id, name="repro", number=1, config_found=True)
+    miss_exp = Experiment(project_id=project.id, name="miss", number=2, config_found=True)
+    store.experiments[repro_exp.id] = repro_exp
+    store.experiments[miss_exp.id] = miss_exp
+    for experiment, fixed_value in ((repro_exp, 0.80), (miss_exp, 0.50)):
+        baseline = ExperimentRun(
+            experiment_id=experiment.id,
+            variant="baseline",
+            status="succeeded",
+            metrics={"accuracy": 0.80},
+        )
+        fixed = ExperimentRun(
+            experiment_id=experiment.id,
+            variant="fixed",
+            status="succeeded",
+            metrics={"accuracy": fixed_value},
+        )
+        store.runs[baseline.id] = baseline
+        store.runs[fixed.id] = fixed
+
+    async with db.get_session_factory()() as session:
+        reloaded = await session.get(Project, project.id)
+        assert reloaded is not None
+        await persist_report(reloaded, session)
+
+    reports = list(store.reports.values())
+    assert len(reports) == 1
+    assert reports[0].reproduced == [repro_exp.id]
+    assert reports[0].not_reproduced == [miss_exp.id]
+    assert reports[0].rejected_for_resources is False
+    assert "1 of 2 experiment(s) reproduced" in reports[0].summary
+
+
+@pytest.mark.anyio
+async def test_persist_report_is_idempotent_never_creates_a_second(
+    store: _Store, _both_credentials: None
+) -> None:
+    """Calling the Report helper twice persists exactly one Report (Req 16.1).
+
+    Guards the exactly-one guarantee: a path that could be reached twice (e.g. a
+    late queue breach after the orchestrator already finalized) must not create a
+    second Report. The second call detects the existing Report and returns early.
+    """
+    project, submitter = _seed_project(store)
+    providers.use_agent_runner(FakeAgentRunner())
+    pool = _VerifyWorkerPool(
+        baseline_metrics={"accuracy": 0.90}, fixed_metrics=[{"accuracy": 0.90}]
+    )
+    queue = _install_real_queue(store, pool)
+    queue.start()
+
+    await run_pipeline(project.id, submitter)
+    await queue.stop()
+
+    assert len(store.reports) == 1
+    # A second finalization (modelling a duplicate terminal hand-off) must not
+    # create a second Report.
+    async with db.get_session_factory()() as session:
+        reloaded = await session.get(Project, project.id)
+        assert reloaded is not None
+        await persist_report(reloaded, session)
+
+    assert len(store.reports) == 1
