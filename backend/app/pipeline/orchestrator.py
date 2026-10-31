@@ -133,7 +133,7 @@ from app.pipeline.agent import AgentContext, AgentResult
 from app.pipeline.enqueue import enqueue_experiment_run
 from app.pipeline.providers import get_agent_runner, get_experiment_queue
 from app.pipeline.report import ReportVerdict, persist_report
-from app.pipeline.status import advance_status
+from app.pipeline.status import advance_status, is_terminal
 from app.pipeline.verify import DEFAULT_RTOL, reproduced
 
 # The working directory the agent container mounts the acquired repository into.
@@ -333,7 +333,29 @@ async def _drive(
     # against them (Req 14.1, "when the baseline ExperimentRuns finish").
     await get_experiment_queue().join()
 
+    # Cross-session freshness for the PROJECT itself (blocking correctness).
+    # A ``baseline`` run that trips the per-experiment cap drives its owning
+    # Project ``fixing → rejected`` from the queue consumer's **own** per-run
+    # session (:meth:`app.pipeline.queue.ExperimentQueue._reject`), persisting
+    # the resource-rejection Report there. Because this orchestrator session
+    # holds ``project`` in its identity map and the shared factory uses
+    # ``expire_on_commit=False``, ``project.status`` here is still the stale
+    # in-memory ``fixing`` until we re-read it — the same staleness we already
+    # correct for ExperimentRun rows (see ``_final_metrics``/``_rerun_fixed``),
+    # but never applied to the Project after the baseline join. Refresh it so we
+    # observe the status the queue consumer committed.
+    await session.refresh(project)
+    if is_terminal(project.status):
+        # The queue's cap-breach path already drove the Project to a terminal
+        # state and persisted its one Report; the orchestrator must not override
+        # that committed outcome. Short-circuit instead of attempting
+        # ``fixing → verifying`` (which the stale read would otherwise treat as
+        # legal and wrongly carry the Project on to ``completed``).
+        return
+
     # --- verifying: gate + bounded retries (Req 14.1–14.4) -------------------
+    # Only reached when the Project is still legitimately ``fixing`` after the
+    # baseline runs (the happy path and any non-cap-breach outcome).
     await _verify(project, ctx, session, baseline_runs, max_verify_retries, rtol)
 
 
@@ -365,6 +387,13 @@ async def _verify(
     When Track A enqueued no baseline runs (no ``config_found`` experiment),
     there is nothing to reproduce: the gate is vacuously satisfied and the
     Project advances straight to ``completed``.
+
+    Precondition: the Project is still in ``fixing``. ``_drive`` refreshes the
+    Project from the DB after the baseline join and short-circuits before
+    calling this helper when the queue's cap-breach path already drove the
+    Project to a terminal state, so ``_verify`` only ever runs the legal
+    ``fixing → verifying`` transition and never has to re-check for a
+    queue-committed terminal (see ``_drive``).
 
     Cross-session freshness (blocking correctness)
     ----------------------------------------------

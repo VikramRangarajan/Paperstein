@@ -49,6 +49,17 @@ def is_legal_transition(current: ProjectStatus, target: ProjectStatus) -> bool:
     return target in LEGAL_TRANSITIONS[current]
 
 
+def is_terminal(status: ProjectStatus) -> bool:
+    """Return whether ``status`` is an absorbing terminal state.
+
+    Pure: a status is terminal exactly when it has no legal successor in
+    :data:`LEGAL_TRANSITIONS` (``completed``/``failed``/``rejected``). Derived
+    from the single source of truth rather than hardcoding the terminal set, so
+    the two stay consistent if the lifecycle graph ever changes.
+    """
+    return not LEGAL_TRANSITIONS[status]
+
+
 async def advance_status(project: Project, target: ProjectStatus, session: AsyncSession) -> Project:
     """Advance ``project`` to ``target`` and persist the transition.
 
