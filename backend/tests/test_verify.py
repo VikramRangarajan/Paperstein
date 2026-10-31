@@ -4,8 +4,9 @@ These are plain pure-function tests (no database, no I/O) exercising
 :func:`~app.pipeline.verify.reproduced` directly, mirroring the pure-logic style
 of ``test_status.py``. They cover exact matches, within/just-outside tolerance,
 the zero-baseline exact-match collapse, negative values, a custom ``rtol``,
-multi-metric failure, and the set-handling contract (comparable-key
-intersection, including the empty case).
+multi-metric failure, and the set-handling contract (comparison ranges over the
+baseline's keys, a baseline metric missing from the fixed run is not reproduced,
+fixed-only metrics are ignored, and the empty-baseline case).
 """
 
 from app.pipeline import verify
@@ -60,17 +61,26 @@ def test_one_failing_metric_fails_the_whole_comparison() -> None:
     assert reproduced(fixed, baseline) is False
 
 
-def test_only_comparable_keys_are_compared() -> None:
-    # ``extra`` (fixed-only) and ``missing`` (baseline-only) are ignored; the
-    # one shared, in-tolerance metric drives the True result.
+def test_fixed_only_metric_is_ignored() -> None:
+    # ``extra`` exists only in fixed, so it has no baseline counterpart and is
+    # ignored; the one shared, in-tolerance metric drives the True result.
     fixed = {"shared": 100.0, "extra": 999.0}
-    baseline = {"shared": 101.0, "missing": -999.0}
+    baseline = {"shared": 101.0}
     assert reproduced(fixed, baseline) is True
 
 
-def test_no_comparable_metrics_reproduces() -> None:
+def test_baseline_metric_missing_from_fixed_does_not_reproduce() -> None:
+    # ``missing`` is recorded by the baseline but absent from the fixed run: a
+    # non-reproduction, returned as False without raising KeyError.
+    fixed = {"shared": 100.0}
+    baseline = {"shared": 101.0, "missing": -999.0}
+    assert reproduced(fixed, baseline) is False
+
+
+def test_empty_baseline_reproduces() -> None:
+    # all(...) over no baseline metrics is True; a fixed-only metric is ignored.
     assert reproduced({}, {}) is True
-    assert reproduced({"only_fixed": 1.0}, {"only_baseline": 2.0}) is True
+    assert reproduced({"only_fixed": 1.0}, {}) is True
 
 
 def test_verify_module_exports_are_consistent() -> None:

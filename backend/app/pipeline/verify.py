@@ -10,12 +10,14 @@ The real verification loop (Task 15.3) owns re-running experiments, retries, and
 status transitions; this module is only the comparison it delegates to, so it is
 side-effect free: no DB, no I/O, no mutation of its arguments.
 
-Set-handling contract (not pinned by design.md beyond "every compared metric",
-so documented here): metrics are compared over the keys present in **both**
-mappings — the comparable metrics. Keys unique to one side are ignored rather
-than treated as failures, since there is no counterpart to compare them against.
-When there are no comparable metrics the result is :data:`True` ("nothing failed
-to reproduce"), making the function total and well-defined on empty input.
+Set-handling contract (Req 14.2 / Property 5): the comparison ranges over the
+baseline's metrics — every metric the baseline recorded must be within tolerance.
+A baseline metric that is absent from the fixed run is treated as *not*
+reproduced (the predicate yields :data:`False` for that metric, without raising).
+A metric present only in the fixed run has no baseline counterpart and is
+ignored. When the baseline has no metrics the result is :data:`True` ("no
+baseline metric failed to reproduce"), making the function total and
+well-defined on empty input.
 """
 
 from collections.abc import Mapping
@@ -31,12 +33,13 @@ def reproduced(
 ) -> bool:
     """Return whether the fixed metrics reproduce the baseline within ``rtol``.
 
-    Pure per-metric predicate (Req 14.2): returns :data:`True` if and only if
-    every *comparable* metric satisfies
-    ``abs(fixed - baseline) <= rtol * abs(baseline)``. Comparable metrics are the
-    keys present in both ``metrics_fixed`` and ``metrics_baseline``; keys unique
-    to one side are ignored. With no comparable metrics the result is
-    :data:`True`.
+    Pure per-metric predicate (Req 14.2 / Property 5): returns :data:`True` if
+    and only if every baseline metric satisfies
+    ``abs(fixed - baseline) <= rtol * abs(baseline)``. The comparison ranges over
+    ``metrics_baseline``'s keys; a baseline metric missing from ``metrics_fixed``
+    counts as not reproduced and yields :data:`False` (no ``KeyError``). A metric
+    present only in ``metrics_fixed`` has no baseline counterpart and is ignored.
+    With an empty baseline the result is :data:`True`.
 
     The bound uses ``abs(baseline)``, so it handles negative values naturally and
     collapses to an exact-match requirement when ``baseline`` is ``0`` (the
@@ -44,7 +47,6 @@ def reproduced(
     relative tolerance, defaulting to :data:`DEFAULT_RTOL`.
     """
     return all(
-        abs(metrics_fixed[name] - baseline) <= rtol * abs(baseline)
+        name in metrics_fixed and abs(metrics_fixed[name] - baseline) <= rtol * abs(baseline)
         for name, baseline in metrics_baseline.items()
-        if name in metrics_fixed
     )
