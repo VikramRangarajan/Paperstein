@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import Column, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel, UniqueConstraint
@@ -41,6 +42,7 @@ type FixCategory = Literal[
 ]
 type RunVariant = Literal["baseline", "fixed"]
 type RunStatus = Literal["queued", "running", "succeeded", "failed"]
+type Relationship = Literal["author", "keyword", "semantic"]
 
 
 def uuid_pk() -> UUID:
@@ -333,3 +335,63 @@ class Report(SQLModel, table=True):
     rejection_reason: str | None = None
     summary: str = ""
     created_at: datetime = Field(default_factory=utc_now)
+
+
+class Knowledge_Base(SQLModel, table=True):  # noqa: N801
+    """The single Knowledge Base owned by a :class:`Team`.
+
+    A Knowledge_Base belongs to exactly one Team (``team_id`` is unique: one KB
+    per team, Req 14.1). Its :class:`KB_Node` members reference the Papers the
+    team has added, and :class:`KB_Edge` rows record the relationships the
+    edge-builder seam derives between them.
+
+    SQLModel derives the ``knowledge_base`` table name from the class name.
+    """
+
+    id: UUID = Field(default_factory=uuid_pk, primary_key=True)
+    team_id: UUID = Field(foreign_key="team.id", index=True, unique=True)
+
+
+class KB_Node(SQLModel, table=True):  # noqa: N801
+    """A :class:`Paper` added to a :class:`Knowledge_Base`.
+
+    A KB_Node belongs to one Knowledge_Base (``knowledge_base_id``) and
+    references one :class:`Paper` (``paper_id``). Its ``embedding`` is a pgvector
+    ``Vector`` column holding the Paper-text embedding used for semantic search
+    and RAG (Req 14.2, 14.3, 14.5); the dimension is left unspecified so any
+    EmbeddingService provider's output width fits. A node referencing a public
+    Project's Paper is how a team "adds" that paper to its KB.
+
+    SQLModel derives the ``kb_node`` table name from the class name.
+    """
+
+    id: UUID = Field(default_factory=uuid_pk, primary_key=True)
+    knowledge_base_id: UUID = Field(foreign_key="knowledge_base.id", index=True)
+    paper_id: UUID = Field(foreign_key="paper.id", index=True)
+    # pgvector column: SQLModel cannot infer a column type for the embedding, so
+    # the pgvector ``Vector`` type is supplied explicitly as the SA column.
+    embedding: list[float] = Field(sa_column=Column(Vector(), nullable=False))
+
+
+class KB_Edge(SQLModel, table=True):  # noqa: N801
+    """A relationship between two :class:`KB_Node` papers in a KB.
+
+    A KB_Edge belongs to one Knowledge_Base (``knowledge_base_id``) and connects
+    a source node (``src_node_id``) to a destination node (``dst_node_id``), both
+    FKs to :class:`KB_Node`. ``relationship`` is typed as the :data:`Relationship`
+    alias (``"author" | "keyword" | "semantic"``) for precise narrowing but
+    persisted as a plain ``str`` column, and ``weight`` is an optional edge
+    weight (e.g. the semantic similarity score), ``None`` for author/keyword
+    edges that carry no score (Req 14.4). Produced by the edge-builder seam.
+
+    SQLModel derives the ``kb_edge`` table name from the class name.
+    """
+
+    id: UUID = Field(default_factory=uuid_pk, primary_key=True)
+    knowledge_base_id: UUID = Field(foreign_key="knowledge_base.id", index=True)
+    src_node_id: UUID = Field(foreign_key="kb_node.id", index=True)
+    dst_node_id: UUID = Field(foreign_key="kb_node.id", index=True)
+    # Typed as the ``Relationship`` alias for narrowing but persisted as a plain
+    # string column; SQLModel cannot map a ``Literal`` alias to a column type.
+    relationship: Relationship = Field(sa_type=String)
+    weight: float | None = None

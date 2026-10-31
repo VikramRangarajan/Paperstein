@@ -18,6 +18,7 @@ retrieve round trip runs in CI against Postgres.
 from datetime import UTC, datetime
 from uuid import UUID
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import String, Table, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import SQLModel
@@ -583,3 +584,110 @@ def test_report_table_columns_and_foreign_keys() -> None:
     # Optional reporting fields are nullable.
     assert table.c.repo_url.nullable
     assert table.c.rejection_reason.nullable
+
+
+def test_knowledge_base_defaults_fire_on_construction() -> None:
+    team_id = models.uuid_pk()
+    kb = models.Knowledge_Base(team_id=team_id)
+    assert kb.id.version == 4
+    assert kb.team_id == team_id
+
+
+def test_knowledge_base_table_columns_and_constraints() -> None:
+    table = _table("knowledge_base")
+    assert table.name == "knowledge_base"
+    assert set(table.c.keys()) == {"id", "team_id"}
+    assert table.c.id.primary_key
+    # One KB per team: team_id is unique and a FK to team.
+    assert table.c.team_id.unique
+    assert not table.c.team_id.nullable
+    team_fks = {fk.target_fullname for fk in table.c.team_id.foreign_keys}
+    assert team_fks == {"team.id"}
+
+
+def test_kb_node_defaults_fire_on_construction() -> None:
+    knowledge_base_id = models.uuid_pk()
+    paper_id = models.uuid_pk()
+    node = models.KB_Node(
+        knowledge_base_id=knowledge_base_id,
+        paper_id=paper_id,
+        embedding=[0.1, 0.2, 0.3],
+    )
+    assert node.id.version == 4
+    assert node.knowledge_base_id == knowledge_base_id
+    assert node.paper_id == paper_id
+    assert node.embedding == [0.1, 0.2, 0.3]
+
+
+def test_kb_node_table_columns_and_foreign_keys() -> None:
+    table = _table("kb_node")
+    assert table.name == "kb_node"
+    assert set(table.c.keys()) == {"id", "knowledge_base_id", "paper_id", "embedding"}
+    assert table.c.id.primary_key
+    # embedding is a non-null pgvector Vector column.
+    assert isinstance(table.c.embedding.type, Vector)
+    assert not table.c.embedding.nullable
+    kb_fks = {fk.target_fullname for fk in table.c.knowledge_base_id.foreign_keys}
+    paper_fks = {fk.target_fullname for fk in table.c.paper_id.foreign_keys}
+    assert kb_fks == {"knowledge_base.id"}
+    assert paper_fks == {"paper.id"}
+    assert not table.c.knowledge_base_id.nullable
+    assert not table.c.paper_id.nullable
+
+
+def test_kb_edge_defaults_fire_on_construction() -> None:
+    knowledge_base_id = models.uuid_pk()
+    src_node_id = models.uuid_pk()
+    dst_node_id = models.uuid_pk()
+    edge = models.KB_Edge(
+        knowledge_base_id=knowledge_base_id,
+        src_node_id=src_node_id,
+        dst_node_id=dst_node_id,
+        relationship="semantic",
+    )
+    assert edge.id.version == 4
+    assert edge.knowledge_base_id == knowledge_base_id
+    assert edge.src_node_id == src_node_id
+    assert edge.dst_node_id == dst_node_id
+    assert edge.relationship == "semantic"
+    # weight is optional and defaults to None for unscored edges.
+    assert edge.weight is None
+
+
+def test_kb_edge_accepts_weight_and_relationship() -> None:
+    edge = models.KB_Edge(
+        knowledge_base_id=models.uuid_pk(),
+        src_node_id=models.uuid_pk(),
+        dst_node_id=models.uuid_pk(),
+        relationship="author",
+        weight=0.87,
+    )
+    assert edge.relationship == "author"
+    assert edge.weight == 0.87
+
+
+def test_kb_edge_table_columns_and_foreign_keys() -> None:
+    table = _table("kb_edge")
+    assert table.name == "kb_edge"
+    assert set(table.c.keys()) == {
+        "id",
+        "knowledge_base_id",
+        "src_node_id",
+        "dst_node_id",
+        "relationship",
+        "weight",
+    }
+    assert table.c.id.primary_key
+    # relationship persists as a plain string column, not an enum type.
+    assert isinstance(table.c.relationship.type, String)
+    kb_fks = {fk.target_fullname for fk in table.c.knowledge_base_id.foreign_keys}
+    src_fks = {fk.target_fullname for fk in table.c.src_node_id.foreign_keys}
+    dst_fks = {fk.target_fullname for fk in table.c.dst_node_id.foreign_keys}
+    assert kb_fks == {"knowledge_base.id"}
+    assert src_fks == {"kb_node.id"}
+    assert dst_fks == {"kb_node.id"}
+    assert not table.c.knowledge_base_id.nullable
+    assert not table.c.src_node_id.nullable
+    assert not table.c.dst_node_id.nullable
+    # weight is an optional numeric edge weight.
+    assert table.c.weight.nullable
