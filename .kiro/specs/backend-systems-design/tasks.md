@@ -156,7 +156,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     - _Requirements: 1.3, 1.4, 1.5, 5.3, 5.4, 5.5, 5.6, 5.7, 5.8, 11.3_
 
 - [ ] 9. Agent session and feed routes
-  - [ ] 9.1 Implement `GET /api/sessions/{session_id}`
+  - [x] 9.1 Implement `GET /api/sessions/{session_id}`
     - Return the `AgentSession` only when the acting user is a member of the session's owning
       team, else `403`
     - _Requirements: 18.3_
