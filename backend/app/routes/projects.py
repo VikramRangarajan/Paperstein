@@ -1,4 +1,4 @@
-"""Project submission route.
+"""Project submission and retrieval routes.
 
 ``POST /api/teams/{team_id}/projects`` lets a team member submit a paper (and,
 optionally, the GitHub repository that accompanies it) and creates the
@@ -25,6 +25,22 @@ transaction. A persistence failure rolls the transaction back so no partial data
 is left behind, surfaced as ``500`` (Req 1.6). On success it returns ``201`` with
 the Project id and status and launches the reproduction pipeline through the
 :func:`~app.pipeline.launch.launch_pipeline` seam (Req 1.3).
+
+``GET /api/projects/{project_id}`` returns one Project's status and results with
+an explicit typed response model (Req 5.1–5.5, 16.4). The id is parsed from the
+path so a malformed id yields ``400`` (Req 5.7) and a well-formed but unknown id
+yields ``404`` (Req 5.6). Access follows visibility: a ``private`` Project is
+readable only by a member of its Owning_Team (``403`` otherwise), a ``public``
+Project by any resolved User (Req 11.3, 11.4). The payload carries the id,
+status, the associated Repository_Reference, the acquired ``repo_url`` when
+present (Req 5.2), the Fix_Records when ``completed`` (empty list when none,
+Req 5.3), the ``error_message`` when ``failed`` (Req 5.4), the
+``rejection_reason`` when ``rejected`` (Req 5.5), and the persisted Report when
+one exists (Req 16.4).
+
+``GET /api/teams/{team_id}/projects`` is member-guarded and lists the team's
+Projects as id/status summaries, returning an empty collection when none
+(Req 5.8).
 """
 
 import re
@@ -34,10 +50,20 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import AfterValidator, BaseModel, Field, HttpUrl, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import select
 
 from app.db import get_session
-from app.deps import require_team_member
-from app.models import Membership, Paper, Project, ProjectStatus, Repository_Reference
+from app.deps import get_current_user, require_team_member
+from app.models import (
+    Fix_Record,
+    Membership,
+    Paper,
+    Project,
+    ProjectStatus,
+    Report,
+    Repository_Reference,
+    User,
+)
 from app.pipeline.launch import launch_pipeline
 
 router = APIRouter(tags=["projects"])
@@ -165,3 +191,222 @@ async def submit_project(
 
     launch_pipeline(project.id)
     return ProjectSubmissionResponse(id=project.id, status=project.status)
+
+
+class RepositoryReferenceResponse(BaseModel):
+    """The Repository_Reference associated with a Project's Paper (Req 5.1)."""
+
+    id: UUID
+    host_url: str
+    owner: str
+    name: str
+
+
+class FixRecordResponse(BaseModel):
+    """A single Fix_Record surfaced for a ``completed`` Project (Req 5.3)."""
+
+    id: UUID
+    category: str
+    summary: str
+
+
+class ReportResponse(BaseModel):
+    """The Report persisted for a Project's terminal outcome (Req 16.4)."""
+
+    id: UUID
+    reproduced: list[UUID]
+    not_reproduced: list[UUID]
+    repo_url: str | None
+    rejected_for_resources: bool
+    rejection_reason: str | None
+    summary: str
+
+
+class ProjectDetailResponse(BaseModel):
+    """Full retrieval payload for a single Project (Req 5.1–5.5, 16.4).
+
+    ``repository_reference`` is the Repository_Reference associated with the
+    Project's Paper, or ``None`` when the Paper links no repository. ``repo_url``
+    is the acquired repository URL, included when present (Req 5.2).
+    ``fix_records`` carries the Project's Fix_Records when its ``status`` is
+    ``completed`` (an empty list when none) and is ``None`` otherwise (Req 5.3).
+    ``error_message`` is populated when the Project ``failed`` (Req 5.4) and
+    ``rejection_reason`` when it was ``rejected`` (Req 5.5). ``report`` is the
+    persisted Report when one exists, else ``None`` (Req 16.4).
+    """
+
+    id: UUID
+    status: ProjectStatus
+    repository_reference: RepositoryReferenceResponse | None
+    repo_url: str | None
+    fix_records: list[FixRecordResponse] | None
+    error_message: str | None
+    rejection_reason: str | None
+    report: ReportResponse | None
+
+
+class ProjectSummaryResponse(BaseModel):
+    """One entry in the team's Project collection: id and status (Req 5.8)."""
+
+    id: UUID
+    status: ProjectStatus
+
+
+def _parse_project_id(project_id: str) -> UUID:
+    """Parse ``project_id`` into a :class:`~uuid.UUID`, else raise ``400``.
+
+    The route accepts the id as a plain ``str`` so a malformed identifier yields
+    a ``400`` (Req 5.7) rather than FastAPI's default ``422`` for a non-UUID path
+    param. A well-formed value is parsed here; an unknown-but-well-formed id is
+    distinguished later as a ``404`` (Req 5.6).
+
+    Raises:
+        HTTPException: ``400`` when ``project_id`` is not a valid UUID.
+    """
+    try:
+        return UUID(project_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Malformed project identifier",
+        ) from exc
+
+
+async def _get_repository_reference(
+    session: AsyncSession, paper_id: UUID
+) -> RepositoryReferenceResponse | None:
+    """Return the Repository_Reference linked to ``paper_id``, or ``None``.
+
+    Loads the Project's Paper to follow its optional
+    ``repository_reference_id``; a Paper with no linked repository yields
+    ``None`` (Req 5.1).
+    """
+    paper_result = await session.execute(select(Paper).where(Paper.id == paper_id))
+    paper = paper_result.scalars().first()
+    if paper is None or paper.repository_reference_id is None:
+        return None
+    repo_result = await session.execute(
+        select(Repository_Reference).where(Repository_Reference.id == paper.repository_reference_id)
+    )
+    repository = repo_result.scalars().first()
+    if repository is None:
+        return None
+    return RepositoryReferenceResponse(
+        id=repository.id,
+        host_url=repository.host_url,
+        owner=repository.owner,
+        name=repository.name,
+    )
+
+
+async def _get_fix_records(session: AsyncSession, project_id: UUID) -> list[FixRecordResponse]:
+    """Return the Fix_Records for ``project_id`` as response models (Req 5.3)."""
+    result = await session.execute(select(Fix_Record).where(Fix_Record.project_id == project_id))
+    return [
+        FixRecordResponse(id=record.id, category=record.category, summary=record.summary)
+        for record in result.scalars().all()
+    ]
+
+
+async def _get_report(session: AsyncSession, project_id: UUID) -> ReportResponse | None:
+    """Return the Project's Report as a response model, or ``None`` (Req 16.4)."""
+    result = await session.execute(select(Report).where(Report.project_id == project_id))
+    report = result.scalars().first()
+    if report is None:
+        return None
+    return ReportResponse(
+        id=report.id,
+        reproduced=report.reproduced,
+        not_reproduced=report.not_reproduced,
+        repo_url=report.repo_url,
+        rejected_for_resources=report.rejected_for_resources,
+        rejection_reason=report.rejection_reason,
+        summary=report.summary,
+    )
+
+
+@router.get("/projects/{project_id}")
+async def get_project(
+    project_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> ProjectDetailResponse:
+    """Return a single Project's status and results, enforcing access.
+
+    ``project_id`` is parsed from the path: a malformed id yields ``400``
+    (Req 5.7) and a well-formed but unknown id yields ``404`` (Req 5.6). Access
+    follows visibility (Req 11.3, 11.4): a ``private`` Project is readable only
+    by a member of its Owning_Team (otherwise ``403``), while a ``public``
+    Project is readable by any resolved User.
+
+    The payload carries the Project id, status, and the associated
+    Repository_Reference, plus the acquired ``repo_url`` when present (Req 5.2),
+    the list of Fix_Records when ``completed`` — an empty list when none
+    (Req 5.3) — the ``error_message`` when ``failed`` (Req 5.4), the
+    ``rejection_reason`` when ``rejected`` (Req 5.5), and the persisted Report
+    when one exists (Req 16.4).
+
+    Raises:
+        HTTPException: ``400`` on a malformed id, ``404`` on an unknown id, or
+            ``403`` when the acting User may not read a private Project.
+    """
+    parsed_id = _parse_project_id(project_id)
+    result = await session.execute(select(Project).where(Project.id == parsed_id))
+    project = result.scalars().first()
+    if project is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Project not found",
+        )
+    if project.visibility == "private":
+        membership_result = await session.execute(
+            select(Membership).where(
+                Membership.user_id == user.id,
+                Membership.team_id == project.team_id,
+            )
+        )
+        if membership_result.scalars().first() is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Not a member of this project's team",
+            )
+
+    repository_reference = await _get_repository_reference(session, project.paper_id)
+    fix_records = (
+        await _get_fix_records(session, project.id) if project.status == "completed" else None
+    )
+    error_message = project.error_message if project.status == "failed" else None
+    rejection_reason = project.rejection_reason if project.status == "rejected" else None
+    report = await _get_report(session, project.id)
+
+    return ProjectDetailResponse(
+        id=project.id,
+        status=project.status,
+        repository_reference=repository_reference,
+        repo_url=project.repo_url,
+        fix_records=fix_records,
+        error_message=error_message,
+        rejection_reason=rejection_reason,
+        report=report,
+    )
+
+
+@router.get("/teams/{team_id}/projects")
+async def list_team_projects(
+    team_id: UUID,
+    membership: Annotated[Membership, Depends(require_team_member)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> list[ProjectSummaryResponse]:
+    """Return the Projects owned by ``team_id`` as id/status summaries.
+
+    The route is member-guarded (:func:`~app.deps.require_team_member`), so a
+    non-member is rejected with ``403`` before any query runs. Each Project
+    owned by the team of which the acting User is a member is returned with its
+    id and status; an empty collection is returned when the team owns no Project
+    (Req 5.8).
+    """
+    result = await session.execute(select(Project).where(Project.team_id == team_id))
+    return [
+        ProjectSummaryResponse(id=project.id, status=project.status)
+        for project in result.scalars().all()
+    ]
