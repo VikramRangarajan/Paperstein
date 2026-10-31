@@ -87,7 +87,7 @@ from app.pipeline.orchestrator import DEFAULT_MAX_VERIFY_RETRIES, run_pipeline
 from app.pipeline.queue import ExperimentQueue
 from app.pipeline.report import persist_report
 from tests.fake_session import FakeResult, filter_rows
-from tests.fakes import FakeAgentRunner, HangingAgentRunner
+from tests.fakes import FakeAgentRunner, FakeWorkerPool, HangingAgentRunner
 
 
 @pytest.fixture
@@ -1311,3 +1311,65 @@ async def test_persist_report_is_idempotent_never_creates_a_second(
         await persist_report(reloaded, session)
 
     assert len(store.reports) == 1
+
+
+@pytest.mark.anyio
+async def test_baseline_cap_breach_ends_rejected_not_completed(
+    store: _Store, _both_credentials: None
+) -> None:
+    """A baseline cap breach drives the Project to ``rejected``, never ``completed``.
+
+    Cross-session staleness regression guard. The baseline fan-out runs on the
+    real :class:`~app.pipeline.queue.ExperimentQueue`, and the worker pool trips
+    the per-experiment cap (``cap_exceeded=True``) on the baseline run. The queue
+    consumer — in its OWN per-run session — correctly commits ``fixing →
+    rejected`` on the Project and persists the one resource-rejection Report.
+
+    The orchestrator holds the Project in its long-lived session's identity map
+    with ``expire_on_commit=False``, so its in-memory ``project.status`` is still
+    the stale ``fixing`` after the queue joins. ``_drive`` must therefore refresh
+    the Project from the DB and short-circuit when the queue already drove it to
+    a terminal state, rather than treating the stale ``fixing`` as a legal
+    ``fixing → verifying`` edge and carrying the Project on to ``completed``.
+
+    * Pre-fix (no Project refresh): the stale ``fixing`` is read, ``_verify``
+      advances ``fixing → verifying → completed`` and clobbers the queue's
+      committed ``rejected`` — the Project wrongly ends ``completed`` and this
+      test FAILS.
+    * Post-fix (refresh + terminal short-circuit): the orchestrator observes the
+      queue-committed ``rejected`` and returns without touching it — the Project
+      ends ``rejected`` with exactly one ``rejected_for_resources`` Report and
+      this test PASSES.
+    """
+    project, submitter = _seed_project(store)
+    providers.use_agent_runner(FakeAgentRunner())
+    # The baseline run trips the per-experiment cap, so the queue consumer routes
+    # the Project down the ``fixing → rejected`` guard path in its own session.
+    pool = FakeWorkerPool(cap_exceeded=True)
+    queue = _install_real_queue(store, pool)
+    queue.start()
+
+    await run_pipeline(project.id, submitter)
+    await queue.stop()
+
+    # The queue's cap breach is the terminal outcome; the orchestrator must not
+    # override the committed ``rejected`` by driving the stale-``fixing`` Project
+    # on to ``completed``.
+    assert project.status == "rejected"
+    assert project.rejection_reason is not None
+    assert "resource cap" in project.rejection_reason
+    # The baseline run executed exactly once and was recorded failed.
+    assert len(pool.runs) == 1
+    assert pool.runs[0].variant == "baseline"
+    baseline_runs = [r for r in store.runs.values() if r.variant == "baseline"]
+    assert len(baseline_runs) == 1
+    assert baseline_runs[0].status == "failed"
+    # No ``fixed`` runs were ever enqueued: verification was short-circuited.
+    assert [r for r in store.runs.values() if r.variant == "fixed"] == []
+    # Exactly one Report persisted, flagged as a resource rejection (Req 16.3).
+    reports = list(store.reports.values())
+    assert len(reports) == 1
+    assert reports[0].project_id == project.id
+    assert reports[0].rejected_for_resources is True
+    assert reports[0].rejection_reason == project.rejection_reason
+    assert "Project rejected for resources" in reports[0].summary
