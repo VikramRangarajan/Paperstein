@@ -114,7 +114,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     - **Validates: Requirements 10.1, 10.3**
 
 - [ ] 6. Project status machine
-  - [ ] 6.1 Implement `advance_status` transition helper
+  - [x] 6.1 Implement `advance_status` transition helper
     - Define the legal `ProjectStatus` transition set and an `advance_status(project, target)`
       helper that asserts the target is a legal successor and that `completed`/`failed`/`rejected`
       are absorbing; persist the transition via the session
