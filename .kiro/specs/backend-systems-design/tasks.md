@@ -267,8 +267,8 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
 - [x] 17. Checkpoint - pipeline end to end
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 18. End-to-end pipeline integration tests (fakes)
-  - [ ]* 18.1 Write end-to-end smoke tests with fakes for all seams
+- [x] 18. End-to-end pipeline integration tests (fakes)
+  - [x]* 18.1 Write end-to-end smoke tests with fakes for all seams
     - Submit → status advances through the machine → `Report` persisted and retrievable, for a
       completed run and for a run that ends in `rejected`
     - _Requirements: 1.1, 5.1, 16.1, 16.4_
