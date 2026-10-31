@@ -17,6 +17,12 @@ them and substitute them through :mod:`app.pipeline.providers`.
   cap-exceeded worker outcome (Req 8.5).
 * :class:`FakeWorkerPool` returns canned :class:`ExperimentOutcome`\\ s,
   including a cap-exceeded one (Req 8.6, 13.4, 15.2).
+* :class:`FakeEmbeddingService` returns a deterministic fixed-width vector
+  derived from the text, so semantic-search tests need no model provider and no
+  pgvector (Req 8.3, 8.7, 14.5).
+* :class:`FakeEdgeBuilder` returns a controllable, preconfigured list of
+  :class:`~app.models.KB_Edge`\\ s so KB-add / ranking tests assert the exact
+  edges produced (Req 14.5).
 """
 
 import asyncio
@@ -24,7 +30,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from uuid import UUID
 
-from app.models import ExperimentRun
+from app.models import ExperimentRun, KB_Edge, KB_Node
 from app.pipeline.agent import (
     AgentContext,
     AgentResult,
@@ -254,3 +260,49 @@ class FakeWorkerPool:
         return ExperimentOutcome(
             metrics=self._metrics_for(run), status="succeeded", artifact_ref="artifacts/exp.log"
         )
+
+
+class FakeEmbeddingService:
+    """A deterministic :class:`~app.embeddings.EmbeddingService` for tests.
+
+    Satisfies the :class:`~app.embeddings.EmbeddingService` Protocol structurally
+    and performs no network work. :meth:`embed` returns a fixed-width vector
+    derived solely from the text's characters, so the same text always yields the
+    same vector (and different texts generally differ). Every call appends its
+    ``text`` to :attr:`texts` so a test can assert the seam was invoked with the
+    expected inputs.
+    """
+
+    def __init__(self, dim: int = 8) -> None:
+        self.dim = dim
+        self.texts: list[str] = []
+
+    async def embed(self, text: str) -> list[float]:
+        """Return a deterministic fixed-width vector derived from ``text``."""
+        self.texts.append(text)
+        vector = [0.0] * self.dim
+        for index, char in enumerate(text):
+            vector[index % self.dim] += float(ord(char))
+        return vector
+
+
+class FakeEdgeBuilder:
+    """A canned :class:`~app.embeddings.EdgeBuilder` for tests.
+
+    Satisfies the :class:`~app.embeddings.EdgeBuilder` Protocol structurally and
+    derives nothing: :meth:`candidate_edges` returns the exact ``edges`` list the
+    constructor was given (empty by default), so a test controls precisely which
+    author/keyword/semantic :class:`~app.models.KB_Edge`\\ s the KB-add path
+    persists. Each call records its ``(node, existing)`` arguments in
+    :attr:`calls` so a test can assert the seam was driven with the expected
+    nodes.
+    """
+
+    def __init__(self, edges: list[KB_Edge] | None = None) -> None:
+        self.edges: list[KB_Edge] = edges if edges is not None else []
+        self.calls: list[tuple[KB_Node, list[KB_Node]]] = []
+
+    async def candidate_edges(self, node: KB_Node, existing: list[KB_Node]) -> list[KB_Edge]:
+        """Record the call and return the preconfigured canned edges."""
+        self.calls.append((node, existing))
+        return list(self.edges)

@@ -274,7 +274,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     - _Requirements: 1.1, 5.1, 16.1, 16.4_
 
 - [ ] 19. Knowledge Base (LOW PRIORITY — late)
-  - [ ] 19.1 Implement `app/embeddings.py` `EmbeddingService` + `EdgeBuilder` seams
+  - [x] 19.1 Implement `app/embeddings.py` `EmbeddingService` + `EdgeBuilder` seams
     - `EmbeddingService.embed` (provider/model from env, optional `LLM_API_KEY`); `EdgeBuilder`
       computing candidate edges by authors, keywords, and/or semantic embedding similarity; add a
       thin default implementation and an in-test fake
