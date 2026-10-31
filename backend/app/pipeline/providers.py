@@ -11,6 +11,12 @@ configuration substitutes a fake for every access to a seam (Req 8.4, 8.5, 8.6):
 register an override and return a zero-argument restore callback, and
 :func:`reset_providers` clears all overrides.
 
+The Knowledge Base seams (:class:`~app.embeddings.EmbeddingService` and
+:class:`~app.embeddings.EdgeBuilder`) are registered through the same registry
+(:func:`get_embedding_service` / :func:`get_edge_builder`,
+:func:`use_embedding_service` / :func:`use_edge_builder`), so one
+:func:`reset_providers` call clears every seam in test teardown.
+
 No default implementation is wired yet: the real ``KiroCliAgentRunner`` and
 Docker services are Task 20, so a provider with no registered override raises
 :class:`LookupError`. Tests register a fake before driving the pipeline; the
@@ -22,6 +28,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from app.embeddings import EdgeBuilder, EmbeddingService
 from app.pipeline.agent import AgentRunner
 from app.pipeline.containers import ContainerService, WorkerPool
 
@@ -32,6 +39,8 @@ _agent_runner: AgentRunner | None = None
 _container_service: ContainerService | None = None
 _worker_pool: WorkerPool | None = None
 _experiment_queue: ExperimentQueue | None = None
+_embedding_service: EmbeddingService | None = None
+_edge_builder: EdgeBuilder | None = None
 
 
 def _require[SeamT](value: SeamT | None, name: str) -> SeamT:
@@ -85,6 +94,24 @@ def get_experiment_queue() -> ExperimentQueue:
         LookupError: when no queue has been registered (Req 13.1).
     """
     return _require(_experiment_queue, "experiment_queue")
+
+
+def get_embedding_service() -> EmbeddingService:
+    """Return the registered :class:`~app.embeddings.EmbeddingService`.
+
+    Raises:
+        LookupError: when no service has been registered (Req 8.3, 8.7, 14.5).
+    """
+    return _require(_embedding_service, "embedding_service")
+
+
+def get_edge_builder() -> EdgeBuilder:
+    """Return the registered :class:`~app.embeddings.EdgeBuilder`.
+
+    Raises:
+        LookupError: when no builder has been registered (Req 8.3, 14.5).
+    """
+    return _require(_edge_builder, "edge_builder")
 
 
 def use_agent_runner(runner: AgentRunner) -> Callable[[], None]:
@@ -157,6 +184,42 @@ def use_experiment_queue(queue: ExperimentQueue) -> Callable[[], None]:
     return restore
 
 
+def use_embedding_service(service: EmbeddingService) -> Callable[[], None]:
+    """Register ``service`` as the active EmbeddingService; return a restore callback.
+
+    Calling the returned callback restores the previously registered service, so
+    a test can override the seam and undo the override in teardown (Req 8.3,
+    8.7, 14.5).
+    """
+    global _embedding_service
+    previous = _embedding_service
+    _embedding_service = service
+
+    def restore() -> None:
+        global _embedding_service
+        _embedding_service = previous
+
+    return restore
+
+
+def use_edge_builder(builder: EdgeBuilder) -> Callable[[], None]:
+    """Register ``builder`` as the active EdgeBuilder and return a restore callback.
+
+    Calling the returned callback restores the previously registered builder, so
+    a test can override the seam and undo the override in teardown (Req 8.3,
+    14.5).
+    """
+    global _edge_builder
+    previous = _edge_builder
+    _edge_builder = builder
+
+    def restore() -> None:
+        global _edge_builder
+        _edge_builder = previous
+
+    return restore
+
+
 def reset_providers() -> None:
     """Clear every registered provider back to the unregistered state.
 
@@ -164,7 +227,10 @@ def reset_providers() -> None:
     test-teardown reset so overrides never leak between tests.
     """
     global _agent_runner, _container_service, _worker_pool, _experiment_queue
+    global _embedding_service, _edge_builder
     _agent_runner = None
     _container_service = None
     _worker_pool = None
     _experiment_queue = None
+    _embedding_service = None
+    _edge_builder = None
