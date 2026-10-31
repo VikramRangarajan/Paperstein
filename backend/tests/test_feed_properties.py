@@ -99,7 +99,17 @@ class _Project:
 
 @dataclass(frozen=True)
 class _KBNode:
-    """A ``(team, paper)`` add: a Team's Knowledge_Base holds a KB_Node for a Paper."""
+    """A ``(team, paper)`` add: a Team's Knowledge_Base holds a KB_Node for a Paper.
+
+    This flat ``(team_id, paper_id)`` pair collapses the real production two-hop
+    join KB_Node → Knowledge_Base that ``feed.py`` counts over as
+    ``count(distinct Knowledge_Base.team_id)``. The collapse is sound precisely
+    because ``Knowledge_Base.team_id`` is ``unique=True`` in ``app/models.py``
+    (one Knowledge_Base per Team), so counting distinct ``team_id`` directly
+    equals the real ``count(distinct Knowledge_Base.team_id)``. If that
+    uniqueness invariant were ever relaxed, this oracle would need to model the
+    Knowledge_Base hop explicitly.
+    """
 
     team_id: UUID
     paper_id: UUID
