@@ -20,7 +20,9 @@ them and substitute them through :mod:`app.pipeline.providers`.
 """
 
 import asyncio
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from uuid import UUID
 
 from app.models import ExperimentRun
 from app.pipeline.agent import (
@@ -164,6 +166,15 @@ class FakeContainerService:
         self.torn_down.append(container_id)
 
 
+_DEFAULT_BASELINE_METRICS: dict[str, float] = {"accuracy": 0.90}
+"""The canned baseline metrics the default (unconfigured) pool returns.
+
+A ``fixed`` run returns this same map by default, so the default pool always
+reproduces within tolerance — the historical behaviour relied on by the existing
+success-path callers (``test_queue.py`` / ``test_seams.py`` / the completed
+E2E)."""
+
+
 class FakeWorkerPool:
     """A canned :class:`~app.pipeline.containers.WorkerPool` for tests.
 
@@ -173,17 +184,73 @@ class FakeWorkerPool:
     ``cap_exceeded=True`` — a cap-exceeded outcome marking a resource rejection
     (Req 13.4, 15.2). Each call appends its :class:`~app.models.ExperimentRun` to
     :attr:`runs` so a test can assert it was driven exactly once.
+
+    By default the pool is **metric-blind**: every run (``baseline`` or
+    ``fixed``) returns the same canned ``{"accuracy": 0.90}`` map, so a fixed run
+    always reproduces its baseline within tolerance. That default is what the
+    existing success-path callers rely on and it is preserved exactly.
+
+    For tests that must stress the verify gate with a *genuine* mismatch, the
+    pool can optionally be configured to return **differing per-variant metrics**
+    — modelled on the orchestrator unit test's ``_VerifyWorkerPool`` fidelity
+    reference — without changing the default behaviour:
+
+    * ``baseline_metrics`` overrides the metric map every ``baseline`` run
+      returns (default :data:`_DEFAULT_BASELINE_METRICS`).
+    * ``fixed_metrics`` is a per-experiment *sequence* of metric maps returned to
+      successive ``fixed`` runs **of the same experiment**: the first fixed run
+      of an experiment gets entry 0, its first re-run (verify retry) gets entry
+      1, and so on. Once an experiment's sequence is exhausted the final entry is
+      reused, modelling a retry budget that never reproduces. When
+      ``fixed_metrics`` is not given, a ``fixed`` run falls back to
+      ``baseline_metrics`` (the metric-blind default), so an unconfigured or
+      baseline-only pool still reproduces.
+
+    ``variants`` records every run's variant in order so a test can assert
+    exactly which runs (and how many fixed re-runs) executed.
     """
 
-    def __init__(self, cap_exceeded: bool = False) -> None:
+    def __init__(
+        self,
+        cap_exceeded: bool = False,
+        *,
+        baseline_metrics: Mapping[str, float] | None = None,
+        fixed_metrics: Sequence[Mapping[str, float]] | None = None,
+    ) -> None:
         self.cap_exceeded = cap_exceeded
+        self._baseline_metrics: dict[str, float] = (
+            dict(baseline_metrics)
+            if baseline_metrics is not None
+            else dict(_DEFAULT_BASELINE_METRICS)
+        )
+        self._fixed_metrics: list[dict[str, float]] | None = (
+            [dict(metrics) for metrics in fixed_metrics] if fixed_metrics is not None else None
+        )
+        self._fixed_runs_per_experiment: dict[UUID, int] = {}
         self.runs: list[ExperimentRun] = []
+        self.variants: list[str] = []
+
+    def _metrics_for(self, run: ExperimentRun) -> dict[str, float]:
+        """Return the metric map this pool reports for ``run`` by variant.
+
+        ``baseline`` runs return ``baseline_metrics``. ``fixed`` runs return the
+        next entry of ``fixed_metrics`` for their experiment (clamped to the last
+        entry once exhausted), falling back to ``baseline_metrics`` when
+        ``fixed_metrics`` was not configured — the metric-blind default that
+        always reproduces.
+        """
+        if run.variant == "baseline" or self._fixed_metrics is None:
+            return dict(self._baseline_metrics)
+        seen = self._fixed_runs_per_experiment.get(run.experiment_id, 0)
+        self._fixed_runs_per_experiment[run.experiment_id] = seen + 1
+        return dict(self._fixed_metrics[min(seen, len(self._fixed_metrics) - 1)])
 
     async def run_experiment(self, run: ExperimentRun, repo_dir: Path) -> ExperimentOutcome:
         """Record ``run`` and return the canned outcome for its variant."""
         self.runs.append(run)
+        self.variants.append(run.variant)
         if self.cap_exceeded:
             return ExperimentOutcome(status="failed", cap_exceeded=True)
         return ExperimentOutcome(
-            metrics={"accuracy": 0.90}, status="succeeded", artifact_ref="artifacts/exp.log"
+            metrics=self._metrics_for(run), status="succeeded", artifact_ref="artifacts/exp.log"
         )
