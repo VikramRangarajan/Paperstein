@@ -80,11 +80,16 @@ def _resolve_project_token(project: Project) -> str | None:
     column yet, so for now the expected value is read from the Project's
     free-form ``project_metadata`` JSONB under the ``agent_token`` key. A Project
     with no minted token returns ``None`` and therefore matches no presented
-    token. This single lookup is the substitutable seam the real launch minting
+    token. An empty or whitespace-only minted token is likewise treated as
+    absent (``None``) so the gate stays fully fail-closed: a blank expected token
+    can never authorize a request, regardless of what the future minting code
+    writes. This single lookup is the substitutable seam the real launch minting
     can repoint without changing the route's gate.
     """
     token = project.project_metadata.get("agent_token")
-    return token if isinstance(token, str) else None
+    if not isinstance(token, str) or not token.strip():
+        return None
+    return token
 
 
 @router.post(

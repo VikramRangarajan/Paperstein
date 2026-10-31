@@ -206,6 +206,44 @@ async def test_project_without_minted_token_returns_403(
 
 
 @pytest.mark.anyio
+async def test_empty_minted_token_never_authorizes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[UUID, str]] = []
+    monkeypatch.setattr(
+        internal,
+        "enqueue_experiment_run",
+        lambda *a: calls.append(a),  # type: ignore[arg-type]
+    )
+
+    # A Project minted with an empty-string token must not be authorized by any
+    # presented token: the gate stays fail-closed (expected token resolves to
+    # None), so even an empty presented token does not bypass it.
+    for presented in ("", "   ", _TOKEN):
+        response = await _submit(
+            {
+                Project: [_project(project_metadata={"agent_token": ""})],
+                Experiment: [_experiment()],
+            },
+            token=presented,
+        )
+
+        assert response.status_code == 403
+        assert response.json()["detail"] == "Agent token does not match the project"
+
+    # A whitespace-only minted token is treated the same way.
+    response = await _submit(
+        {Project: [_project(project_metadata={"agent_token": "   "})], Experiment: [_experiment()]},
+        token="   ",
+    )
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Agent token does not match the project"
+
+    # No run is ever enqueued when the minted token is empty/whitespace-only.
+    assert calls == []
+
+
+@pytest.mark.anyio
 async def test_undeclared_experiment_returns_403(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[UUID, str]] = []
     monkeypatch.setattr(
