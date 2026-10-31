@@ -119,14 +119,28 @@ def _oracle(
 ) -> bool:
     """Independent reimplementation of the reproduced iff condition.
 
-    Encodes the REAL production contract: range over the baseline's keys, a
-    baseline key missing from fixed counts as not reproduced, fixed-only keys are
-    ignored, and an empty baseline is vacuously True.
+    Encodes the REAL production contract in a deliberately different shape from
+    the production ``all(...)`` generator, so a shared transcription or
+    mental-model slip would surface as a disagreement rather than being copied:
+
+    1. every baseline key must appear in fixed, checked up front via set
+       containment (``set(baseline) <= set(fixed)``); a baseline-only key means
+       not reproduced; fixed-only keys never enter this check, so they are
+       ignored;
+    2. then an explicit short-circuiting loop compares each baseline metric,
+       computing the absolute difference and the allowed deviation as separate
+       named quantities and returning :data:`False` on the first violation;
+    3. an empty baseline skips both the set check (``set() <= anything``) and the
+       loop, so the function returns :data:`True` vacuously.
     """
-    return all(
-        name in metrics_fixed and abs(metrics_fixed[name] - baseline) <= rtol * abs(baseline)
-        for name, baseline in metrics_baseline.items()
-    )
+    if not set(metrics_baseline.keys()) <= set(metrics_fixed.keys()):
+        return False
+    for name, baseline_value in metrics_baseline.items():
+        difference = abs(metrics_fixed[name] - baseline_value)
+        allowed = rtol * abs(baseline_value)
+        if difference > allowed:
+            return False
+    return True
 
 
 # Feature: backend-systems-design, Property 5: Reproduced flag matches the
