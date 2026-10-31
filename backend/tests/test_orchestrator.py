@@ -1,16 +1,26 @@
-"""Deterministic tests for the pipeline orchestrator (Task 15.1).
+"""Deterministic tests for the pipeline orchestrator (Tasks 15.1 and 15.2).
 
 These drive :func:`app.pipeline.orchestrator.run_pipeline` end to end without
 Postgres and without real sleeping. A small in-memory fake session (an
 entity-keyed store, like ``test_queue.py``'s ``_Store``/``_FakeSession``) stands
 in for the async session the orchestrator opens per run (substituted through the
 :func:`app.db.get_session_factory` seam), the Task 13 :class:`FakeAgentRunner`
-supplies a canned SUCCESS result, and a fake :class:`ExperimentQueue` records the
-baseline run ids enqueued for ``config_found`` experiments. The happy path
-asserts the status progression ``submitted → analyzing → forking → fixing`` plus
-every persisted record; the two precondition failures (missing ``KIRO_API_KEY``
-before the agent runs, missing ``GITHUB_TOKEN`` at acquisition) assert the
-Project moves to ``failed`` with a descriptive ``error_message``.
+supplies a canned SUCCESS result (or a configurable ``rejection_reason`` /
+``error``), and a fake :class:`ExperimentQueue` records the baseline run ids
+enqueued for ``config_found`` experiments. The happy path asserts the status
+progression ``submitted → analyzing → forking → fixing`` plus every persisted
+record; the two precondition failures (missing ``KIRO_API_KEY`` before the agent
+runs, missing ``GITHUB_TOKEN`` at acquisition) assert the Project moves to
+``failed`` with a descriptive ``error_message``.
+
+The Task 15.2 tests cover the budget/timeout and outcome-branching paths: a
+:class:`HangingAgentRunner` paired with a tiny budget trips the end-to-end
+agent-pipeline wall-clock timeout (→ ``failed``, agent cancelled, no analysis
+persisted); a rejection result reaches the distinct ``rejected`` terminal with a
+``rejection_reason`` and no partial data; an error result reaches ``failed``
+persisting no ``Analysis_Result``; a fix-operation error retains Fix_Records
+already persisted for the Project; and the agent-pipeline budget constant is
+asserted distinct from the per-experiment cap in :mod:`app.pipeline.queue`.
 """
 
 from __future__ import annotations
@@ -32,8 +42,9 @@ from app.models import (
     Repository_Reference,
 )
 from app.pipeline import orchestrator, providers
+from app.pipeline import queue as queue_module
 from app.pipeline.orchestrator import run_pipeline
-from tests.fakes import FakeAgentRunner
+from tests.fakes import FakeAgentRunner, HangingAgentRunner
 
 
 @pytest.fixture
@@ -382,6 +393,140 @@ async def test_unknown_project_id_is_a_noop(store: _Store, _both_credentials: No
 
     assert runner.contexts == []
     assert store.agent_sessions == []
+
+
+@pytest.mark.anyio
+async def test_agent_pipeline_budget_timeout_fails_and_cancels_agent(
+    store: _Store, _both_credentials: None
+) -> None:
+    project, submitter = _seed_project(store)
+    runner = HangingAgentRunner()
+    providers.use_agent_runner(runner)  # type: ignore[arg-type]
+    queue = _FakeQueue()
+    providers.use_experiment_queue(queue)  # type: ignore[arg-type]
+
+    # A tiny budget trips the end-to-end wall-clock timeout; the agent awaits an
+    # Event that is never set, so no real sleeping occurs (Req 2.4).
+    await run_pipeline(project.id, submitter, agent_budget_seconds=0.01)
+
+    # Timed out into ``failed`` with a descriptive timeout error_message.
+    assert project.status == "failed"
+    assert project.error_message is not None
+    assert "budget" in project.error_message
+    # The agent was invoked once and then cancelled by the timeout.
+    assert len(runner.contexts) == 1
+    assert runner.cancelled is True
+    # The result never arrived, so nothing downstream was persisted.
+    assert store.analyses == []
+    assert store.experiments == {}
+    assert store.repositories == {}
+    assert store.fix_records == []
+    assert queue.enqueued == []
+    assert project.repo_url is None
+
+
+@pytest.mark.anyio
+async def test_agent_rejection_reaches_rejected_with_reason_and_no_partial_data(
+    store: _Store, _both_credentials: None
+) -> None:
+    project, submitter = _seed_project(store)
+    runner = FakeAgentRunner(rejection_reason="Experiments require a GPU; too heavy for the demo.")
+    providers.use_agent_runner(runner)
+    queue = _FakeQueue()
+    providers.use_experiment_queue(queue)  # type: ignore[arg-type]
+
+    await run_pipeline(project.id, submitter)
+
+    # The agent judged the paper too heavy: ``rejected`` (distinct from failed)
+    # via the legal analyzing→rejected edge, with the reason persisted (Req 15.1).
+    assert project.status == "rejected"
+    assert project.rejection_reason == "Experiments require a GPU; too heavy for the demo."
+    assert project.error_message is None
+    # The agent ran once; a rejection carries no partial success data (Req 15.3).
+    assert len(runner.contexts) == 1
+    assert store.analyses == []
+    assert store.experiments == {}
+    assert store.repositories == {}
+    assert store.fix_records == []
+    assert queue.enqueued == []
+    assert project.repo_url is None
+
+
+@pytest.mark.anyio
+async def test_agent_error_reaches_failed_and_persists_no_analysis(
+    store: _Store, _both_credentials: None
+) -> None:
+    project, submitter = _seed_project(store)
+    runner = FakeAgentRunner(error="The analysis was malformed and could not be parsed.")
+    providers.use_agent_runner(runner)
+    queue = _FakeQueue()
+    providers.use_experiment_queue(queue)  # type: ignore[arg-type]
+
+    await run_pipeline(project.id, submitter)
+
+    # A malformed/incomplete analysis fails the Project and persists no
+    # Analysis_Result (Req 2.5); the reported cause is in the error_message.
+    assert project.status == "failed"
+    assert project.error_message is not None
+    assert "malformed" in project.error_message
+    assert project.rejection_reason is None
+    assert len(runner.contexts) == 1
+    assert store.analyses == []
+    assert store.experiments == {}
+    assert store.repositories == {}
+    assert queue.enqueued == []
+    assert project.repo_url is None
+
+
+@pytest.mark.anyio
+async def test_fix_operation_failure_fails_and_retains_persisted_fix_records(
+    store: _Store, _both_credentials: None
+) -> None:
+    project, submitter = _seed_project(store)
+
+    # Model a fix-operation failure reported through the agent error channel:
+    # a Fix_Record was already persisted for the Project (an earlier applied fix)
+    # when the run fails. The error branch must set ``failed`` with a message
+    # indicating which fix operation failed and retain the record (Req 4.6).
+    existing = Fix_Record(
+        project_id=project.id,
+        category="dependencies",
+        summary="Pinned numpy before the failing entry-point fix.",
+    )
+    store.fix_records.append(existing)
+
+    runner = FakeAgentRunner(
+        error="fix operation 'entry_point' failed: could not patch the entry point."
+    )
+    providers.use_agent_runner(runner)
+    queue = _FakeQueue()
+    providers.use_experiment_queue(queue)  # type: ignore[arg-type]
+
+    await run_pipeline(project.id, submitter)
+
+    # Failed with a message naming the fix operation that failed (Req 4.6).
+    assert project.status == "failed"
+    assert project.error_message is not None
+    assert "entry_point" in project.error_message
+    # The already-persisted Fix_Record is retained, never rolled back (Req 4.6).
+    assert store.fix_records == [existing]
+    # No partial Analysis_Result is persisted on the error path.
+    assert store.analyses == []
+
+
+def test_agent_pipeline_budget_is_distinct_from_per_experiment_cap() -> None:
+    # The two wall-clock caps are separate, separately configurable constants:
+    # the agent-pipeline budget lives on the orchestrator and the per-experiment
+    # cap on the queue, so they do not reuse the same constant even though they
+    # share the 1-hour default (Req 13.4, 15.4).
+    assert (
+        orchestrator.DEFAULT_AGENT_PIPELINE_BUDGET_SECONDS
+        is not queue_module.DEFAULT_EXPERIMENT_WALLCLOCK_SECONDS
+    )
+    assert orchestrator.DEFAULT_AGENT_PIPELINE_BUDGET_SECONDS == 3600.0
+    # They are distinct module-level names, not a shared alias.
+    assert "DEFAULT_AGENT_PIPELINE_BUDGET_SECONDS" not in vars(queue_module)
+    assert "DEFAULT_EXPERIMENT_WALLCLOCK_SECONDS" not in vars(orchestrator)
 
 
 def test_mint_agent_token_is_unguessable_and_unique() -> None:
