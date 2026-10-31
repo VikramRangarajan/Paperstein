@@ -72,7 +72,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     - `User` (`id`/`uid`, `name`, `auth_reference`, `created_at`), `Team`, `Membership`
       (`user_id`, `team_id`, `role: Role` stored as `str`, unique `(user_id, team_id)`)
     - _Requirements: 6.4, 9.1, 10.1, 10.2_
-  - [ ] 4.3 Implement project and paper entities
+  - [x] 4.3 Implement project and paper entities
     - `Project` (`team_id`, `paper_id`, `created_by_user_id`, `visibility` default `private`,
       `status` stored as `str`, `repo_url`, `error_message`, `rejection_reason`, `metadata` JSONB,
       `created_at`), `Paper` (`source_ref`, `extracted_metadata` JSONB,

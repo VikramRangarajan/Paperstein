@@ -13,10 +13,11 @@ generates identifiers and timestamps the same way.
 """
 
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import String
+from sqlalchemy import Column, String
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel, UniqueConstraint
 
 type Role = Literal["leader", "member"]
@@ -113,3 +114,83 @@ class Membership(SQLModel, table=True):
     # Typed as ``Role`` for precise narrowing but persisted as a plain string
     # column; SQLModel cannot map a ``Literal`` alias to a column type itself.
     role: Role = Field(default="member", sa_type=String)
+
+
+class Repository_Reference(SQLModel, table=True):  # noqa: N801
+    """A reference to a source code repository on a hosting provider.
+
+    A Repository_Reference records the ``host_url`` and the ``owner``/``name``
+    pair that together identify a repository (its canonical URL matches
+    ``https://github.com/{owner}/{name}``). A :class:`Paper` points at one of
+    these when the paper's authors published accompanying code.
+
+    SQLModel derives the ``repository_reference`` table name from the class
+    name.
+    """
+
+    id: UUID = Field(default_factory=uuid_pk, primary_key=True)
+    host_url: str
+    owner: str
+    name: str
+
+
+class Paper(SQLModel, table=True):
+    """A submitted paper and the metadata extracted from it.
+
+    A Paper carries the opaque ``source_ref`` the submitter provided (a URL or
+    identifier), the ``extracted_metadata`` the pipeline parses out of it (a
+    JSONB document), and an optional link to the :class:`Repository_Reference`
+    for any accompanying code. The repository reference is nullable: a paper may
+    have no published code.
+
+    SQLModel derives the ``paper`` table name from the class name.
+    """
+
+    id: UUID = Field(default_factory=uuid_pk, primary_key=True)
+    source_ref: str
+    extracted_metadata: dict[str, Any] = Field(
+        default_factory=dict, sa_column=Column(JSONB, nullable=False)
+    )
+    repository_reference_id: UUID | None = Field(
+        default=None, foreign_key="repository_reference.id", index=True
+    )
+
+
+class Project(SQLModel, table=True):
+    """A team-owned reproduction effort for a single :class:`Paper`.
+
+    A Project belongs to exactly one owning Team (``team_id``), targets one
+    ``paper_id``, and records the User who submitted it (``created_by_user_id``,
+    the attribution required by Req 11.1). Its ``visibility`` defaults to
+    ``private`` (Req 11.2) and its ``status`` tracks the reproduction pipeline;
+    both are typed as their :data:`Visibility`/:data:`ProjectStatus` ``Literal``
+    aliases for precise narrowing but persisted as plain ``str`` columns.
+
+    ``repo_url`` holds the repository the agent acquires or creates;
+    ``error_message`` is set when the Project ``failed`` and ``rejection_reason``
+    when it was ``rejected`` for a capability gap. Free-form ``metadata`` is a
+    JSONB document stored under the ``metadata`` column but exposed as the
+    ``project_metadata`` attribute, since SQLModel reserves the ``metadata``
+    name on model classes.
+
+    SQLModel derives the ``project`` table name from the class name.
+    """
+
+    id: UUID = Field(default_factory=uuid_pk, primary_key=True)
+    name: str
+    team_id: UUID = Field(foreign_key="team.id", index=True)
+    paper_id: UUID = Field(foreign_key="paper.id", index=True)
+    created_by_user_id: UUID = Field(foreign_key="user.id", index=True)
+    # Typed as the ``Literal`` aliases for narrowing but persisted as plain
+    # string columns; SQLModel cannot map a ``Literal`` alias to a column type.
+    visibility: Visibility = Field(default="private", sa_type=String)
+    status: ProjectStatus = Field(default="submitted", sa_type=String)
+    repo_url: str | None = None
+    error_message: str | None = None
+    rejection_reason: str | None = None
+    # ``metadata`` is reserved by SQLModel, so the Python attribute is
+    # ``project_metadata`` while the DB column keeps the ``metadata`` name.
+    project_metadata: dict[str, Any] = Field(
+        default_factory=dict, sa_column=Column("metadata", JSONB, nullable=False)
+    )
+    created_at: datetime = Field(default_factory=utc_now)
