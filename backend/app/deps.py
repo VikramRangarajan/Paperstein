@@ -37,11 +37,19 @@ async def get_current_user(
     as an opaque auth reference and matched against :attr:`User.auth_reference`,
     which is unique, so it resolves at most one User. FastAPI itself returns a
     ``422`` when the header is absent; a header that resolves to no User yields a
-    ``401``.
+    ``401``. A present-but-blank header (empty or whitespace-only) passes
+    FastAPI's required-header check, so it is rejected explicitly as a ``401``
+    before any lookup runs, so a blank reference can never resolve a User.
 
     Raises:
-        HTTPException: ``401`` when no User has the given ``auth_reference``.
+        HTTPException: ``401`` when the ``auth_reference`` is blank or no User
+            has the given ``auth_reference``.
     """
+    if not auth_reference.strip():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unknown auth reference",
+        )
     result = await session.execute(select(User).where(User.auth_reference == auth_reference))
     user = result.scalars().first()
     if user is None:

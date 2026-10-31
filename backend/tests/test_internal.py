@@ -107,10 +107,15 @@ def _experiment(**overrides: Any) -> Experiment:
 async def _submit(
     rows: dict[type, list[Any]],
     *,
-    token: str,
+    token: str | bytes,
     body: dict[str, Any] | None = None,
 ) -> httpx2.Response:
-    """Drive ``POST /api/internal/experiments`` against a canned session."""
+    """Drive ``POST /api/internal/experiments`` against a canned session.
+
+    ``token`` is the raw ``X-Agent-Token`` header value. Passing ``bytes`` sends
+    the header verbatim (Starlette then decodes it latin-1), which lets a test
+    present a value that decodes to a non-ASCII ``str`` on the handler side.
+    """
     session = _FakeSession(rows)
     app.dependency_overrides[get_session] = _override_session(session)
     payload = (
@@ -121,12 +126,14 @@ async def _submit(
             "experiment_id": str(_EXPERIMENT_ID),
         }
     )
+    token_bytes = token.encode("latin-1") if isinstance(token, str) else token
+    headers: list[tuple[bytes, bytes]] = [(b"X-Agent-Token", token_bytes)]
     try:
         transport = httpx2.ASGITransport(app=app)
         async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
             return await client.post(
                 "/api/internal/experiments",
-                headers={"X-Agent-Token": token},
+                headers=headers,
                 json=payload,
             )
     finally:
@@ -180,6 +187,32 @@ async def test_mismatched_token_returns_403(monkeypatch: pytest.MonkeyPatch) -> 
     assert response.status_code == 403
     assert response.json()["detail"] == "Agent token does not match the project"
     # No run is enqueued when the token does not match the project.
+    assert calls == []
+
+
+@pytest.mark.anyio
+async def test_non_ascii_token_returns_403_not_500(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[UUID, str]] = []
+    monkeypatch.setattr(
+        internal,
+        "enqueue_experiment_run",
+        lambda *a: calls.append(a),  # type: ignore[arg-type]
+    )
+
+    # A presented token carrying a non-ASCII byte (0xFF) must still resolve to a
+    # clean 403 rather than crashing the handler: Starlette decodes the header
+    # latin-1, so the handler receives the non-ASCII ``str`` "agent-token-\xff",
+    # and comparing two non-ASCII ``str`` with ``hmac.compare_digest`` raises
+    # ``TypeError`` (an unhandled 500). The gate encodes both operands to bytes
+    # before the constant-time compare, so this stays a 403.
+    response = await _submit(
+        {Project: [_project()], Experiment: [_experiment()]},
+        token=b"agent-token-\xff",
+    )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Agent token does not match the project"
+    # No run is enqueued, and crucially no 500/TypeError escaped the handler.
     assert calls == []
 
 

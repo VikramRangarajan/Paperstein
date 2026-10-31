@@ -79,7 +79,7 @@ class User(SQLModel, table=True):
 
     id: UUID = Field(default_factory=uuid_pk, primary_key=True)
     name: str
-    auth_reference: str = Field(index=True, unique=True)
+    auth_reference: str = Field(index=True, unique=True, min_length=1)
     created_at: datetime = Field(default_factory=utc_now)
 
 

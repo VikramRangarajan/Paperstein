@@ -346,6 +346,84 @@ async def test_get_public_project_readable_by_non_member() -> None:
 
 
 @pytest.mark.anyio
+async def test_get_public_project_non_member_hides_private_fields() -> None:
+    # A non-member reading a public project gets the discovery-safe subset only:
+    # id, status, repository reference, and repo_url. The team-private
+    # operational diagnostics are withheld even though the Project carries them.
+    repo_id = uuid4()
+    project = _project(
+        visibility="public",
+        status="failed",
+        repo_url="https://github.com/octocat/Hello-World",
+        error_message="agent timed out",
+        rejection_reason="needs a GPU",
+    )
+    paper = Paper(id=_PAPER_ID, source_ref="arxiv:1", repository_reference_id=repo_id)
+    repository = Repository_Reference(
+        id=repo_id,
+        host_url="https://github.com/octocat/Hello-World",
+        owner="octocat",
+        name="Hello-World",
+    )
+    fix = Fix_Record(project_id=_PROJECT_ID, category="dependencies", summary="pinned deps")
+    report = Report(
+        project_id=_PROJECT_ID,
+        reproduced=[],
+        not_reproduced=[],
+        repo_url="https://github.com/octocat/Hello-World",
+        rejected_for_resources=False,
+        rejection_reason=None,
+        summary="internal",
+    )
+    response = await _get_project(
+        {
+            Project: [project],
+            Paper: [paper],
+            Repository_Reference: [repository],
+            Membership: [],
+            Fix_Record: [fix],
+            Report: [report],
+        }
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    # Discovery-safe fields are present.
+    assert body["id"] == str(_PROJECT_ID)
+    assert body["status"] == "failed"
+    assert body["repo_url"] == "https://github.com/octocat/Hello-World"
+    assert body["repository_reference"]["owner"] == "octocat"
+    # Team-private operational diagnostics are withheld for a non-member.
+    assert body["error_message"] is None
+    assert body["rejection_reason"] is None
+    assert body["fix_records"] is None
+    assert body["report"] is None
+
+
+@pytest.mark.anyio
+async def test_get_public_project_member_receives_full_detail() -> None:
+    # A member of the owning team reading a public project gets the full detail,
+    # exactly as a private-project member would.
+    project = _project(
+        visibility="public",
+        status="failed",
+        repo_url="https://github.com/octocat/Hello-World",
+        error_message="agent timed out",
+    )
+    paper = Paper(id=_PAPER_ID, source_ref="arxiv:1", repository_reference_id=None)
+    membership = Membership(id=uuid4(), user_id=_USER_ID, team_id=_TEAM_ID, role="member")
+    response = await _get_project(
+        {Project: [project], Paper: [paper], Membership: [membership], Report: []}
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "failed"
+    assert body["repo_url"] == "https://github.com/octocat/Hello-World"
+    assert body["error_message"] == "agent timed out"
+
+
+@pytest.mark.anyio
 async def test_list_team_projects_returns_summaries() -> None:
     projects = [
         _project(id=UUID(int=10), status="submitted"),

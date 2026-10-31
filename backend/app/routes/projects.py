@@ -31,12 +31,17 @@ an explicit typed response model (Req 5.1–5.5, 16.4). The id is parsed from th
 path so a malformed id yields ``400`` (Req 5.7) and a well-formed but unknown id
 yields ``404`` (Req 5.6). Access follows visibility: a ``private`` Project is
 readable only by a member of its Owning_Team (``403`` otherwise), a ``public``
-Project by any resolved User (Req 11.3, 11.4). The payload carries the id,
+Project by any resolved User (Req 11.3, 11.4). A member of the Owning_Team
+(whether the Project is private or public) sees the full payload: the id,
 status, the associated Repository_Reference, the acquired ``repo_url`` when
 present (Req 5.2), the Fix_Records when ``completed`` (empty list when none,
 Req 5.3), the ``error_message`` when ``failed`` (Req 5.4), the
 ``rejection_reason`` when ``rejected`` (Req 5.5), and the persisted Report when
-one exists (Req 16.4).
+one exists (Req 16.4). A non-member reading a ``public`` Project (public
+discovery) sees only the discovery-safe subset (id, status, the associated
+Repository_Reference, and the acquired ``repo_url`` when present), with the
+team-private operational diagnostics (``error_message``, ``rejection_reason``,
+``fix_records``, ``report``) withheld (Req 11.4).
 
 ``GET /api/teams/{team_id}/projects`` is member-guarded and lists the team's
 Projects as id/status summaries, returning an empty collection when none
@@ -339,12 +344,18 @@ async def get_project(
     by a member of its Owning_Team (otherwise ``403``), while a ``public``
     Project is readable by any resolved User.
 
-    The payload carries the Project id, status, and the associated
-    Repository_Reference, plus the acquired ``repo_url`` when present (Req 5.2),
-    the list of Fix_Records when ``completed`` — an empty list when none
-    (Req 5.3) — the ``error_message`` when ``failed`` (Req 5.4), the
-    ``rejection_reason`` when ``rejected`` (Req 5.5), and the persisted Report
-    when one exists (Req 16.4).
+    The acting User's Membership in the Owning_Team is resolved once. A member
+    (of a private or public Project) receives the full payload: the Project id,
+    status, and the associated Repository_Reference, plus the acquired
+    ``repo_url`` when present (Req 5.2), the list of Fix_Records when
+    ``completed`` (an empty list when none, Req 5.3), the ``error_message`` when
+    ``failed`` (Req 5.4), the ``rejection_reason`` when ``rejected`` (Req 5.5),
+    and the persisted Report when one exists (Req 16.4). A non-member reading a
+    ``public`` Project (public discovery) receives only the discovery-safe
+    subset (id, status, the associated Repository_Reference, and the acquired
+    ``repo_url`` when present); the team-private operational diagnostics
+    (``error_message``, ``rejection_reason``, ``fix_records``, ``report``) are
+    withheld (Req 11.4).
 
     Raises:
         HTTPException: ``400`` on a malformed id, ``404`` on an unknown id, or
@@ -358,20 +369,36 @@ async def get_project(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Project not found",
         )
-    if project.visibility == "private":
-        membership_result = await session.execute(
-            select(Membership).where(
-                Membership.user_id == user.id,
-                Membership.team_id == project.team_id,
-            )
+
+    membership_result = await session.execute(
+        select(Membership).where(
+            Membership.user_id == user.id,
+            Membership.team_id == project.team_id,
         )
-        if membership_result.scalars().first() is None:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Not a member of this project's team",
-            )
+    )
+    is_member = membership_result.scalars().first() is not None
+    if project.visibility == "private" and not is_member:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not a member of this project's team",
+        )
 
     repository_reference = await _get_repository_reference(session, project.paper_id)
+
+    if not is_member:
+        # Public discovery read: expose only the discovery-safe fields and keep
+        # the team-private operational diagnostics hidden (Req 11.4).
+        return ProjectDetailResponse(
+            id=project.id,
+            status=project.status,
+            repository_reference=repository_reference,
+            repo_url=project.repo_url,
+            fix_records=None,
+            error_message=None,
+            rejection_reason=None,
+            report=None,
+        )
+
     fix_records = (
         await _get_fix_records(session, project.id) if project.status == "completed" else None
     )

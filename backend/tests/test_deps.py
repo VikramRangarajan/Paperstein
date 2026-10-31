@@ -93,6 +93,26 @@ async def test_get_current_user_unknown_reference_raises_401() -> None:
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("blank", ["", "   ", "\t\n"])
+async def test_get_current_user_blank_reference_raises_401(blank: str) -> None:
+    # A present-but-blank header must never resolve a User: the guard rejects it
+    # with a 401 before any lookup runs, so the session is never queried even
+    # though it holds a seeded User.
+    session = _FakeSession(_user())
+
+    with pytest.raises(HTTPException) as excinfo:
+        await deps.get_current_user(
+            auth_reference=blank,
+            session=session,  # type: ignore[arg-type]
+        )
+
+    assert excinfo.value.status_code == 401
+    assert excinfo.value.detail == "Unknown auth reference"
+    # The blank reference short-circuits before the DB lookup.
+    assert session.statements == []
+
+
+@pytest.mark.anyio
 async def test_require_team_member_allows_member() -> None:
     user = _user()
     team_id = UUID(int=1)
