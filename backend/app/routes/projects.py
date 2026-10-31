@@ -205,6 +205,15 @@ async def submit_project(
         await add_paper_to_kb(session, knowledge_base, paper)
         await session.commit()
     except HTTPException:
+        # Let a defensive HTTPException (today only the missing-KB 500 from
+        # get_team_knowledge_base) propagate with its own detail instead of being
+        # rewritten to the generic 500 below. This branch deliberately does NOT
+        # call session.rollback(): it can only be reached BEFORE session.commit()
+        # has run (the KB lookup happens before the commit), so there is no
+        # committed or partial data to undo, and the request-scoped AsyncSession
+        # discards the uncommitted transaction when its `async with` context
+        # manager closes. WARNING: if this handler is ever refactored so a commit
+        # could precede an HTTPException, this branch MUST call rollback() first.
         raise
     except Exception as exc:
         await session.rollback()

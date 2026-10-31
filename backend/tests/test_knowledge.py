@@ -35,6 +35,8 @@ from app.models import (
     Project,
 )
 from app.pipeline.providers import reset_providers, use_edge_builder, use_embedding_service
+from app.routes import projects
+from app.routes.knowledge import _cosine_similarity
 from tests.fake_session import FakeResult, filter_rows
 from tests.fakes import FakeEdgeBuilder, FakeEmbeddingService
 
@@ -620,3 +622,54 @@ async def test_non_member_is_forbidden(
 
     assert response.status_code == 403
     assert response.json()["detail"] == "Not a member of this team"
+
+
+def test_cosine_similarity_raises_on_unequal_length_vectors() -> None:
+    # The module-local helper matches app.embeddings._cosine_similarity: vectors
+    # of different widths raise ValueError (via zip(..., strict=True)) rather than
+    # being silently mis-scored over a shared prefix, so the two implementations
+    # agree and a width mismatch fails loudly.
+    with pytest.raises(ValueError):
+        _cosine_similarity([1.0, 0.0, 0.0], [1.0, 0.0])
+
+
+@pytest.mark.anyio
+async def test_submission_auto_add_then_search_surfaces_the_paper(
+    seams: tuple[FakeEmbeddingService, FakeEdgeBuilder],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Close the submission -> search loop over the shared in-memory store: submit
+    # a Project (which auto-adds its Paper to the Team's KB as a KB_Node), then
+    # search the same Team's KB and assert that Paper's node appears in the ranked
+    # results. DB-free throughout: the KB_Node is only ever staged into the fake
+    # store, never persisted to a live DB (CI Postgres has no pgvector).
+    monkeypatch.setattr(projects, "launch_pipeline", lambda project_id, started_by_user_id: None)
+    store = _store_with_team_kb()
+
+    # Submit the Project: the submission auto-add stages the Paper's KB_Node into
+    # the shared store through the SAME registered FakeEmbeddingService the search
+    # below reuses, so the query and the stored node embedding are comparable.
+    submit_response = await _post(
+        f"/api/teams/{_TEAM_ID}/projects",
+        _FakeSession(store),
+        {"source_ref": "arxiv:1234.5678"},
+    )
+    assert submit_response.status_code == 201
+    # The auto-add committed exactly one KB_Node for the submitted Paper under the
+    # Team's KB.
+    assert len(store.kb_nodes) == 1
+    submitted_node = store.kb_nodes[0]
+    assert submitted_node.knowledge_base_id == _KB_ID
+
+    # Search the same Team's KB; the submitted Paper's node must appear in the
+    # ranked results. (The fake embedding is constant across equal text, so we
+    # assert presence of the node rather than a specific rank.)
+    search_response = await _post(
+        f"/api/teams/{_TEAM_ID}/knowledge/search",
+        _FakeSession(store),
+        {"query": "arxiv:1234.5678"},
+    )
+    assert search_response.status_code == 200
+    results = search_response.json()
+    result_node_ids = {result["node_id"] for result in results}
+    assert str(submitted_node.id) in result_node_ids

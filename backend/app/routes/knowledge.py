@@ -59,15 +59,19 @@ _DEFAULT_SEARCH_LIMIT = 20
 
 
 def _cosine_similarity(left: list[float], right: list[float]) -> float:
-    """Return the cosine similarity of two vectors, ``0.0`` on a zero vector.
+    """Return the cosine similarity of two equal-length vectors.
 
     A module-local copy of the similarity used by :mod:`app.embeddings` (the
-    private symbol there is not imported): the search ranking is computed in
-    Python over the node embeddings, so an all-zero embedding never spuriously
-    matches and vectors of unequal length score ``0.0`` on their shared prefix.
+    private symbol there is intentionally not imported, so the search ranking
+    keeps its own copy): the search ranking is computed in Python over the node
+    embeddings. Vectors of unequal length ``raise ValueError`` here — matching
+    :func:`app.embeddings._cosine_similarity`, which pairs the elements with
+    ``zip(..., strict=True)`` — so a width mismatch fails loudly instead of being
+    silently mis-scored over a shared prefix, and the two implementations agree.
+    The zero-magnitude guard returns ``0.0`` so an all-zero embedding never
+    spuriously matches.
     """
-    length = min(len(left), len(right))
-    dot = sum(left[index] * right[index] for index in range(length))
+    dot = sum(a * b for a, b in zip(left, right, strict=True))
     left_norm = math.sqrt(sum(value * value for value in left))
     right_norm = math.sqrt(sum(value * value for value in right))
     if left_norm == 0.0 or right_norm == 0.0:
