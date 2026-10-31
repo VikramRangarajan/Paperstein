@@ -109,7 +109,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
   - [ ]* 5.2 Write property test for private access invariant
     - **Property 2: Private access invariant**
     - **Validates: Requirements 11.3, 11.4, 11.5**
-  - [ ]* 5.3 Write property test for exactly one leader per team
+  - [x]* 5.3 Write property test for exactly one leader per team
     - **Property 3: Exactly one leader per team**
     - **Validates: Requirements 10.1, 10.3**
 
