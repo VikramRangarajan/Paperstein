@@ -1,17 +1,36 @@
-"""Deterministic tests for the pipeline orchestrator (Tasks 15.1 and 15.2).
+"""Deterministic tests for the pipeline orchestrator (Tasks 15.1, 15.2, 15.3).
 
 These drive :func:`app.pipeline.orchestrator.run_pipeline` end to end without
-Postgres and without real sleeping. A small in-memory fake session (an
-entity-keyed store, like ``test_queue.py``'s ``_Store``/``_FakeSession``) stands
-in for the async session the orchestrator opens per run (substituted through the
+Postgres and without real sleeping. A small in-memory fake session stands in for
+the async session the orchestrator opens per run (substituted through the
 :func:`app.db.get_session_factory` seam), the Task 13 :class:`FakeAgentRunner`
 supplies a canned SUCCESS result (or a configurable ``rejection_reason`` /
-``error``), and a fake :class:`ExperimentQueue` records the baseline run ids
-enqueued for ``config_found`` experiments. The happy path asserts the status
-progression ``submitted → analyzing → forking → fixing`` plus every persisted
-record; the two precondition failures (missing ``KIRO_API_KEY`` before the agent
-runs, missing ``GITHUB_TOKEN`` at acquisition) assert the Project moves to
-``failed`` with a descriptive ``error_message``.
+``error``), and the baseline/verify fan-out runs through the **real**
+:class:`~app.pipeline.queue.ExperimentQueue` wired to the same shared store and
+driven by a configurable fake worker pool, so completion is awaited through the
+queue's :meth:`~app.pipeline.queue.ExperimentQueue.join` (no sleeping).
+
+Cross-session identity maps (so the stale-read bug is testable)
+---------------------------------------------------------------
+Production topology: the orchestrator creates the ExperimentRun rows on its own
+long-lived session (so they live in *that* session's SQLAlchemy identity map)
+while the queue consumer writes the worker's real metrics/status from a
+**separate** per-run session, and the shared factory uses
+``expire_on_commit=False``. To make that topology visible, :class:`_FakeSession`
+models a per-session **identity map** over a shared backing :class:`_Store` (the
+"DB"): ``add``/``get`` cache a session-local instance keyed by ``(type, id)``,
+``commit`` flushes each cached instance's state onto a *distinct* backing row,
+and a session that already cached a row keeps returning its stale instance until
+:meth:`_FakeSession.refresh` reloads it from the backing store. So the
+orchestrator session (which cached each run at enqueue time) would, without
+``refresh``, read the stale ``queued``/empty instance rather than the consumer's
+persisted metrics — exactly the blocking bug — so
+:func:`test_all_reproduce_reads_the_workers_final_metrics` fails against the
+pre-refresh code and passes once the orchestrator refreshes.
+
+The two precondition failures (missing ``KIRO_API_KEY`` before the agent runs, missing
+``GITHUB_TOKEN`` at acquisition) assert the Project moves to ``failed`` with a
+descriptive ``error_message``.
 
 The Task 15.2 tests cover the budget/timeout and outcome-branching paths: a
 :class:`HangingAgentRunner` paired with a tiny budget trips the end-to-end
@@ -21,10 +40,19 @@ persisted); a rejection result reaches the distinct ``rejected`` terminal with a
 persisting no ``Analysis_Result``; a fix-operation error retains Fix_Records
 already persisted for the Project; and the agent-pipeline budget constant is
 asserted distinct from the per-experiment cap in :mod:`app.pipeline.queue`.
+
+The Task 15.3 tests cover the verification loop: a success run reaches
+``completed`` producing ``fixed``-variant runs; an all-reproduce-first-try run
+completes without a re-fix retry; a mismatch-then-reproduce run retries the
+agent's re-fix and then completes; a retries-exhausted run still completes (per
+Req 14.4) with the non-reproduction recorded on the fixed runs; and an
+unrecoverable agent error during the re-fix moves the Project to ``failed``.
 """
 
 from __future__ import annotations
 
+import copy
+from pathlib import Path
 from types import TracebackType
 from uuid import UUID, uuid4
 
@@ -43,7 +71,17 @@ from app.models import (
 )
 from app.pipeline import orchestrator, providers
 from app.pipeline import queue as queue_module
-from app.pipeline.orchestrator import run_pipeline
+from app.pipeline.agent import (
+    AgentContext,
+    AgentResult,
+    AnalysisResultInput,
+    ExperimentSpec,
+    FixRecordInput,
+    RepositoryReferenceInput,
+)
+from app.pipeline.containers import ExperimentOutcome
+from app.pipeline.orchestrator import DEFAULT_MAX_VERIFY_RETRIES, run_pipeline
+from app.pipeline.queue import ExperimentQueue
 from tests.fakes import FakeAgentRunner, HangingAgentRunner
 
 
@@ -52,8 +90,21 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
+# Keyed entity types participate in the identity-map/backing-store model; the
+# remaining types (Analysis_Result/Fix_Record/AgentSession) are append-only
+# "persisted" lists the tests assert against directly.
+_KEYED = (Project, Paper, Experiment, Repository_Reference, ExperimentRun)
+
+
 class _Store:
-    """An in-memory stand-in for the database, keyed by model type then id."""
+    """The shared backing store (the "DB") for the fake sessions.
+
+    Keyed rows (:data:`_KEYED`) are the *persisted* canonical instances that
+    sessions flush their own copies onto and reload from; each is a distinct
+    object from any session's identity-mapped instance, so one session's commit
+    is invisible to another session until it :meth:`_FakeSession.refresh`\\ es.
+    List-only rows are appended as-is so a test can assert what was persisted.
+    """
 
     def __init__(self) -> None:
         self.projects: dict[UUID, Project] = {}
@@ -76,17 +127,40 @@ class _Store:
             return self.repositories  # type: ignore[return-value]
         return self.runs  # type: ignore[return-value]
 
+    def _backing_for(self, obj: object) -> object:
+        return self._by_type(type(obj))[obj.id]  # type: ignore[attr-defined]
+
+
+def _sync_state(dst: object, src: object) -> None:
+    """Copy ``src``'s field state onto ``dst`` in place (a flush / reload step).
+
+    Mirrors how a flush writes a session instance's attributes to the row and
+    how ``refresh`` reloads a row's attributes onto an instance: it overwrites
+    the target's ``__dict__`` with a deep copy of the source's, so mutable
+    members (``metrics``/``project_metadata``) are not aliased between the two
+    distinct objects and a later mutation on one side cannot leak to the other.
+    """
+    dst.__dict__.clear()
+    dst.__dict__.update(copy.deepcopy(src.__dict__))
+
 
 class _FakeSession:
-    """A fake async session backed by a shared :class:`_Store`.
+    """A fake async session with its own identity map over a shared :class:`_Store`.
 
-    ``add`` stores keyed rows (so ``get``/``execute`` resolve them) and appends
-    list-only rows (Analysis_Result/Fix_Record/AgentSession) to their stores so
-    the test can assert what was persisted.
+    Models SQLAlchemy's per-session identity map plus ``expire_on_commit=False``:
+    ``add``/``get`` cache a session-local instance keyed by ``(type, id)``,
+    ``commit`` flushes each cached keyed instance onto a *distinct* backing row
+    in the store, and ``get`` returns the cached instance on a repeat lookup
+    (never silently picking up another session's committed changes). Only
+    :meth:`refresh` reloads a cached instance from the backing store, so the
+    orchestrator's stale post-enqueue instance is corrected only when the code
+    explicitly refreshes it. List-only rows are appended to the store on ``add``.
     """
 
     def __init__(self, store: _Store) -> None:
         self._store = store
+        self._identity: dict[tuple[type, UUID], object] = {}
+        self._pending: set[tuple[type, UUID]] = set()
         self.commits = 0
 
     async def __aenter__(self) -> _FakeSession:
@@ -101,7 +175,19 @@ class _FakeSession:
         return None
 
     async def get(self, model: type, ident: UUID) -> object | None:
-        return self._store._by_type(model).get(ident)
+        key = (model, ident)
+        cached = self._identity.get(key)
+        if cached is not None:
+            # Return this session's own instance; do NOT pick up other sessions'
+            # committed state without an explicit refresh (expire_on_commit=False).
+            return cached
+        backing = self._store._by_type(model).get(ident)
+        if backing is None:
+            return None
+        # Load a distinct session-local copy into this session's identity map.
+        local = copy.deepcopy(backing)
+        self._identity[key] = local
+        return local
 
     def add(self, obj: object) -> None:
         if isinstance(obj, Analysis_Result):
@@ -113,18 +199,39 @@ class _FakeSession:
         elif isinstance(obj, AgentSession):
             if obj not in self._store.agent_sessions:
                 self._store.agent_sessions.append(obj)
-        elif isinstance(obj, Project | Paper | Experiment | Repository_Reference | ExperimentRun):
-            self._store._by_type(type(obj))[obj.id] = obj
+        elif isinstance(obj, _KEYED):
+            key = (type(obj), obj.id)
+            self._identity[key] = obj
+            # Mark dirty so commit flushes it. Like SQLAlchemy, a session only
+            # writes the rows it is tracking; crucially it never re-flushes
+            # another session's row it merely read, so one session cannot clobber
+            # another's committed state with a stale instance.
+            self._pending.add(key)
 
     async def commit(self) -> None:
+        # Flush only the instances added/modified since the last commit onto
+        # their distinct backing rows, then clear the dirty set.
         self.commits += 1
+        for key in self._pending:
+            model, ident = key
+            obj = self._identity[key]
+            backing = self._store._by_type(model)
+            existing = backing.get(ident)
+            if existing is None:
+                backing[ident] = copy.deepcopy(obj)
+            elif existing is not obj:
+                _sync_state(existing, obj)
+        self._pending.clear()
 
     async def refresh(self, obj: object) -> None:
-        return None
+        # Reload the instance's attributes from its backing row (re-query).
+        backing = self._store._by_type(type(obj)).get(obj.id)  # type: ignore[attr-defined]
+        if backing is not None and backing is not obj:
+            _sync_state(obj, backing)
 
     async def execute(self, statement: object) -> _FakeResult:
         # The only ORM query the orchestrator issues selects the Project's
-        # Experiments for the baseline fan-out.
+        # Experiments for the baseline fan-out; serve the persisted rows.
         return _FakeResult(list(self._store.experiments.values()))
 
 
@@ -160,13 +267,78 @@ class _FakeSessionFactory:
 
 
 class _FakeQueue:
-    """Records the run ids enqueued, standing in for the ExperimentQueue."""
+    """Records the run ids enqueued without executing them.
+
+    Stands in for the :class:`~app.pipeline.queue.ExperimentQueue` on the paths
+    that never fan out (precondition failures, agent timeout/rejection/error):
+    those return before any run is enqueued, so :meth:`join` is a no-op the
+    orchestrator may still ``await``. Success/verification paths use the real
+    queue (see :class:`_VerifyWorkerPool` / :func:`_install_real_queue`).
+    """
 
     def __init__(self) -> None:
         self.enqueued: list[UUID] = []
 
     async def enqueue(self, run_id: UUID) -> None:
         self.enqueued.append(run_id)
+
+    async def join(self) -> None:
+        return None
+
+
+class _VerifyWorkerPool:
+    """A configurable fake worker pool returning per-variant canned metrics.
+
+    Satisfies the :class:`~app.pipeline.containers.WorkerPool` Protocol
+    structurally and drives the verify loop deterministically. ``baseline_metrics``
+    is returned for every ``baseline`` run. ``fixed_metrics`` is a list of metric
+    maps returned to successive ``fixed`` runs *of the same experiment* — the
+    first fixed run of an experiment gets entry 0, its first re-run gets entry 1,
+    and so on — so a test makes the first fixed run mismatch and a later re-run
+    reproduce without having to interleave with the orchestrator. Once an
+    experiment's list is exhausted the final entry is reused, modelling a retry
+    budget that never reproduces. Variants and per-experiment fixed counts are
+    recorded so a test can assert exactly which runs executed.
+    """
+
+    def __init__(
+        self,
+        *,
+        baseline_metrics: dict[str, float],
+        fixed_metrics: list[dict[str, float]],
+    ) -> None:
+        self._baseline_metrics = baseline_metrics
+        self._fixed_metrics = fixed_metrics
+        self._fixed_runs_per_experiment: dict[UUID, int] = {}
+        self.variants: list[str] = []
+
+    async def run_experiment(self, run: ExperimentRun, repo_dir: Path) -> ExperimentOutcome:
+        """Record ``run``'s variant and return its canned per-variant outcome."""
+        self.variants.append(run.variant)
+        if run.variant == "baseline":
+            metrics = self._baseline_metrics
+        else:
+            seen = self._fixed_runs_per_experiment.get(run.experiment_id, 0)
+            self._fixed_runs_per_experiment[run.experiment_id] = seen + 1
+            metrics = self._fixed_metrics[min(seen, len(self._fixed_metrics) - 1)]
+        return ExperimentOutcome(
+            metrics=dict(metrics), status="succeeded", artifact_ref="artifacts/run.log"
+        )
+
+
+def _install_real_queue(store: _Store, pool: object) -> ExperimentQueue:
+    """Start the real ExperimentQueue over the shared store and register ``pool``.
+
+    The queue shares the orchestrator's in-memory store through the already
+    patched :func:`app.db.get_session_factory` seam, so a run the orchestrator
+    enqueues is executed by the real single consumer and its captured metrics
+    land on the same row instance the orchestrator reads back. The returned queue
+    is registered as the active provider; the caller starts/stops it.
+    """
+    providers.use_worker_pool(pool)  # type: ignore[arg-type]
+    queue = ExperimentQueue(session_factory=db.get_session_factory)
+    providers.use_experiment_queue(queue)
+    return queue
 
 
 def _seed_project(store: _Store, *, source_ref: str = "arxiv:1234.5678") -> tuple[Project, UUID]:
@@ -212,22 +384,29 @@ def _both_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.anyio
-async def test_happy_path_drives_submitted_to_fixing_and_persists(
+async def test_happy_path_drives_submitted_to_completed_and_persists(
     store: _Store, _both_credentials: None
 ) -> None:
     project, submitter = _seed_project(store)
     runner = FakeAgentRunner()
     providers.use_agent_runner(runner)
-    queue = _FakeQueue()
-    providers.use_experiment_queue(queue)  # type: ignore[arg-type]
+    # Baseline and fixed runs reproduce (identical metrics) so the gate passes
+    # on the first try with no re-fix retry.
+    pool = _VerifyWorkerPool(
+        baseline_metrics={"accuracy": 0.90}, fixed_metrics=[{"accuracy": 0.90}]
+    )
+    queue = _install_real_queue(store, pool)
+    queue.start()
 
     await run_pipeline(project.id, submitter)
+    await queue.stop()
 
-    # Status advanced all the way to fixing through the legal transitions.
-    assert project.status == "fixing"
+    # Status advanced all the way to completed through the legal transitions
+    # (submitted → ... → fixing → verifying → completed).
+    assert project.status == "completed"
 
-    # The agent was invoked exactly once with the paper source ref, the minted
-    # per-project token, and the mount path.
+    # The agent was invoked exactly once (no re-fix retry needed) with the paper
+    # source ref, the minted per-project token, and the mount path.
     assert len(runner.contexts) == 1
     ctx = runner.contexts[0]
     assert ctx.project_id == project.id
@@ -262,12 +441,18 @@ async def test_happy_path_drives_submitted_to_fixing_and_persists(
     assert (repos[0].owner, repos[0].name) == ("acme", "demo")
     assert store.papers[project.paper_id].repository_reference_id == repos[0].id
 
-    # Track A: one baseline run enqueued for the config_found experiment (Req 13.1).
-    assert len(queue.enqueued) == 1
-    enqueued_run = store.runs[queue.enqueued[0]]
-    assert enqueued_run.experiment_id == experiments[0].id
-    assert enqueued_run.variant == "baseline"
-    assert enqueued_run.status == "queued"
+    # Track A + verify: exactly one baseline run and one fixed run executed for
+    # the config_found experiment (Req 13.1, 14.1), both succeeded.
+    runs = list(store.runs.values())
+    baseline_runs = [r for r in runs if r.variant == "baseline"]
+    fixed_runs = [r for r in runs if r.variant == "fixed"]
+    assert len(baseline_runs) == 1
+    assert len(fixed_runs) == 1
+    assert baseline_runs[0].experiment_id == experiments[0].id
+    assert fixed_runs[0].experiment_id == experiments[0].id
+    assert baseline_runs[0].status == "succeeded"
+    assert fixed_runs[0].status == "succeeded"
+    assert pool.variants == ["baseline", "fixed"]
 
     # Track B: the reported Fix_Record persisted (Req 4.3).
     assert len(store.fix_records) == 1
@@ -276,19 +461,13 @@ async def test_happy_path_drives_submitted_to_fixing_and_persists(
 
 
 @pytest.mark.anyio
-async def test_experiment_without_config_found_enqueues_no_baseline(
+async def test_experiment_without_config_found_completes_with_no_runs(
     store: _Store, _both_credentials: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     project, submitter = _seed_project(store)
 
     # An agent result whose single experiment has no located config and no fixes
     # (Req 4.5: zero fixes persists zero Fix_Records and the DAG continues).
-    from app.pipeline.agent import (
-        AgentResult,
-        AnalysisResultInput,
-        ExperimentSpec,
-    )
-
     async def _run(ctx: object) -> AgentResult:
         return AgentResult(
             analysis=AnalysisResultInput(content={"x": 1}),
@@ -307,9 +486,11 @@ async def test_experiment_without_config_found_enqueues_no_baseline(
 
     await run_pipeline(project.id, submitter)
 
-    assert project.status == "fixing"
-    # No config_found experiment → no baseline run enqueued (Track A no-op).
+    # No config_found experiment → no baseline run and nothing to reproduce, so
+    # the gate is vacuously satisfied and the Project completes (Req 14.4).
+    assert project.status == "completed"
     assert queue.enqueued == []
+    assert store.runs == {}
     # No repository_reference reported → the Paper's reference stays unset.
     assert store.papers[project.paper_id].repository_reference_id is None
     assert store.repositories == {}
@@ -512,6 +693,277 @@ async def test_fix_operation_failure_fails_and_retains_persisted_fix_records(
     assert store.fix_records == [existing]
     # No partial Analysis_Result is persisted on the error path.
     assert store.analyses == []
+
+
+class _RefixAgentRunner:
+    """An agent runner that succeeds first, then re-fixes a bounded number of times.
+
+    The first :meth:`run` (the initial agent chain) returns the canned success
+    carrying a ``config_found`` experiment. Each subsequent call models the
+    verify-loop re-fix seam (the documented re-invocation of ``run``): it returns
+    success while ``successful_refixes`` remain, then — if ``error`` was set —
+    reports that error to model an **unrecoverable** verification failure. Every
+    call is recorded in :attr:`contexts` so a test can assert the exact number of
+    agent interactions (one initial + one per retry).
+    """
+
+    def __init__(self, *, successful_refixes: int, error: str | None = None) -> None:
+        self._successful_refixes = successful_refixes
+        self._error = error
+        self.contexts: list[AgentContext] = []
+
+    async def run(self, ctx: AgentContext) -> AgentResult:
+        self.contexts.append(ctx)
+        # contexts now includes this call; the initial run is call #1.
+        refix_index = len(self.contexts) - 1
+        if refix_index == 0 or refix_index <= self._successful_refixes:
+            return _canned_config_found_success()
+        return AgentResult(error=self._error)
+
+
+def _canned_config_found_success() -> AgentResult:
+    """A success result with one ``config_found`` experiment and one fix."""
+    return AgentResult(
+        analysis=AnalysisResultInput(content={"title": "Demo", "experiments": 1}),
+        repo_url="https://github.com/acme/demo",
+        repository_reference=RepositoryReferenceInput(
+            host_url="https://github.com", owner="acme", name="demo"
+        ),
+        experiments=[ExperimentSpec(name="exp-a", number=1, hyperparameters={}, config_found=True)],
+        fix_records=[FixRecordInput(category="dependencies", summary="Pinned a dep.")],
+    )
+
+
+@pytest.mark.anyio
+async def test_all_reproduce_first_try_completes_without_retry(
+    store: _Store, _both_credentials: None
+) -> None:
+    project, submitter = _seed_project(store)
+    runner = _RefixAgentRunner(successful_refixes=0)
+    providers.use_agent_runner(runner)  # type: ignore[arg-type]
+    # Fixed metrics match the baseline within tolerance on the first fixed run.
+    pool = _VerifyWorkerPool(
+        baseline_metrics={"accuracy": 0.80}, fixed_metrics=[{"accuracy": 0.80}]
+    )
+    queue = _install_real_queue(store, pool)
+    queue.start()
+
+    await run_pipeline(project.id, submitter)
+    await queue.stop()
+
+    # Reproduced on the first fixed run → completed with no re-fix retry: the
+    # agent was invoked exactly once (the initial chain only) (Req 14.2, 14.4).
+    assert project.status == "completed"
+    assert len(runner.contexts) == 1
+    assert pool.variants == ["baseline", "fixed"]
+
+
+@pytest.mark.anyio
+async def test_verify_gate_reads_the_workers_final_metrics_not_stale_state(
+    store: _Store, _both_credentials: None
+) -> None:
+    """The gate compares the WORKER's final metrics, not the stale enqueue state.
+
+    Explicit regression guard for the cross-session stale-read bug. The
+    orchestrator creates each ExperimentRun on its own session, so the run lives
+    in *that* session's identity map with the enqueue-time state (status
+    ``queued``, empty ``{}`` metrics); the queue consumer writes the worker's
+    real metrics from a **separate** session onto a distinct backing row. The
+    fresh read (``session.refresh``) after the queue joins is what lets the
+    orchestrator see the worker's metrics on BOTH the baseline and the fixed run.
+
+    Why a genuine mismatch is the discriminator: with the stale reads, the
+    baseline would be read as its empty enqueue-time map, and
+    :func:`app.pipeline.verify.reproduced` treats an **empty baseline** as
+    vacuously reproduced — so a stale-read gate would (wrongly) pass on the first
+    fixed run and never retry, no matter what the worker actually measured. Here
+    the worker's real baseline (0.80) and first fixed run (0.50) genuinely
+    mismatch, so a *fresh-read* gate must spend exactly one re-fix before the
+    re-run reproduces (0.80). This asserts that exact behavior:
+
+    * Pre-fix (stale reads): baseline read as empty → vacuous reproduce → NO
+      re-fix (``len(contexts) == 1``, a single ``fixed`` run) → this test FAILS.
+    * Post-fix (fresh reads): real 0.50 ≠ 0.80 mismatch → one re-fix → re-run
+      reproduces → ``len(contexts) == 2`` and the fixed runs carry the worker's
+      real metrics → this test PASSES.
+    """
+    project, submitter = _seed_project(store)
+    runner = _RefixAgentRunner(successful_refixes=DEFAULT_MAX_VERIFY_RETRIES)
+    providers.use_agent_runner(runner)  # type: ignore[arg-type]
+    # Real baseline 0.80; the first fixed run genuinely mismatches (0.50), the
+    # re-run reproduces (0.80). Only a fresh read of the non-empty baseline makes
+    # the first comparison a mismatch instead of a vacuous empty-baseline pass.
+    pool = _VerifyWorkerPool(
+        baseline_metrics={"accuracy": 0.80},
+        fixed_metrics=[{"accuracy": 0.50}, {"accuracy": 0.80}],
+    )
+    queue = _install_real_queue(store, pool)
+    queue.start()
+
+    await run_pipeline(project.id, submitter)
+    await queue.stop()
+
+    # The gate used the worker's real metrics: the genuine mismatch forced
+    # exactly one re-fix, then the re-run reproduced → completed.
+    assert project.status == "completed"
+    assert len(runner.contexts) == 2
+    assert pool.variants == ["baseline", "fixed", "fixed"]
+    # The fixed runs carry the worker's real metrics (not the empty enqueue
+    # state), so the Report (Task 16) records the real reproduction data: the
+    # mismatching first run (0.50) and the reproducing re-run (0.80), both with
+    # their worker-captured metrics rather than an empty ``{}``.
+    fixed_metrics = [r.metrics for r in store.runs.values() if r.variant == "fixed"]
+    assert len(fixed_metrics) == 2
+    assert {"accuracy": 0.50} in fixed_metrics
+    assert {"accuracy": 0.80} in fixed_metrics
+    assert all(r.status == "succeeded" for r in store.runs.values() if r.variant == "fixed")
+
+
+@pytest.mark.anyio
+async def test_mismatch_then_reproduce_within_retries_completes(
+    store: _Store, _both_credentials: None
+) -> None:
+    project, submitter = _seed_project(store)
+    # The re-fix succeeds; the second fixed run reproduces.
+    runner = _RefixAgentRunner(successful_refixes=DEFAULT_MAX_VERIFY_RETRIES)
+    providers.use_agent_runner(runner)  # type: ignore[arg-type]
+    # First fixed run mismatches (0.70 vs baseline 0.80, > 2% rtol); after the
+    # agent re-fixes, the re-run reproduces (0.80).
+    pool = _VerifyWorkerPool(
+        baseline_metrics={"accuracy": 0.80},
+        fixed_metrics=[{"accuracy": 0.70}, {"accuracy": 0.80}],
+    )
+    queue = _install_real_queue(store, pool)
+    queue.start()
+
+    await run_pipeline(project.id, submitter)
+    await queue.stop()
+
+    # Mismatch → one agent re-fix → re-run reproduces → completed (Req 14.3/14.4).
+    assert project.status == "completed"
+    # The initial chain plus exactly one re-fix interaction.
+    assert len(runner.contexts) == 2
+    # baseline, first (mismatching) fixed, then the re-run fixed.
+    assert pool.variants == ["baseline", "fixed", "fixed"]
+
+
+@pytest.mark.anyio
+async def test_retries_exhausted_without_reproduction_still_completes(
+    store: _Store, _both_credentials: None
+) -> None:
+    project, submitter = _seed_project(store)
+    # Every re-fix "succeeds" but never actually fixes reproduction.
+    runner = _RefixAgentRunner(successful_refixes=DEFAULT_MAX_VERIFY_RETRIES)
+    providers.use_agent_runner(runner)  # type: ignore[arg-type]
+    # Every fixed run mismatches (0.50 vs baseline 0.80), so reproduction is
+    # never achieved and the retry budget is exhausted.
+    pool = _VerifyWorkerPool(
+        baseline_metrics={"accuracy": 0.80}, fixed_metrics=[{"accuracy": 0.50}]
+    )
+    queue = _install_real_queue(store, pool)
+    queue.start()
+
+    await run_pipeline(project.id, submitter, max_verify_retries=2)
+    await queue.stop()
+
+    # Retries exhausted without reproduction and without an unrecoverable error
+    # → still completed, NOT failed (Req 14.4).
+    assert project.status == "completed"
+    assert project.error_message is None
+    # Initial chain + exactly max_verify_retries (2) re-fix interactions.
+    assert len(runner.contexts) == 1 + 2
+    # One baseline + one initial fixed + one fixed per retry = 1 + 1 + 2.
+    assert pool.variants == ["baseline", "fixed", "fixed", "fixed"]
+    # The non-reproduction is recorded on the fixed runs (metrics persisted),
+    # not surfaced as a failure.
+    fixed_runs = [r for r in store.runs.values() if r.variant == "fixed"]
+    assert len(fixed_runs) == 3
+    assert all(r.metrics == {"accuracy": 0.50} for r in fixed_runs)
+    assert all(r.status == "succeeded" for r in fixed_runs)
+
+
+@pytest.mark.anyio
+async def test_unrecoverable_error_during_verification_fails(
+    store: _Store, _both_credentials: None
+) -> None:
+    project, submitter = _seed_project(store)
+    # The re-fix reports an error (an unrecoverable verification failure).
+    runner = _RefixAgentRunner(
+        successful_refixes=0, error="the re-fix broke the build irrecoverably."
+    )
+    providers.use_agent_runner(runner)  # type: ignore[arg-type]
+    # The first fixed run mismatches, triggering the re-fix that errors out.
+    pool = _VerifyWorkerPool(
+        baseline_metrics={"accuracy": 0.80}, fixed_metrics=[{"accuracy": 0.60}]
+    )
+    queue = _install_real_queue(store, pool)
+    queue.start()
+
+    await run_pipeline(project.id, submitter)
+    await queue.stop()
+
+    # An unrecoverable agent error during verification → failed (not completed).
+    assert project.status == "failed"
+    assert project.error_message is not None
+    assert "re-fix" in project.error_message
+    # Initial chain + one re-fix interaction that errored.
+    assert len(runner.contexts) == 2
+    # baseline + the single mismatching fixed run; no further re-run after error.
+    assert pool.variants == ["baseline", "fixed"]
+
+
+@pytest.mark.anyio
+async def test_rtol_default_is_honored_in_comparison(
+    store: _Store, _both_credentials: None
+) -> None:
+    project, submitter = _seed_project(store)
+    runner = _RefixAgentRunner(successful_refixes=0)
+    providers.use_agent_runner(runner)  # type: ignore[arg-type]
+    # Baseline 1.00; fixed 1.015 is within the 0.02 default rtol (|Δ|=0.015 <=
+    # 0.02*1.00=0.02), so it reproduces on the first try at the default rtol.
+    pool = _VerifyWorkerPool(
+        baseline_metrics={"accuracy": 1.00}, fixed_metrics=[{"accuracy": 1.015}]
+    )
+    queue = _install_real_queue(store, pool)
+    queue.start()
+
+    await run_pipeline(project.id, submitter)
+    await queue.stop()
+
+    # Within the default rtol → reproduced → completed with no retry.
+    assert project.status == "completed"
+    assert len(runner.contexts) == 1
+    assert pool.variants == ["baseline", "fixed"]
+
+
+@pytest.mark.anyio
+async def test_custom_rtol_tightens_the_gate(store: _Store, _both_credentials: None) -> None:
+    project, submitter = _seed_project(store)
+    runner = _RefixAgentRunner(successful_refixes=5)
+    providers.use_agent_runner(runner)  # type: ignore[arg-type]
+    # Fixed 1.015 vs baseline 1.00 is within the default 0.02 but outside a
+    # tightened rtol of 0.001, so a custom rtol forces a mismatch and a retry.
+    pool = _VerifyWorkerPool(
+        baseline_metrics={"accuracy": 1.00},
+        fixed_metrics=[{"accuracy": 1.015}, {"accuracy": 1.00}],
+    )
+    queue = _install_real_queue(store, pool)
+    queue.start()
+
+    await run_pipeline(project.id, submitter, rtol=0.001)
+    await queue.stop()
+
+    # The tightened rtol rejects the first fixed run, so the agent re-fixes and
+    # the re-run (exact match) reproduces → completed.
+    assert project.status == "completed"
+    assert len(runner.contexts) == 2
+    assert pool.variants == ["baseline", "fixed", "fixed"]
+
+
+def test_default_max_verify_retries_is_a_positive_int() -> None:
+    # The verify-loop retry budget is a configurable positive integer (Req 14.3).
+    assert isinstance(DEFAULT_MAX_VERIFY_RETRIES, int)
+    assert DEFAULT_MAX_VERIFY_RETRIES > 0
 
 
 def test_agent_pipeline_budget_is_distinct_from_per_experiment_cap() -> None:
