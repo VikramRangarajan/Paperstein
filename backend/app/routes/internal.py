@@ -131,7 +131,9 @@ async def submit_experiment(
         )
 
     expected_token = _resolve_project_token(project)
-    if expected_token is None or not hmac.compare_digest(agent_token, expected_token):
+    if expected_token is None or not hmac.compare_digest(
+        agent_token.encode(), expected_token.encode()
+    ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Agent token does not match the project",
