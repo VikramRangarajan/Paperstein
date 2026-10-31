@@ -123,13 +123,13 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     - **Property 1: Project status only advances through legal transitions**
     - **Validates: Requirements 2.1, 3.1, 4.1, 4.4, 4.7**
 
-- [ ] 7. Health route and app wiring
-  - [ ] 7.1 Implement `app/routes/health.py` and lifespan wiring
+- [x] 7. Health route and app wiring
+  - [x] 7.1 Implement `app/routes/health.py` and lifespan wiring
     - `GET /api/health` runs `SELECT 1`: reachable → `200` within 2s, unreachable → `503` with a
       descriptive message; register the router under `/api` and wire the lifespan
       `DATABASE_URL` validation into `app/main.py`
     - _Requirements: 7.1, 7.4, 7.5_
-  - [ ]* 7.2 Write integration tests for health + OpenAPI surface
+  - [x]* 7.2 Write integration tests for health + OpenAPI surface
     - `200` when DB reachable, `503` when not; OpenAPI schema served and covers `/api/*`;
       unknown `/api/` path → `404`
     - _Requirements: 7.3, 7.4, 7.5, 7.6_
