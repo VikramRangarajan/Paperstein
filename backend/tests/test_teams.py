@@ -188,6 +188,48 @@ async def test_create_team_persists_team_leader_membership_and_knowledge_base() 
 
 
 @pytest.mark.anyio
+async def test_repeated_creation_keeps_one_leader_and_knowledge_base_per_team() -> None:
+    store, user = _seeded_store()
+    session = _FakeSession(store)
+
+    # The SAME authenticated User creates two differently-named Teams in turn.
+    first = await _post_team(
+        session, {"X-Auth-Reference": _AUTH_REFERENCE}, {"name": "Reproducers"}
+    )
+    second = await _post_team(session, {"X-Auth-Reference": _AUTH_REFERENCE}, {"name": "Reviewers"})
+
+    assert first.status_code == 201
+    assert second.status_code == 201
+
+    # Exactly two Teams, one per request name.
+    assert len(store.teams) == 2
+    assert {team.name for team in store.teams} == {"Reproducers", "Reviewers"}
+    team_ids = {team.id for team in store.teams}
+
+    # Exactly two Memberships: each a leader for the acting User, grouped so that
+    # every Team has exactly one leader Membership (Req 10.3 across creations).
+    assert len(store.memberships) == 2
+    leaders_by_team: dict[object, list[Membership]] = {}
+    for membership in store.memberships:
+        leaders_by_team.setdefault(membership.team_id, []).append(membership)
+    assert set(leaders_by_team) == team_ids
+    for team_id, memberships in leaders_by_team.items():
+        assert len(memberships) == 1
+        assert memberships[0].role == "leader"
+        assert memberships[0].user_id == user.id
+        assert memberships[0].team_id == team_id
+
+    # Exactly two Knowledge_Bases: one per Team (Req 14.1 across creations).
+    assert len(store.knowledge_bases) == 2
+    kbs_by_team: dict[object, list[Knowledge_Base]] = {}
+    for kb in store.knowledge_bases:
+        kbs_by_team.setdefault(kb.team_id, []).append(kb)
+    assert set(kbs_by_team) == team_ids
+    for knowledge_bases in kbs_by_team.values():
+        assert len(knowledge_bases) == 1
+
+
+@pytest.mark.anyio
 async def test_create_team_rejects_missing_auth_header() -> None:
     store, _ = _seeded_store()
     session = _FakeSession(store)
