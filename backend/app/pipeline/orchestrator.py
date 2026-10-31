@@ -88,9 +88,12 @@ choices are documented here so they stay substitutable and reviewable:
   single consumer has fully processed every enqueued run (Req 14.1 "when the
   baseline ExperimentRuns finish"). No busy-waiting and no real sleeping: the
   queue's :meth:`~app.pipeline.queue.ExperimentQueue.join` is the completion
-  signal, after which the orchestrator re-reads the final persisted
-  metrics/status off each run row. The ``verifying`` transition happens only
-  after the baseline runs have joined.
+  signal, after which the orchestrator forces a fresh DB load
+  (``session.refresh``) of each run row before reading its final persisted
+  metrics/status — the rows live in the orchestrator session's identity map and
+  the factory uses ``expire_on_commit=False``, so without the refresh the
+  re-read would return the stale pre-queue instance (see :func:`_verify`). The
+  ``verifying`` transition happens only after the baseline runs have joined.
 * **The agent re-fix step re-invokes the existing ``run`` seam.** The
   :class:`~app.pipeline.agent.AgentRunner` Protocol exposes only ``run`` (Task
   13); design.md describes the retry as "the agent fixes the introduced bug and
@@ -361,14 +364,48 @@ async def _verify(
     When Track A enqueued no baseline runs (no ``config_found`` experiment),
     there is nothing to reproduce: the gate is vacuously satisfied and the
     Project advances straight to ``completed``.
+
+    Cross-session freshness (blocking correctness)
+    ----------------------------------------------
+    The baseline/fixed ExperimentRun rows are created on *this* orchestrator
+    session (:func:`app.pipeline.enqueue.enqueue_experiment_run` adds/commits
+    them here), so they live in this session's SQLAlchemy identity map. The
+    queue consumer executes each run and writes the worker's real metrics/status
+    from its **own** per-run session. Because the shared session factory is built
+    with ``expire_on_commit=False`` (:func:`app.db.create_session_factory`), a
+    later ``session.get(ExperimentRun, run.id)`` on this session would return the
+    stale identity-mapped instance (status ``queued``, metrics ``{}``) rather
+    than the consumer's persisted results. So every post-``join`` read of a run's
+    metrics/status (:func:`_final_metrics`, :func:`_rerun_fixed`) forces a fresh
+    DB load via ``session.refresh`` before reading. Without that fresh read the
+    gate would compare empty metrics (never reproduces), burn the whole retry
+    budget on spurious re-fixes, and record empty metrics on the fixed runs for
+    the Task 16 Report.
+
+    Verification-phase capability breach counts as a non-reproduction
+    -----------------------------------------------------------------
+    A ``fixed``-variant run that trips the per-experiment cap/timeout is routed
+    by the queue (:meth:`app.pipeline.queue.ExperimentQueue._reject`) down the
+    Project→``rejected`` guard path. ``verifying → rejected`` is **not** a legal
+    transition (see :data:`app.pipeline.status.LEGAL_TRANSITIONS`:
+    ``verifying`` only advances to ``completed``/``failed``), so the guard
+    refuses the illegal transition and leaves the run ``failed`` with empty
+    metrics. The verify gate then legitimately treats that run as a
+    non-reproduction and spends a retry toward ``completed`` — it is **not** a
+    separate ``rejected``/``failed`` route for the Project. This is a deliberate
+    choice: a capability breach discovered during verification is reproduction
+    data (the fixed code could not be reproduced within budget), not a fresh
+    analysis-time rejection. The behavior is intentionally left as-is here;
+    re-routing a verifying-phase breach is out of scope (Task 16/beyond may
+    revisit).
     """
     await advance_status(project, "verifying", session)
 
     # Map each baseline run to its Experiment so a fixed re-run can be enqueued
     # for the same Experiment and compared to the right baseline metrics. The
-    # queue consumer ran each baseline in its own session, so re-read the final
-    # persisted metrics off the row rather than trusting the stale in-memory
-    # instance returned at enqueue time.
+    # queue consumer ran each baseline in its own session, so force a fresh DB
+    # load of the final persisted metrics off the row rather than trusting the
+    # stale identity-mapped instance from enqueue time (see docstring).
     baseline_metrics = {
         run.experiment_id: await _final_metrics(run, session) for run in baseline_runs
     }
@@ -415,8 +452,10 @@ async def _rerun_fixed(experiment_ids: list[UUID], session: AsyncSession) -> lis
     (the same serialized queue + WorkerPool seam the baseline runs use, so each
     fixed run is bounded by the per-experiment cap), blocks on the queue's
     :meth:`~app.pipeline.queue.ExperimentQueue.join` until every run has been
-    processed, then re-reads each run's final persisted metrics/status off its
-    row so the comparison sees the worker's captured results (Req 13.1, 14.1).
+    processed, then forces a fresh DB load of each run's final persisted
+    metrics/status so the comparison sees the worker's captured results rather
+    than the stale identity-mapped instance from enqueue time (Req 13.1, 14.1;
+    see :func:`_verify` for the cross-session freshness rationale).
     """
     runs = [
         await enqueue_experiment_run(experiment_id, "fixed", session)
@@ -424,10 +463,9 @@ async def _rerun_fixed(experiment_ids: list[UUID], session: AsyncSession) -> lis
     ]
     await get_experiment_queue().join()
     for run in runs:
-        current = await session.get(ExperimentRun, run.id)
-        if current is not None:
-            run.metrics = current.metrics
-            run.status = current.status
+        # ``refresh`` re-queries the DB and overwrites the stale identity-mapped
+        # attributes with the consumer's persisted metrics/status in place.
+        await session.refresh(run)
     return runs
 
 
@@ -435,12 +473,15 @@ async def _final_metrics(run: ExperimentRun, session: AsyncSession) -> dict[str,
     """Return ``run``'s final persisted metrics after the queue has processed it.
 
     The queue consumer executes each run in its own session and stamps the
-    captured metrics onto the row; the orchestrator holds a separate instance,
-    so re-read the row and return the freshest metrics. Falls back to the
-    in-memory instance's metrics if the row can no longer be resolved.
+    captured metrics onto the row; the orchestrator holds a separate,
+    identity-mapped instance whose attributes are not expired on commit
+    (``expire_on_commit=False``). ``session.refresh`` re-queries the DB and
+    overwrites the stale attributes in place, so the returned ``metrics`` are the
+    worker's captured results rather than the empty map from enqueue time (see
+    :func:`_verify` for the cross-session freshness rationale).
     """
-    current = await session.get(ExperimentRun, run.id)
-    return current.metrics if current is not None else run.metrics
+    await session.refresh(run)
+    return run.metrics
 
 
 async def _fail(project: Project, session: AsyncSession, *, error_message: str) -> None:

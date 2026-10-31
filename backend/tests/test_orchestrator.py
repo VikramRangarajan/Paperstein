@@ -1,16 +1,34 @@
 """Deterministic tests for the pipeline orchestrator (Tasks 15.1, 15.2, 15.3).
 
 These drive :func:`app.pipeline.orchestrator.run_pipeline` end to end without
-Postgres and without real sleeping. A small in-memory fake session (an
-entity-keyed store, like ``test_queue.py``'s ``_Store``/``_FakeSession``) stands
-in for the async session the orchestrator opens per run (substituted through the
+Postgres and without real sleeping. A small in-memory fake session stands in for
+the async session the orchestrator opens per run (substituted through the
 :func:`app.db.get_session_factory` seam), the Task 13 :class:`FakeAgentRunner`
 supplies a canned SUCCESS result (or a configurable ``rejection_reason`` /
 ``error``), and the baseline/verify fan-out runs through the **real**
 :class:`~app.pipeline.queue.ExperimentQueue` wired to the same shared store and
 driven by a configurable fake worker pool, so completion is awaited through the
-queue's :meth:`~app.pipeline.queue.ExperimentQueue.join` (no sleeping). The two
-precondition failures (missing ``KIRO_API_KEY`` before the agent runs, missing
+queue's :meth:`~app.pipeline.queue.ExperimentQueue.join` (no sleeping).
+
+Cross-session identity maps (so the stale-read bug is testable)
+---------------------------------------------------------------
+Production topology: the orchestrator creates the ExperimentRun rows on its own
+long-lived session (so they live in *that* session's SQLAlchemy identity map)
+while the queue consumer writes the worker's real metrics/status from a
+**separate** per-run session, and the shared factory uses
+``expire_on_commit=False``. To make that topology visible, :class:`_FakeSession`
+models a per-session **identity map** over a shared backing :class:`_Store` (the
+"DB"): ``add``/``get`` cache a session-local instance keyed by ``(type, id)``,
+``commit`` flushes each cached instance's state onto a *distinct* backing row,
+and a session that already cached a row keeps returning its stale instance until
+:meth:`_FakeSession.refresh` reloads it from the backing store. So the
+orchestrator session (which cached each run at enqueue time) would, without
+``refresh``, read the stale ``queued``/empty instance rather than the consumer's
+persisted metrics — exactly the blocking bug — so
+:func:`test_all_reproduce_reads_the_workers_final_metrics` fails against the
+pre-refresh code and passes once the orchestrator refreshes.
+
+The two precondition failures (missing ``KIRO_API_KEY`` before the agent runs, missing
 ``GITHUB_TOKEN`` at acquisition) assert the Project moves to ``failed`` with a
 descriptive ``error_message``.
 
@@ -33,6 +51,7 @@ unrecoverable agent error during the re-fix moves the Project to ``failed``.
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 from types import TracebackType
 from uuid import UUID, uuid4
@@ -71,8 +90,21 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
+# Keyed entity types participate in the identity-map/backing-store model; the
+# remaining types (Analysis_Result/Fix_Record/AgentSession) are append-only
+# "persisted" lists the tests assert against directly.
+_KEYED = (Project, Paper, Experiment, Repository_Reference, ExperimentRun)
+
+
 class _Store:
-    """An in-memory stand-in for the database, keyed by model type then id."""
+    """The shared backing store (the "DB") for the fake sessions.
+
+    Keyed rows (:data:`_KEYED`) are the *persisted* canonical instances that
+    sessions flush their own copies onto and reload from; each is a distinct
+    object from any session's identity-mapped instance, so one session's commit
+    is invisible to another session until it :meth:`_FakeSession.refresh`\\ es.
+    List-only rows are appended as-is so a test can assert what was persisted.
+    """
 
     def __init__(self) -> None:
         self.projects: dict[UUID, Project] = {}
@@ -95,17 +127,40 @@ class _Store:
             return self.repositories  # type: ignore[return-value]
         return self.runs  # type: ignore[return-value]
 
+    def _backing_for(self, obj: object) -> object:
+        return self._by_type(type(obj))[obj.id]  # type: ignore[attr-defined]
+
+
+def _sync_state(dst: object, src: object) -> None:
+    """Copy ``src``'s field state onto ``dst`` in place (a flush / reload step).
+
+    Mirrors how a flush writes a session instance's attributes to the row and
+    how ``refresh`` reloads a row's attributes onto an instance: it overwrites
+    the target's ``__dict__`` with a deep copy of the source's, so mutable
+    members (``metrics``/``project_metadata``) are not aliased between the two
+    distinct objects and a later mutation on one side cannot leak to the other.
+    """
+    dst.__dict__.clear()
+    dst.__dict__.update(copy.deepcopy(src.__dict__))
+
 
 class _FakeSession:
-    """A fake async session backed by a shared :class:`_Store`.
+    """A fake async session with its own identity map over a shared :class:`_Store`.
 
-    ``add`` stores keyed rows (so ``get``/``execute`` resolve them) and appends
-    list-only rows (Analysis_Result/Fix_Record/AgentSession) to their stores so
-    the test can assert what was persisted.
+    Models SQLAlchemy's per-session identity map plus ``expire_on_commit=False``:
+    ``add``/``get`` cache a session-local instance keyed by ``(type, id)``,
+    ``commit`` flushes each cached keyed instance onto a *distinct* backing row
+    in the store, and ``get`` returns the cached instance on a repeat lookup
+    (never silently picking up another session's committed changes). Only
+    :meth:`refresh` reloads a cached instance from the backing store, so the
+    orchestrator's stale post-enqueue instance is corrected only when the code
+    explicitly refreshes it. List-only rows are appended to the store on ``add``.
     """
 
     def __init__(self, store: _Store) -> None:
         self._store = store
+        self._identity: dict[tuple[type, UUID], object] = {}
+        self._pending: set[tuple[type, UUID]] = set()
         self.commits = 0
 
     async def __aenter__(self) -> _FakeSession:
@@ -120,7 +175,19 @@ class _FakeSession:
         return None
 
     async def get(self, model: type, ident: UUID) -> object | None:
-        return self._store._by_type(model).get(ident)
+        key = (model, ident)
+        cached = self._identity.get(key)
+        if cached is not None:
+            # Return this session's own instance; do NOT pick up other sessions'
+            # committed state without an explicit refresh (expire_on_commit=False).
+            return cached
+        backing = self._store._by_type(model).get(ident)
+        if backing is None:
+            return None
+        # Load a distinct session-local copy into this session's identity map.
+        local = copy.deepcopy(backing)
+        self._identity[key] = local
+        return local
 
     def add(self, obj: object) -> None:
         if isinstance(obj, Analysis_Result):
@@ -132,18 +199,39 @@ class _FakeSession:
         elif isinstance(obj, AgentSession):
             if obj not in self._store.agent_sessions:
                 self._store.agent_sessions.append(obj)
-        elif isinstance(obj, Project | Paper | Experiment | Repository_Reference | ExperimentRun):
-            self._store._by_type(type(obj))[obj.id] = obj
+        elif isinstance(obj, _KEYED):
+            key = (type(obj), obj.id)
+            self._identity[key] = obj
+            # Mark dirty so commit flushes it. Like SQLAlchemy, a session only
+            # writes the rows it is tracking; crucially it never re-flushes
+            # another session's row it merely read, so one session cannot clobber
+            # another's committed state with a stale instance.
+            self._pending.add(key)
 
     async def commit(self) -> None:
+        # Flush only the instances added/modified since the last commit onto
+        # their distinct backing rows, then clear the dirty set.
         self.commits += 1
+        for key in self._pending:
+            model, ident = key
+            obj = self._identity[key]
+            backing = self._store._by_type(model)
+            existing = backing.get(ident)
+            if existing is None:
+                backing[ident] = copy.deepcopy(obj)
+            elif existing is not obj:
+                _sync_state(existing, obj)
+        self._pending.clear()
 
     async def refresh(self, obj: object) -> None:
-        return None
+        # Reload the instance's attributes from its backing row (re-query).
+        backing = self._store._by_type(type(obj)).get(obj.id)  # type: ignore[attr-defined]
+        if backing is not None and backing is not obj:
+            _sync_state(obj, backing)
 
     async def execute(self, statement: object) -> _FakeResult:
         # The only ORM query the orchestrator issues selects the Project's
-        # Experiments for the baseline fan-out.
+        # Experiments for the baseline fan-out; serve the persisted rows.
         return _FakeResult(list(self._store.experiments.values()))
 
 
@@ -668,6 +756,67 @@ async def test_all_reproduce_first_try_completes_without_retry(
     assert project.status == "completed"
     assert len(runner.contexts) == 1
     assert pool.variants == ["baseline", "fixed"]
+
+
+@pytest.mark.anyio
+async def test_verify_gate_reads_the_workers_final_metrics_not_stale_state(
+    store: _Store, _both_credentials: None
+) -> None:
+    """The gate compares the WORKER's final metrics, not the stale enqueue state.
+
+    Explicit regression guard for the cross-session stale-read bug. The
+    orchestrator creates each ExperimentRun on its own session, so the run lives
+    in *that* session's identity map with the enqueue-time state (status
+    ``queued``, empty ``{}`` metrics); the queue consumer writes the worker's
+    real metrics from a **separate** session onto a distinct backing row. The
+    fresh read (``session.refresh``) after the queue joins is what lets the
+    orchestrator see the worker's metrics on BOTH the baseline and the fixed run.
+
+    Why a genuine mismatch is the discriminator: with the stale reads, the
+    baseline would be read as its empty enqueue-time map, and
+    :func:`app.pipeline.verify.reproduced` treats an **empty baseline** as
+    vacuously reproduced — so a stale-read gate would (wrongly) pass on the first
+    fixed run and never retry, no matter what the worker actually measured. Here
+    the worker's real baseline (0.80) and first fixed run (0.50) genuinely
+    mismatch, so a *fresh-read* gate must spend exactly one re-fix before the
+    re-run reproduces (0.80). This asserts that exact behavior:
+
+    * Pre-fix (stale reads): baseline read as empty → vacuous reproduce → NO
+      re-fix (``len(contexts) == 1``, a single ``fixed`` run) → this test FAILS.
+    * Post-fix (fresh reads): real 0.50 ≠ 0.80 mismatch → one re-fix → re-run
+      reproduces → ``len(contexts) == 2`` and the fixed runs carry the worker's
+      real metrics → this test PASSES.
+    """
+    project, submitter = _seed_project(store)
+    runner = _RefixAgentRunner(successful_refixes=DEFAULT_MAX_VERIFY_RETRIES)
+    providers.use_agent_runner(runner)  # type: ignore[arg-type]
+    # Real baseline 0.80; the first fixed run genuinely mismatches (0.50), the
+    # re-run reproduces (0.80). Only a fresh read of the non-empty baseline makes
+    # the first comparison a mismatch instead of a vacuous empty-baseline pass.
+    pool = _VerifyWorkerPool(
+        baseline_metrics={"accuracy": 0.80},
+        fixed_metrics=[{"accuracy": 0.50}, {"accuracy": 0.80}],
+    )
+    queue = _install_real_queue(store, pool)
+    queue.start()
+
+    await run_pipeline(project.id, submitter)
+    await queue.stop()
+
+    # The gate used the worker's real metrics: the genuine mismatch forced
+    # exactly one re-fix, then the re-run reproduced → completed.
+    assert project.status == "completed"
+    assert len(runner.contexts) == 2
+    assert pool.variants == ["baseline", "fixed", "fixed"]
+    # The fixed runs carry the worker's real metrics (not the empty enqueue
+    # state), so the Report (Task 16) records the real reproduction data: the
+    # mismatching first run (0.50) and the reproducing re-run (0.80), both with
+    # their worker-captured metrics rather than an empty ``{}``.
+    fixed_metrics = [r.metrics for r in store.runs.values() if r.variant == "fixed"]
+    assert len(fixed_metrics) == 2
+    assert {"accuracy": 0.50} in fixed_metrics
+    assert {"accuracy": 0.80} in fixed_metrics
+    assert all(r.status == "succeeded" for r in store.runs.values() if r.variant == "fixed")
 
 
 @pytest.mark.anyio
