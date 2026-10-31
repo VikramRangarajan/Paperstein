@@ -74,6 +74,13 @@ from tests.fakes import FakeAgentRunner, FakeWorkerPool
 # ``https://github.com/{owner}/{name}`` shape (see ``_GITHUB_URL_PATTERN`` in
 # ``app.routes.projects``). Pydantic's ``HttpUrl`` also rejects whitespace and
 # control characters in the path, so the segment is kept to URL-safe ASCII.
+# Bare dot-segments (``.`` and ``..``) are excluded because Pydantic ``HttpUrl``
+# normalizes RFC-3986 dot-segments away (e.g. ``https://github.com/0/.`` ->
+# ``https://github.com/0/`` and ``.../0/..`` -> ``https://github.com/``), which
+# collapses the ``{owner}/{name}`` shape and would make the route reject the
+# resulting URL (422). Segments like ``.b``, ``b.``, ``a.b`` and ``..b``
+# normalize to themselves and are accepted, so only the exact ``.``/``..``
+# values are filtered out.
 _segment_strategy = st.text(
     alphabet=st.characters(
         min_codepoint=0x21,
@@ -82,7 +89,7 @@ _segment_strategy = st.text(
     ),
     min_size=1,
     max_size=24,
-)
+).filter(lambda segment: segment not in (".", ".."))
 
 # ``source_ref`` is a 1–2048 char free string (Req 1.1). Exercise Unicode and
 # the length boundaries, excluding only NUL (not a realistic reference value and
