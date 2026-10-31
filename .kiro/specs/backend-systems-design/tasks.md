@@ -101,7 +101,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     - **Validates: Requirements 9.3, 11.1, 13.1**
 
 - [ ] 5. Dependency injection: user resolution and team guards
-  - [ ] 5.1 Implement `app/deps.py` current-user resolver and team guards
+  - [x] 5.1 Implement `app/deps.py` current-user resolver and team guards
     - `get_current_user` resolving the opaque `X-Auth-Reference` header to a seeded `User` (demo
       stub); `require_team_member` (403 when no Membership in `team_id`); `require_team_leader`
       (403 unless the Membership `role` is `leader`); reuse the `get_session` dependency
