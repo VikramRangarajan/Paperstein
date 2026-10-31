@@ -62,7 +62,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       message; a valid `postgresql://` URL constructs the engine
     - _Requirements: 6.2, 6.3_
 
-- [ ] 4. Data model: Literal aliases and all SQLModel entities
+- [x] 4. Data model: Literal aliases and all SQLModel entities
   - [x] 4.1 Define `Literal` type aliases and shared column helpers in `app/models.py`
     - `type Role`, `type Visibility`, `type ProjectStatus`, `type FixCategory`, `type RunVariant`,
       `type RunStatus` as `Literal[...]`; shared UUID4 PK default and UTC `created_at` default
@@ -88,7 +88,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       `finished_at`), `Report` (`project_id` unique, `reproduced`, `not_reproduced`, `repo_url`,
       `rejected_for_resources`, `rejection_reason`, `summary`, `created_at`)
     - _Requirements: 6.4, 12.1, 13.2, 16.2, 18.1_
-  - [ ] 4.5 Implement Knowledge Base entities with pgvector
+  - [x] 4.5 Implement Knowledge Base entities with pgvector
     - `Knowledge_Base` (`team_id` unique), `KB_Node` (`knowledge_base_id`, `paper_id`,
       `embedding: Vector` pgvector column), `KB_Edge` (`knowledge_base_id`, `src_node_id`,
       `dst_node_id`, `relationship` as `str`, `weight`)
