@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import String, Table, UniqueConstraint
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import SQLModel
 
 from app import models
@@ -152,3 +153,150 @@ def test_entities_use_uuid_primary_keys() -> None:
         assert identifier.version == 4
     for name in ("user", "team", "membership"):
         assert _table(name).c.id.primary_key
+
+
+def test_repository_reference_defaults_and_fields() -> None:
+    ref = models.Repository_Reference(
+        host_url="https://github.com", owner="octocat", name="hello-world"
+    )
+    assert ref.id.version == 4
+    assert ref.host_url == "https://github.com"
+    assert ref.owner == "octocat"
+    assert ref.name == "hello-world"
+
+
+def test_repository_reference_table_columns() -> None:
+    table = _table("repository_reference")
+    assert table.name == "repository_reference"
+    assert set(table.c.keys()) == {"id", "host_url", "owner", "name"}
+    assert table.c.id.primary_key
+
+
+def test_paper_defaults_fire_on_construction() -> None:
+    paper = models.Paper(source_ref="arxiv:1234.5678")
+    assert paper.id.version == 4
+    assert paper.source_ref == "arxiv:1234.5678"
+    # extracted_metadata defaults to an empty JSONB document, not None.
+    assert paper.extracted_metadata == {}
+    # The repository reference is optional: a paper may have no published code.
+    assert paper.repository_reference_id is None
+
+
+def test_paper_accepts_metadata_and_repository_reference() -> None:
+    ref_id = models.uuid_pk()
+    paper = models.Paper(
+        source_ref="arxiv:1234.5678",
+        extracted_metadata={"title": "A Paper", "authors": ["Ada"]},
+        repository_reference_id=ref_id,
+    )
+    assert paper.extracted_metadata == {"title": "A Paper", "authors": ["Ada"]}
+    assert paper.repository_reference_id == ref_id
+
+
+def test_paper_table_columns_and_foreign_keys() -> None:
+    table = _table("paper")
+    assert table.name == "paper"
+    assert set(table.c.keys()) == {
+        "id",
+        "source_ref",
+        "extracted_metadata",
+        "repository_reference_id",
+    }
+    assert table.c.id.primary_key
+    # extracted_metadata is a non-null JSONB column.
+    assert isinstance(table.c.extracted_metadata.type, JSONB)
+    assert not table.c.extracted_metadata.nullable
+    # repository_reference_id is a nullable FK to repository_reference.
+    assert table.c.repository_reference_id.nullable
+    ref_fks = {fk.target_fullname for fk in table.c.repository_reference_id.foreign_keys}
+    assert ref_fks == {"repository_reference.id"}
+
+
+def test_project_defaults_fire_on_construction() -> None:
+    team_id = models.uuid_pk()
+    paper_id = models.uuid_pk()
+    user_id = models.uuid_pk()
+    project = models.Project(
+        name="Reproduce A Paper",
+        team_id=team_id,
+        paper_id=paper_id,
+        created_by_user_id=user_id,
+    )
+    assert project.id.version == 4
+    assert project.created_at.tzinfo is not None
+    assert project.created_at.microsecond == 0
+    assert project.name == "Reproduce A Paper"
+    assert project.team_id == team_id
+    assert project.paper_id == paper_id
+    assert project.created_by_user_id == user_id
+    # visibility defaults to private (Req 11.2) and status to submitted.
+    assert project.visibility == "private"
+    assert project.status == "submitted"
+    # Optional reporting fields default to None.
+    assert project.repo_url is None
+    assert project.error_message is None
+    assert project.rejection_reason is None
+    # The metadata JSONB is exposed as project_metadata, defaulting to empty.
+    assert project.project_metadata == {}
+
+
+def test_project_accepts_overrides() -> None:
+    project = models.Project(
+        name="Reproduce A Paper",
+        team_id=models.uuid_pk(),
+        paper_id=models.uuid_pk(),
+        created_by_user_id=models.uuid_pk(),
+        visibility="public",
+        status="completed",
+        repo_url="https://github.com/octocat/hello-world",
+        error_message="boom",
+        rejection_reason="needs GPU",
+        project_metadata={"notes": "n"},
+    )
+    assert project.visibility == "public"
+    assert project.status == "completed"
+    assert project.repo_url == "https://github.com/octocat/hello-world"
+    assert project.error_message == "boom"
+    assert project.rejection_reason == "needs GPU"
+    assert project.project_metadata == {"notes": "n"}
+
+
+def test_project_table_columns_and_foreign_keys() -> None:
+    table = _table("project")
+    assert table.name == "project"
+    # The reserved metadata attribute is mapped to the metadata column.
+    assert set(table.c.keys()) == {
+        "id",
+        "name",
+        "team_id",
+        "paper_id",
+        "created_by_user_id",
+        "visibility",
+        "status",
+        "repo_url",
+        "error_message",
+        "rejection_reason",
+        "metadata",
+        "created_at",
+    }
+    assert table.c.id.primary_key
+    # visibility and status persist as plain string columns, not enum types.
+    assert isinstance(table.c.visibility.type, String)
+    assert isinstance(table.c.status.type, String)
+    # metadata is a non-null JSONB column.
+    assert isinstance(table.c.metadata.type, JSONB)
+    assert not table.c.metadata.nullable
+    # The owning/attribution foreign keys resolve to their target tables.
+    team_fks = {fk.target_fullname for fk in table.c.team_id.foreign_keys}
+    paper_fks = {fk.target_fullname for fk in table.c.paper_id.foreign_keys}
+    user_fks = {fk.target_fullname for fk in table.c.created_by_user_id.foreign_keys}
+    assert team_fks == {"team.id"}
+    assert paper_fks == {"paper.id"}
+    assert user_fks == {"user.id"}
+    # The required FKs are non-null; optional reporting columns are nullable.
+    assert not table.c.team_id.nullable
+    assert not table.c.paper_id.nullable
+    assert not table.c.created_by_user_id.nullable
+    assert table.c.repo_url.nullable
+    assert table.c.error_message.nullable
+    assert table.c.rejection_reason.nullable
