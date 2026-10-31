@@ -187,7 +187,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 12. Verification comparison
-  - [ ] 12.1 Implement `app/pipeline/verify.py` `reproduced`
+  - [x] 12.1 Implement `app/pipeline/verify.py` `reproduced`
     - `DEFAULT_RTOL = 0.02`; `reproduced(metrics_fixed, metrics_baseline, rtol)` returns true iff
       every compared metric satisfies `abs(fixed - baseline) <= rtol * abs(baseline)`
     - _Requirements: 14.2_
