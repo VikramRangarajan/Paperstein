@@ -21,6 +21,7 @@ from uuid import UUID
 from sqlalchemy import String, Table, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import SQLModel
+from sqlmodel.sql.sqltypes import AutoString
 
 from app import models
 
@@ -299,4 +300,286 @@ def test_project_table_columns_and_foreign_keys() -> None:
     assert not table.c.created_by_user_id.nullable
     assert table.c.repo_url.nullable
     assert table.c.error_message.nullable
+    assert table.c.rejection_reason.nullable
+
+
+def test_analysis_result_defaults_fire_on_construction() -> None:
+    project_id = models.uuid_pk()
+    result = models.Analysis_Result(project_id=project_id)
+    assert result.id.version == 4
+    assert result.project_id == project_id
+    # content defaults to an empty JSONB document, not None.
+    assert result.content == {}
+
+
+def test_analysis_result_accepts_content() -> None:
+    result = models.Analysis_Result(
+        project_id=models.uuid_pk(), content={"experiments": [{"name": "exp1"}]}
+    )
+    assert result.content == {"experiments": [{"name": "exp1"}]}
+
+
+def test_analysis_result_table_columns_and_foreign_keys() -> None:
+    table = _table("analysis_result")
+    assert table.name == "analysis_result"
+    assert set(table.c.keys()) == {"id", "project_id", "content"}
+    assert table.c.id.primary_key
+    # content is a non-null JSONB column.
+    assert isinstance(table.c.content.type, JSONB)
+    assert not table.c.content.nullable
+    project_fks = {fk.target_fullname for fk in table.c.project_id.foreign_keys}
+    assert project_fks == {"project.id"}
+    assert not table.c.project_id.nullable
+
+
+def test_fix_record_defaults_fire_on_construction() -> None:
+    project_id = models.uuid_pk()
+    record = models.Fix_Record(
+        project_id=project_id, category="dependencies", summary="Pinned numpy"
+    )
+    assert record.id.version == 4
+    assert record.project_id == project_id
+    assert record.category == "dependencies"
+    assert record.summary == "Pinned numpy"
+    assert record.created_at.tzinfo is not None
+    assert record.created_at.microsecond == 0
+
+
+def test_fix_record_table_columns_and_foreign_keys() -> None:
+    table = _table("fix_record")
+    assert table.name == "fix_record"
+    assert set(table.c.keys()) == {"id", "project_id", "category", "summary", "created_at"}
+    assert table.c.id.primary_key
+    # category persists as a plain string column, not an enum type.
+    assert isinstance(table.c.category.type, String)
+    # summary is a string column capped at 500 characters.
+    summary_type = table.c.summary.type
+    assert isinstance(summary_type, AutoString)
+    assert summary_type.length == 500
+    project_fks = {fk.target_fullname for fk in table.c.project_id.foreign_keys}
+    assert project_fks == {"project.id"}
+    assert not table.c.project_id.nullable
+
+
+def test_agent_session_defaults_fire_on_construction() -> None:
+    project_id = models.uuid_pk()
+    team_id = models.uuid_pk()
+    user_id = models.uuid_pk()
+    session = models.AgentSession(
+        project_id=project_id, team_id=team_id, started_by_user_id=user_id
+    )
+    assert session.id.version == 4
+    assert session.project_id == project_id
+    assert session.team_id == team_id
+    assert session.started_by_user_id == user_id
+    assert session.started_at.tzinfo is not None
+    assert session.started_at.microsecond == 0
+    # agent_metadata defaults to an empty JSONB document, not None.
+    assert session.agent_metadata == {}
+
+
+def test_agent_session_accepts_metadata() -> None:
+    session = models.AgentSession(
+        project_id=models.uuid_pk(),
+        team_id=models.uuid_pk(),
+        started_by_user_id=models.uuid_pk(),
+        agent_metadata={"cli_session": "abc123"},
+    )
+    assert session.agent_metadata == {"cli_session": "abc123"}
+
+
+def test_agent_session_table_columns_and_foreign_keys() -> None:
+    table = _table("agentsession")
+    assert table.name == "agentsession"
+    assert set(table.c.keys()) == {
+        "id",
+        "project_id",
+        "team_id",
+        "started_by_user_id",
+        "started_at",
+        "agent_metadata",
+    }
+    assert table.c.id.primary_key
+    # agent_metadata is a non-null JSONB column.
+    assert isinstance(table.c.agent_metadata.type, JSONB)
+    assert not table.c.agent_metadata.nullable
+    project_fks = {fk.target_fullname for fk in table.c.project_id.foreign_keys}
+    team_fks = {fk.target_fullname for fk in table.c.team_id.foreign_keys}
+    user_fks = {fk.target_fullname for fk in table.c.started_by_user_id.foreign_keys}
+    assert project_fks == {"project.id"}
+    assert team_fks == {"team.id"}
+    assert user_fks == {"user.id"}
+    assert not table.c.project_id.nullable
+    assert not table.c.team_id.nullable
+    assert not table.c.started_by_user_id.nullable
+
+
+def test_experiment_defaults_fire_on_construction() -> None:
+    project_id = models.uuid_pk()
+    experiment = models.Experiment(project_id=project_id, name="Table 1", number=1)
+    assert experiment.id.version == 4
+    assert experiment.project_id == project_id
+    assert experiment.name == "Table 1"
+    assert experiment.number == 1
+    # hyperparameters defaults to an empty JSONB document; config_found to False.
+    assert experiment.hyperparameters == {}
+    assert experiment.config_found is False
+
+
+def test_experiment_accepts_overrides() -> None:
+    experiment = models.Experiment(
+        project_id=models.uuid_pk(),
+        name="Table 2",
+        number=2,
+        hyperparameters={"lr": 0.01},
+        config_found=True,
+    )
+    assert experiment.hyperparameters == {"lr": 0.01}
+    assert experiment.config_found is True
+
+
+def test_experiment_table_columns_and_foreign_keys() -> None:
+    table = _table("experiment")
+    assert table.name == "experiment"
+    assert set(table.c.keys()) == {
+        "id",
+        "project_id",
+        "name",
+        "number",
+        "hyperparameters",
+        "config_found",
+    }
+    assert table.c.id.primary_key
+    # hyperparameters is a non-null JSONB column.
+    assert isinstance(table.c.hyperparameters.type, JSONB)
+    assert not table.c.hyperparameters.nullable
+    project_fks = {fk.target_fullname for fk in table.c.project_id.foreign_keys}
+    assert project_fks == {"project.id"}
+    assert not table.c.project_id.nullable
+
+
+def test_experiment_run_defaults_fire_on_construction() -> None:
+    experiment_id = models.uuid_pk()
+    run = models.ExperimentRun(experiment_id=experiment_id, variant="baseline")
+    assert run.id.version == 4
+    assert run.experiment_id == experiment_id
+    assert run.variant == "baseline"
+    # status defaults to queued; metrics to an empty JSONB document.
+    assert run.status == "queued"
+    assert run.metrics == {}
+    assert run.artifact_ref is None
+    assert run.created_at.tzinfo is not None
+    assert run.created_at.microsecond == 0
+    # The run has not finished, so finished_at is None.
+    assert run.finished_at is None
+
+
+def test_experiment_run_accepts_overrides() -> None:
+    finished = models.utc_now()
+    run = models.ExperimentRun(
+        experiment_id=models.uuid_pk(),
+        variant="fixed",
+        status="succeeded",
+        metrics={"accuracy": 0.95},
+        artifact_ref="s3://bucket/run.log",
+        finished_at=finished,
+    )
+    assert run.variant == "fixed"
+    assert run.status == "succeeded"
+    assert run.metrics == {"accuracy": 0.95}
+    assert run.artifact_ref == "s3://bucket/run.log"
+    assert run.finished_at == finished
+
+
+def test_experiment_run_table_columns_and_foreign_keys() -> None:
+    table = _table("experimentrun")
+    assert table.name == "experimentrun"
+    assert set(table.c.keys()) == {
+        "id",
+        "experiment_id",
+        "variant",
+        "status",
+        "metrics",
+        "artifact_ref",
+        "created_at",
+        "finished_at",
+    }
+    assert table.c.id.primary_key
+    # variant and status persist as plain string columns, not enum types.
+    assert isinstance(table.c.variant.type, String)
+    assert isinstance(table.c.status.type, String)
+    # metrics is a non-null JSONB column.
+    assert isinstance(table.c.metrics.type, JSONB)
+    assert not table.c.metrics.nullable
+    experiment_fks = {fk.target_fullname for fk in table.c.experiment_id.foreign_keys}
+    assert experiment_fks == {"experiment.id"}
+    assert not table.c.experiment_id.nullable
+    # Optional run fields are nullable.
+    assert table.c.artifact_ref.nullable
+    assert table.c.finished_at.nullable
+
+
+def test_report_defaults_fire_on_construction() -> None:
+    project_id = models.uuid_pk()
+    report = models.Report(project_id=project_id)
+    assert report.id.version == 4
+    assert report.project_id == project_id
+    # reproduced / not_reproduced default to empty JSONB lists.
+    assert report.reproduced == []
+    assert report.not_reproduced == []
+    assert report.repo_url is None
+    assert report.rejected_for_resources is False
+    assert report.rejection_reason is None
+    assert report.summary == ""
+    assert report.created_at.tzinfo is not None
+    assert report.created_at.microsecond == 0
+
+
+def test_report_accepts_overrides() -> None:
+    reproduced = [models.uuid_pk()]
+    not_reproduced = [models.uuid_pk(), models.uuid_pk()]
+    report = models.Report(
+        project_id=models.uuid_pk(),
+        reproduced=reproduced,
+        not_reproduced=not_reproduced,
+        repo_url="https://github.com/octocat/hello-world",
+        rejected_for_resources=True,
+        rejection_reason="needs GPU",
+        summary="Reproduced 1 of 3 experiments.",
+    )
+    assert report.reproduced == reproduced
+    assert report.not_reproduced == not_reproduced
+    assert report.repo_url == "https://github.com/octocat/hello-world"
+    assert report.rejected_for_resources is True
+    assert report.rejection_reason == "needs GPU"
+    assert report.summary == "Reproduced 1 of 3 experiments."
+
+
+def test_report_table_columns_and_foreign_keys() -> None:
+    table = _table("report")
+    assert table.name == "report"
+    assert set(table.c.keys()) == {
+        "id",
+        "project_id",
+        "reproduced",
+        "not_reproduced",
+        "repo_url",
+        "rejected_for_resources",
+        "rejection_reason",
+        "summary",
+        "created_at",
+    }
+    assert table.c.id.primary_key
+    # One report per project: project_id is unique.
+    assert table.c.project_id.unique
+    project_fks = {fk.target_fullname for fk in table.c.project_id.foreign_keys}
+    assert project_fks == {"project.id"}
+    assert not table.c.project_id.nullable
+    # reproduced / not_reproduced are non-null JSONB columns.
+    assert isinstance(table.c.reproduced.type, JSONB)
+    assert not table.c.reproduced.nullable
+    assert isinstance(table.c.not_reproduced.type, JSONB)
+    assert not table.c.not_reproduced.nullable
+    # Optional reporting fields are nullable.
+    assert table.c.repo_url.nullable
     assert table.c.rejection_reason.nullable
