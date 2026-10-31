@@ -186,7 +186,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
 - [x] 11. Checkpoint - routes and data layer
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 12. Verification comparison
+- [x] 12. Verification comparison
   - [x] 12.1 Implement `app/pipeline/verify.py` `reproduced`
     - `DEFAULT_RTOL = 0.02`; `reproduced(metrics_fixed, metrics_baseline, rtol)` returns true iff
       every compared metric satisfies `abs(fixed - baseline) <= rtol * abs(baseline)`
@@ -195,7 +195,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     - **Property 5: Reproduced flag matches the per-metric relative-tolerance comparison**
     - **Validates: Requirements 4.4**
 
-- [ ] 13. External seams: Protocols and fakes
+- [x] 13. External seams: Protocols and fakes
   - [x] 13.1 Define `AgentRunner`, `ContainerService`, `WorkerPool` Protocols and shared types
     - `app/pipeline/agent.py` `AgentRunner` Protocol + `AgentResult`/`AgentContext`;
       `app/pipeline/containers.py` `ContainerService` + `WorkerPool` Protocols +
@@ -207,7 +207,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       canned outcomes (including cap-exceeded); wire DI overrides so tests substitute them
     - _Requirements: 8.4, 8.5, 8.6_
 
-- [ ] 14. Serialized experiment queue and worker execution
+- [x] 14. Serialized experiment queue and worker execution
   - [x] 14.1 Implement `app/pipeline/queue.py` `ExperimentQueue`
     - In-process `asyncio.Queue` with a single consumer task and lock so exactly one
       `ExperimentRun` is `running` at any instant; `enqueue(run_id)` drives one run at a time
@@ -222,7 +222,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     - **Property 8: Experiments execute strictly sequentially**
     - **Validates: Requirements 4.1, 4.2**
 
-- [ ] 15. Pipeline orchestrator
+- [x] 15. Pipeline orchestrator
   - [x] 15.1 Implement `app/pipeline/orchestrator.py` driving the DAG
     - Background `asyncio` task: `submitted → analyzing` (fail before invoking the agent when
       `KIRO_API_KEY` is absent/empty), invoke `AgentRunner`, persist `Analysis_Result` and one
@@ -252,7 +252,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       cap exceeded → `rejected` (not `failed`); no-repo-linked search/scaffold path
     - _Requirements: 2.4, 2.5, 2.6, 3.4, 3.5, 4.6, 15.1, 15.2, 15.4_
 
-- [ ] 16. Report generation on terminal state
+- [x] 16. Report generation on terminal state
   - [x] 16.1 Implement report persistence at terminal state
     - When a Project reaches a terminal state, persist exactly one `Report`: which experiments
       reproduced vs not (from per-metric comparisons), the cleaned repo URL, and — when
@@ -264,7 +264,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       rejected-for-resources + reason
     - _Requirements: 16.2, 16.3_
 
-- [ ] 17. Checkpoint - pipeline end to end
+- [x] 17. Checkpoint - pipeline end to end
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 18. End-to-end pipeline integration tests (fakes)
