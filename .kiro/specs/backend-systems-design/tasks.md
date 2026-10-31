@@ -196,12 +196,12 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     - **Validates: Requirements 4.4**
 
 - [ ] 13. External seams: Protocols and fakes
-  - [ ] 13.1 Define `AgentRunner`, `ContainerService`, `WorkerPool` Protocols and shared types
+  - [x] 13.1 Define `AgentRunner`, `ContainerService`, `WorkerPool` Protocols and shared types
     - `app/pipeline/agent.py` `AgentRunner` Protocol + `AgentResult`/`AgentContext`;
       `app/pipeline/containers.py` `ContainerService` + `WorkerPool` Protocols +
       `ExperimentOutcome`; ensure the backend only ever accesses these through the Protocols
     - _Requirements: 8.1, 8.2, 8.8, 8.9_
-  - [ ] 13.2 Implement in-test fakes for every seam
+  - [x] 13.2 Implement in-test fakes for every seam
     - Fake `AgentRunner` returning a canned `AnalysisResult`, repo URL, experiments, fix records,
       and able to simulate a `rejection_reason`; fake `ContainerService`/`WorkerPool` returning
       canned outcomes (including cap-exceeded); wire DI overrides so tests substitute them
