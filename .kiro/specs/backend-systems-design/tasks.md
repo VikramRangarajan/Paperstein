@@ -253,7 +253,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     - _Requirements: 2.4, 2.5, 2.6, 3.4, 3.5, 4.6, 15.1, 15.2, 15.4_
 
 - [ ] 16. Report generation on terminal state
-  - [ ] 16.1 Implement report persistence at terminal state
+  - [x] 16.1 Implement report persistence at terminal state
     - When a Project reaches a terminal state, persist exactly one `Report`: which experiments
       reproduced vs not (from per-metric comparisons), the cleaned repo URL, and — when
       `rejected` — `rejected_for_resources` with the `rejection_reason`; surfaced via

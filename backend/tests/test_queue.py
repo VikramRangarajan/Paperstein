@@ -20,7 +20,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from app.models import Experiment, ExperimentRun, Project
+from app.models import Experiment, ExperimentRun, Project, Report
 from app.pipeline import providers
 from app.pipeline.containers import ExperimentOutcome
 from app.pipeline.queue import (
@@ -43,12 +43,15 @@ class _Store:
         self.runs: dict[UUID, ExperimentRun] = {}
         self.experiments: dict[UUID, Experiment] = {}
         self.projects: dict[UUID, Project] = {}
+        self.reports: dict[UUID, Report] = {}
 
     def _table(self, model: type) -> dict[UUID, object]:
         if model is ExperimentRun:
             return self.runs  # type: ignore[return-value]
         if model is Experiment:
             return self.experiments  # type: ignore[return-value]
+        if model is Report:
+            return self.reports  # type: ignore[return-value]
         return self.projects  # type: ignore[return-value]
 
 
@@ -73,13 +76,50 @@ class _FakeSession:
         return self._store._table(model).get(ident)
 
     def add(self, obj: object) -> None:
-        return None
+        # Persist Reports (written by the cap-breach Report helper) so a test can
+        # assert exactly one Report landed; other adds are tracked implicitly via
+        # the shared store rows the queue mutates in place.
+        if isinstance(obj, Report):
+            self._store.reports[obj.id] = obj
 
     async def commit(self) -> None:
         return None
 
     async def refresh(self, obj: object) -> None:
         return None
+
+    async def execute(self, statement: object) -> _FakeResult:
+        # Serve the ORM ``select`` queries ``persist_report`` issues (the Report
+        # existence check and the Experiment/ExperimentRun lookups). The selected
+        # entity and the single ``col == value`` filter are introspected off the
+        # statement so only the matching backing rows are returned.
+        entity = statement.column_descriptions[0]["entity"]  # type: ignore[attr-defined]
+        where = statement.whereclause  # type: ignore[attr-defined]
+        column = where.left.key
+        value = where.right.value
+        rows = [row for row in self._store._table(entity).values() if getattr(row, column) == value]
+        return _FakeResult(rows)
+
+
+class _FakeResult:
+    """A minimal stand-in for an async ``Result`` yielding scalar rows."""
+
+    def __init__(self, rows: list[object]) -> None:
+        self._rows = rows
+
+    def scalars(self) -> _FakeScalars:
+        return _FakeScalars(self._rows)
+
+
+class _FakeScalars:
+    def __init__(self, rows: list[object]) -> None:
+        self._rows = rows
+
+    def all(self) -> list[object]:
+        return self._rows
+
+    def first(self) -> object | None:
+        return self._rows[0] if self._rows else None
 
 
 class _FakeSessionFactory:
@@ -184,6 +224,42 @@ async def test_cap_exceeded_outcome_rejects_the_project() -> None:
     assert project.status == "rejected"
     assert project.rejection_reason is not None
     assert "resource cap" in project.rejection_reason
+
+    # Reaching the ``rejected`` terminal via the cap breach persists exactly one
+    # Report flagged rejected_for_resources with the rejection_reason (Req 16.1,
+    # 16.3). The breached ``baseline`` run has no ``fixed`` counterpart, so there
+    # is no reproduction comparison and both lists are empty.
+    reports = list(store.reports.values())
+    assert len(reports) == 1
+    assert reports[0].project_id == project.id
+    assert reports[0].rejected_for_resources is True
+    assert reports[0].rejection_reason == project.rejection_reason
+    assert reports[0].reproduced == []
+    assert reports[0].not_reproduced == []
+
+
+@pytest.mark.anyio
+async def test_cap_breach_in_verifying_persists_no_report() -> None:
+    """A cap breach that cannot legally transition persists no Report.
+
+    A ``verifying`` Project has no legal ``rejected`` successor, so the guard
+    skips the transition: the Project does not reach a terminal state on this
+    path, so no Report is persisted here (the orchestrator finalizes it instead).
+    """
+    store = _Store()
+    run = _seed_run(store, status="verifying")
+    queue = _make_queue(store, FakeWorkerPool(cap_exceeded=True))
+
+    queue.start()
+    await queue.enqueue(run.id)
+    await queue.join()
+    await queue.stop()
+
+    project = store.projects[store.experiments[run.experiment_id].project_id]
+    # Illegal transition skipped: still verifying, reason recorded, no Report.
+    assert project.status == "verifying"
+    assert project.rejection_reason is not None
+    assert store.reports == {}
 
 
 @pytest.mark.anyio

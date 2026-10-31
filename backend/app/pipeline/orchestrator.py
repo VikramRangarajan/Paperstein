@@ -132,6 +132,7 @@ from app.models import (
 from app.pipeline.agent import AgentContext, AgentResult
 from app.pipeline.enqueue import enqueue_experiment_run
 from app.pipeline.providers import get_agent_runner, get_experiment_queue
+from app.pipeline.report import persist_report
 from app.pipeline.status import advance_status
 from app.pipeline.verify import DEFAULT_RTOL, reproduced
 
@@ -442,6 +443,10 @@ async def _verify(
             return
 
     await advance_status(project, "completed", session)
+    # Terminal state reached: persist the one Report (reproduced vs not from the
+    # per-metric comparison, repo handoff) at the same rtol the gate used so the
+    # Report's classification matches the loop's decision (Req 16.1, 16.2).
+    await persist_report(project, session, rtol=rtol)
 
 
 async def _rerun_fixed(experiment_ids: list[UUID], session: AsyncSession) -> list[ExperimentRun]:
@@ -495,10 +500,16 @@ async def _fail(project: Project, session: AsyncSession, *, error_message: str) 
     precondition (``forking``), and the unrecoverable verification-error branch
     (``verifying``, Req 14.4). It only sets the terminal status and message: it
     never deletes or rolls back records, so any Fix_Records already persisted for
-    the Project are retained on a fix-operation failure (Req 4.6).
+    the Project are retained on a fix-operation failure (Req 4.6). On reaching
+    the ``failed`` terminal it persists the one Report for the Project
+    (:func:`app.pipeline.report.persist_report`, Req 16.1).
     """
     project.error_message = error_message
     await advance_status(project, "failed", session)
+    # Terminal state reached: persist the one Report for the failed Project
+    # (Req 16.1). A Project that failed before verification has no fixed runs, so
+    # its reproduced/not_reproduced lists come out empty (see persist_report).
+    await persist_report(project, session)
 
 
 async def _reject(project: Project, session: AsyncSession, *, rejection_reason: str) -> None:
@@ -510,10 +521,15 @@ async def _reject(project: Project, session: AsyncSession, *, rejection_reason: 
     is a distinct terminal state from ``failed`` (Req 15.3, 15.4): it carries a
     ``rejection_reason`` rather than an error and persists no partial success
     data (the AgentResult validator already guarantees a rejection result has
-    none).
+    none). On reaching the ``rejected`` terminal it persists the one Report for
+    the Project recording ``rejected_for_resources`` + ``rejection_reason``
+    (:func:`app.pipeline.report.persist_report`, Req 16.1, 16.3).
     """
     project.rejection_reason = rejection_reason
     await advance_status(project, "rejected", session)
+    # Terminal state reached: persist the one Report recording the capability
+    # gap with rejected_for_resources + rejection_reason (Req 16.1, 16.3).
+    await persist_report(project, session)
 
 
 async def _record_agent_session(
