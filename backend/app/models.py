@@ -194,3 +194,142 @@ class Project(SQLModel, table=True):
         default_factory=dict, sa_column=Column("metadata", JSONB, nullable=False)
     )
     created_at: datetime = Field(default_factory=utc_now)
+
+
+class Analysis_Result(SQLModel, table=True):  # noqa: N801
+    """The structured analysis the pipeline extracts for a :class:`Project`.
+
+    An Analysis_Result belongs to exactly one Project (``project_id``) and holds
+    the analysis ``content`` as a JSONB document conforming to the analysis
+    schema (Req 2.3, 8.5). A Project has at most one Analysis_Result; no partial
+    result is persisted when the agent returns malformed output.
+
+    SQLModel derives the ``analysis_result`` table name from the class name.
+    """
+
+    id: UUID = Field(default_factory=uuid_pk, primary_key=True)
+    project_id: UUID = Field(foreign_key="project.id", index=True)
+    content: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSONB, nullable=False))
+
+
+class Fix_Record(SQLModel, table=True):  # noqa: N801
+    """A single fix the agent reports it applied to a :class:`Project`.
+
+    A Fix_Record belongs to one Project (``project_id``), carries a
+    ``category`` typed as :data:`FixCategory` for precise narrowing but
+    persisted as a plain ``str`` column, and a ``summary`` of the change. The
+    summary is a non-empty string of at most 500 characters: the length ceiling
+    is pinned on the column, and the non-empty/length validation is enforced on
+    the request model at the edge.
+
+    SQLModel derives the ``fix_record`` table name from the class name.
+    """
+
+    id: UUID = Field(default_factory=uuid_pk, primary_key=True)
+    project_id: UUID = Field(foreign_key="project.id", index=True)
+    # Typed as the ``FixCategory`` alias for narrowing but persisted as a plain
+    # string column; SQLModel cannot map a ``Literal`` alias to a column type.
+    category: FixCategory = Field(sa_type=String)
+    summary: str = Field(max_length=500)
+    created_at: datetime = Field(default_factory=utc_now)
+
+
+class AgentSession(SQLModel, table=True):
+    """A persisted record of one coding-agent run for a :class:`Project`.
+
+    An AgentSession keys on its UUID4 ``id`` (the ``session_id``), is scoped to
+    a Project (``project_id``) and its owning Team (``team_id``), and records
+    the User who started it (``started_by_user_id``, the attribution required by
+    Req 13.1). ``started_at`` is a UTC timestamp and ``agent_metadata`` is a
+    JSONB document capturing the coding-agent run metadata (e.g. Kiro CLI
+    session details).
+
+    ``agent_metadata`` is a normal attribute: unlike ``metadata`` it does not
+    collide with SQLModel's reserved attribute name.
+
+    SQLModel derives the ``agentsession`` table name from the class name.
+    """
+
+    id: UUID = Field(default_factory=uuid_pk, primary_key=True)
+    project_id: UUID = Field(foreign_key="project.id", index=True)
+    team_id: UUID = Field(foreign_key="team.id", index=True)
+    started_by_user_id: UUID = Field(foreign_key="user.id", index=True)
+    started_at: datetime = Field(default_factory=utc_now)
+    agent_metadata: dict[str, Any] = Field(
+        default_factory=dict, sa_column=Column(JSONB, nullable=False)
+    )
+
+
+class Experiment(SQLModel, table=True):
+    """A single paper-declared experiment attached to a :class:`Project`.
+
+    An Experiment belongs to one Project (``project_id``), carries a human
+    ``name`` and the paper's ``number`` for it, its ``hyperparameters`` as a
+    JSONB document, and ``config_found`` recording whether a matching repo
+    config was located. One Experiment exists per paper-declared experiment.
+
+    SQLModel derives the ``experiment`` table name from the class name.
+    """
+
+    id: UUID = Field(default_factory=uuid_pk, primary_key=True)
+    project_id: UUID = Field(foreign_key="project.id", index=True)
+    name: str
+    number: int
+    hyperparameters: dict[str, Any] = Field(
+        default_factory=dict, sa_column=Column(JSONB, nullable=False)
+    )
+    config_found: bool = False
+
+
+class ExperimentRun(SQLModel, table=True):
+    """One execution of an :class:`Experiment` in a given variant.
+
+    An ExperimentRun belongs to one Experiment (``experiment_id``) and records
+    its ``variant`` (``baseline`` = acquired code, ``fixed`` = reproduced code)
+    and ``status``, both typed as their :data:`RunVariant`/:data:`RunStatus`
+    aliases for narrowing but persisted as plain ``str`` columns. ``metrics`` is
+    a JSONB map of named metrics to float values, ``artifact_ref`` is an
+    optional stdout/artifact pointer, ``created_at`` is set on creation and
+    ``finished_at`` once the run completes (``None`` until then).
+
+    SQLModel derives the ``experimentrun`` table name from the class name.
+    """
+
+    id: UUID = Field(default_factory=uuid_pk, primary_key=True)
+    experiment_id: UUID = Field(foreign_key="experiment.id", index=True)
+    # Typed as the ``Literal`` aliases for narrowing but persisted as plain
+    # string columns; SQLModel cannot map a ``Literal`` alias to a column type.
+    variant: RunVariant = Field(sa_type=String)
+    status: RunStatus = Field(default="queued", sa_type=String)
+    metrics: dict[str, float] = Field(default_factory=dict, sa_column=Column(JSONB, nullable=False))
+    artifact_ref: str | None = None
+    created_at: datetime = Field(default_factory=utc_now)
+    finished_at: datetime | None = None
+
+
+class Report(SQLModel, table=True):
+    """The one persisted summary of a :class:`Project`'s terminal outcome.
+
+    A Report belongs to exactly one Project (``project_id`` is unique: one
+    report per project). ``reproduced`` and ``not_reproduced`` are JSONB lists
+    of the Experiment ids on each side of the per-metric comparison. ``repo_url``
+    is the cleaned repository URL. When the Project was ``rejected`` for a
+    capability gap, ``rejected_for_resources`` is set with a ``rejection_reason``
+    so the Report can state the paper was rejected for lack of compute.
+    ``summary`` is the human-readable summary and ``created_at`` the creation
+    time.
+
+    SQLModel derives the ``report`` table name from the class name.
+    """
+
+    id: UUID = Field(default_factory=uuid_pk, primary_key=True)
+    project_id: UUID = Field(foreign_key="project.id", index=True, unique=True)
+    reproduced: list[UUID] = Field(default_factory=list, sa_column=Column(JSONB, nullable=False))
+    not_reproduced: list[UUID] = Field(
+        default_factory=list, sa_column=Column(JSONB, nullable=False)
+    )
+    repo_url: str | None = None
+    rejected_for_resources: bool = False
+    rejection_reason: str | None = None
+    summary: str = ""
+    created_at: datetime = Field(default_factory=utc_now)

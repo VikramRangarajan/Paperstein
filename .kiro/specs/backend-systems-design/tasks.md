@@ -78,7 +78,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       `created_at`), `Paper` (`source_ref`, `extracted_metadata` JSONB,
       `repository_reference_id`), `Repository_Reference` (`host_url`, `owner`, `name`)
     - _Requirements: 6.4, 6.6, 6.7, 11.1, 11.2_
-  - [ ] 4.4 Implement analysis, fix, session, experiment, run, and report entities
+  - [x] 4.4 Implement analysis, fix, session, experiment, run, and report entities
     - `Analysis_Result` (`project_id`, `content` JSONB), `Fix_Record` (`project_id`,
       `category: FixCategory` as `str`, `summary` ≤500 non-empty, `created_at`), `AgentSession`
       (`session_id`, `project_id`, `team_id`, `started_by_user_id`, `started_at` UTC,
