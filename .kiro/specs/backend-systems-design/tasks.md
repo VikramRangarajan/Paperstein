@@ -135,7 +135,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     - _Requirements: 7.3, 7.4, 7.5, 7.6_
 
 - [ ] 8. Project submission and retrieval routes
-  - [ ] 8.1 Implement `POST /api/teams/{team_id}/projects` submission
+  - [x] 8.1 Implement `POST /api/teams/{team_id}/projects` submission
     - Member-guarded; validate the paper `source_ref` (1–2048 chars) and optional repository URL
       against `https://github.com/{owner}/{name}` using Pydantic semantic types; create Paper,
       optional `Repository_Reference`, and `Project` (`status=submitted`, owning team,
