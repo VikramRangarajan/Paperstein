@@ -211,6 +211,174 @@ async def test_wallclock_timeout_rejects_the_project() -> None:
 
 
 @pytest.mark.anyio
+async def test_cap_breach_in_verifying_does_not_crash_and_records_reason() -> None:
+    """A cap breach while the Project is ``verifying`` must not crash the consumer.
+
+    ``verifying`` has no legal ``rejected`` successor, so the guard must skip the
+    transition (leaving the status unchanged) while still recording the
+    rejection_reason, and a subsequently enqueued run must still process —
+    proving the single consumer survived the illegal-transition path.
+    """
+    store = _Store()
+    breached = _seed_run(store, status="verifying")
+    follow_up = _seed_run(store, status="fixing")
+
+    class _CapThenCleanPool:
+        """Caps the first run (the verifying breach), succeeds afterwards."""
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def run_experiment(self, run: ExperimentRun, repo_dir: Path) -> ExperimentOutcome:
+            self.calls += 1
+            if self.calls == 1:
+                return ExperimentOutcome(status="failed", cap_exceeded=True)
+            return ExperimentOutcome(
+                metrics={"accuracy": 0.9}, status="succeeded", artifact_ref="artifacts/ok.log"
+            )
+
+    queue = _make_queue(store, _CapThenCleanPool())
+
+    queue.start()
+    await queue.enqueue(breached.id)
+    await queue.enqueue(follow_up.id)
+    await queue.join()
+    await queue.stop()
+
+    # The breached run is still stamped terminal, but the Project was NOT
+    # illegally transitioned — it stays ``verifying`` — yet the breach reason is
+    # recorded and committed.
+    assert breached.status == "failed"
+    breached_project = store.projects[store.experiments[breached.experiment_id].project_id]
+    assert breached_project.status == "verifying"
+    assert breached_project.rejection_reason is not None
+    assert "resource cap" in breached_project.rejection_reason
+
+    # The subsequent run still ran to completion: the consumer survived.
+    assert follow_up.status == "succeeded"
+
+
+@pytest.mark.anyio
+async def test_worker_raising_non_timeout_does_not_crash_the_consumer() -> None:
+    """A worker raising a non-TimeoutError error is contained to that run.
+
+    The consumer must survive, a subsequently enqueued run must still run to
+    completion, and stop()/join() must not hang on the errored item.
+    """
+    store = _Store()
+    boom = _seed_run(store)
+    follow_up = _seed_run(store)
+
+    class _RaisingThenCleanPool:
+        """Raises a non-timeout error on the first run, succeeds afterwards."""
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def run_experiment(self, run: ExperimentRun, repo_dir: Path) -> ExperimentOutcome:
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("worker blew up")
+            return ExperimentOutcome(
+                metrics={"accuracy": 0.5}, status="succeeded", artifact_ref="artifacts/ok.log"
+            )
+
+    pool = _RaisingThenCleanPool()
+    queue = _make_queue(store, pool)
+
+    queue.start()
+    await queue.enqueue(boom.id)
+    await queue.enqueue(follow_up.id)
+    await queue.join()
+    await queue.stop()
+
+    assert pool.calls == 2
+    # The subsequent run completed, proving the consumer survived the exception.
+    assert follow_up.status == "succeeded"
+
+
+@pytest.mark.anyio
+async def test_session_commit_raising_does_not_crash_the_consumer() -> None:
+    """A session whose commit raises must not permanently kill the consumer.
+
+    The first run opens a session whose ``commit`` raises; the consumer must
+    contain that error and keep processing a subsequently enqueued run, which
+    opens a healthy session and runs to completion.
+    """
+    store = _Store()
+    bad = _seed_run(store)
+    good = _seed_run(store)
+
+    class _CommitRaisingSession(_FakeSession):
+        async def commit(self) -> None:
+            raise RuntimeError("commit failed")
+
+    class _FlakyFactory:
+        """First produced session raises on commit; later ones are healthy."""
+
+        def __init__(self, store: _Store) -> None:
+            self._store = store
+            self.produced = 0
+
+        def __call__(self):
+            self.produced += 1
+            if self.produced == 1:
+                return _CommitRaisingSession(self._store)
+            return _FakeSession(self._store)
+
+    flaky = _FlakyFactory(store)
+
+    def seam():
+        return flaky
+
+    providers.use_worker_pool(FakeWorkerPool())  # type: ignore[arg-type]
+    queue = ExperimentQueue(session_factory=seam)  # type: ignore[arg-type]
+
+    queue.start()
+    await queue.enqueue(bad.id)
+    await queue.enqueue(good.id)
+    await queue.join()
+    await queue.stop()
+
+    # The second, healthy run completed: the consumer survived the commit error.
+    assert flaky.produced == 2
+    assert good.status == "succeeded"
+
+
+@pytest.mark.anyio
+async def test_timeout_stamps_the_run_terminal_in_addition_to_rejecting() -> None:
+    """A wall-clock timeout stamps the run terminal (failed + finished_at).
+
+    The Project is in ``fixing`` so the transition to ``rejected`` is legal and
+    still happens; additionally the timed-out run must not be left in
+    ``running`` — it is stamped ``failed`` with ``finished_at`` set.
+    """
+    store = _Store()
+    run = _seed_run(store, status="fixing")
+
+    class _HangingPool:
+        async def run_experiment(self, run: ExperimentRun, repo_dir: Path) -> ExperimentOutcome:
+            await asyncio.Event().wait()  # never resolves
+            raise AssertionError  # pragma: no cover
+
+    queue = _make_queue(store, _HangingPool(), wallclock_seconds=0.01)
+
+    queue.start()
+    await queue.enqueue(run.id)
+    await queue.join()
+    await queue.stop()
+
+    # The timed-out run is stamped terminal, not left stuck in ``running``.
+    assert run.status == "failed"
+    assert run.finished_at is not None
+    # And the ``fixing`` Project still legally reached ``rejected`` (existing behavior).
+    project = store.projects[store.experiments[run.experiment_id].project_id]
+    assert project.status == "rejected"
+    assert project.rejection_reason is not None
+    assert "wall-clock cap" in project.rejection_reason
+
+
+@pytest.mark.anyio
 async def test_runs_execute_strictly_sequentially() -> None:
     store = _Store()
     runs = [_seed_run(store) for _ in range(4)]

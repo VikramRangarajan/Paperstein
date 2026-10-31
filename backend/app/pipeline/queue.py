@@ -32,6 +32,7 @@ fake session factory there to drive it without Postgres.
 """
 
 import asyncio
+import logging
 from collections.abc import Callable
 from pathlib import Path
 from uuid import UUID
@@ -42,7 +43,9 @@ from app import db
 from app.models import Experiment, ExperimentRun, Project, utc_now
 from app.pipeline.containers import ExperimentOutcome
 from app.pipeline.providers import get_worker_pool
-from app.pipeline.status import advance_status
+from app.pipeline.status import advance_status, is_legal_transition
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_EXPERIMENT_WALLCLOCK_SECONDS: float = 3600.0
 """Default per-experiment wall-clock cap in seconds (1 hour).
@@ -151,12 +154,27 @@ class ExperimentQueue:
         Runs forever: each iteration dequeues one run id, executes it under the
         lock (so no two runs overlap), and marks the queue item done even if the
         run raised, so :meth:`join` can never hang on a failed item.
+
+        A single bad run must never take down the whole consumer: any
+        :class:`Exception` from ``_run_one`` (a worker raising a non-timeout
+        error, a DB/commit failure, an illegal-transition bug, ...) is caught,
+        logged, and swallowed so the next run still processes. Catching
+        :class:`Exception` deliberately excludes :class:`asyncio.CancelledError`
+        (a :class:`BaseException` on Python 3.14) so :meth:`stop`'s cancel still
+        unwinds the task. The ``finally`` always calls ``task_done`` so
+        :meth:`join` (and thus :meth:`stop`) can never hang on an errored item.
         """
         while True:
             run_id = await self._queue.get()
             try:
                 async with self._lock:
                     await self._run_one(run_id)
+            except Exception:
+                # Contain the failure to this run; keep the single consumer
+                # alive so subsequent runs still process and shutdown cannot
+                # hang on an undrained queue. CancelledError is not an
+                # Exception, so stop()'s cancel still propagates.
+                logger.exception("Experiment run %s failed in the consumer", run_id)
             finally:
                 self._queue.task_done()
 
@@ -188,6 +206,14 @@ class ExperimentQueue:
                     timeout=self.wallclock_seconds,
                 )
             except TimeoutError:
+                # The worker never returned an outcome, so stamp the run's own
+                # terminal state here (empty metrics, no artifact) so a
+                # timed-out run is not left stuck in ``running`` — consistent
+                # with the cap-exceeded path that persists the outcome first.
+                run.status = "failed"
+                run.finished_at = utc_now()
+                session.add(run)
+                await session.commit()
                 await self._reject(
                     run,
                     session,
@@ -229,11 +255,22 @@ class ExperimentQueue:
     async def _reject(self, run: ExperimentRun, session: AsyncSession, *, reason: str) -> None:
         """Move the Project owning ``run`` to ``rejected`` with ``reason`` (Req 15.2).
 
-        Resolves the run's Experiment and its owning Project, records the
-        ``rejection_reason``, and performs the status transition through
-        :func:`app.pipeline.status.advance_status` so the legal-transition graph
-        is enforced (a Project in ``fixing`` may legally move to ``rejected``). A
-        run whose Experiment or Project can no longer be resolved is skipped.
+        Resolves the run's Experiment and its owning Project and records the
+        ``rejection_reason`` describing the breach. The ``rejected`` status is a
+        legal successor only of ``analyzing`` and ``fixing`` (see
+        :data:`app.pipeline.status.LEGAL_TRANSITIONS`); a cap/timeout breach can
+        also occur while the Project is in ``verifying`` (a ``fixed``-variant run)
+        or after it has already reached a terminal state (a run finishing late).
+        Calling :func:`advance_status` from those states would raise ``ValueError``
+        and kill the consumer, so the transition is **guarded** by
+        :func:`is_legal_transition`: only transition to ``rejected`` when it is a
+        legal successor of the Project's current status. When it is not, the
+        breach is still recorded by persisting ``rejection_reason`` and
+        committing without changing the status — never an illegal transition and
+        never a mutated-but-uncommitted object. (Routing a verifying-phase breach
+        to ``failed`` is deliberately out of scope here; Task 15 owns verify-loop
+        semantics.) A run whose Experiment or Project can no longer be resolved
+        is skipped.
         """
         experiment = await session.get(Experiment, run.experiment_id)
         if experiment is None:
@@ -242,4 +279,12 @@ class ExperimentQueue:
         if project is None:
             return
         project.rejection_reason = reason
-        await advance_status(project, "rejected", session)
+        if is_legal_transition(project.status, "rejected"):
+            # advance_status validates, mutates, and commits the transition.
+            await advance_status(project, "rejected", session)
+        else:
+            # Transition is illegal from the current status (e.g. ``verifying``
+            # or an already-terminal state). Record the breach reason without an
+            # illegal transition, committing so the outcome stays consistent.
+            session.add(project)
+            await session.commit()
