@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.db import get_database_url
-from app.routes import health, projects, sessions
+from app.routes import feed, health, projects, sessions
 
 
 @asynccontextmanager
@@ -35,6 +35,7 @@ def create_app() -> FastAPI:
     app.include_router(health.router, prefix="/api")
     app.include_router(projects.router, prefix="/api")
     app.include_router(sessions.router, prefix="/api")
+    app.include_router(feed.router, prefix="/api")
     return app
 
 
