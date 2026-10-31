@@ -79,7 +79,11 @@ def _override_membership():
 @pytest.mark.anyio
 async def test_submit_project_without_repo_returns_201(monkeypatch: pytest.MonkeyPatch) -> None:
     launched: list[UUID] = []
-    monkeypatch.setattr(projects, "launch_pipeline", lambda project_id: launched.append(project_id))
+    monkeypatch.setattr(
+        projects,
+        "launch_pipeline",
+        lambda project_id, started_by_user_id: launched.append(project_id),
+    )
     session = _FakeSession()
     app.dependency_overrides[get_session] = _override_session(session)
     app.dependency_overrides[deps.require_team_member] = _override_membership()
@@ -121,7 +125,11 @@ async def test_submit_project_without_repo_returns_201(monkeypatch: pytest.Monke
 @pytest.mark.anyio
 async def test_submit_project_with_repo_returns_201(monkeypatch: pytest.MonkeyPatch) -> None:
     launched: list[UUID] = []
-    monkeypatch.setattr(projects, "launch_pipeline", lambda project_id: launched.append(project_id))
+    monkeypatch.setattr(
+        projects,
+        "launch_pipeline",
+        lambda project_id, started_by_user_id: launched.append(project_id),
+    )
     session = _FakeSession()
     app.dependency_overrides[get_session] = _override_session(session)
     app.dependency_overrides[deps.require_team_member] = _override_membership()
@@ -155,7 +163,7 @@ async def test_submit_project_with_repo_returns_201(monkeypatch: pytest.MonkeyPa
 
 @pytest.mark.anyio
 async def test_submit_project_with_only_repo_returns_201(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(projects, "launch_pipeline", lambda project_id: None)
+    monkeypatch.setattr(projects, "launch_pipeline", lambda project_id, started_by_user_id: None)
     session = _FakeSession()
     app.dependency_overrides[get_session] = _override_session(session)
     app.dependency_overrides[deps.require_team_member] = _override_membership()
@@ -242,7 +250,11 @@ async def test_submit_project_persist_failure_returns_500_and_rolls_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     launched: list[UUID] = []
-    monkeypatch.setattr(projects, "launch_pipeline", lambda project_id: launched.append(project_id))
+    monkeypatch.setattr(
+        projects,
+        "launch_pipeline",
+        lambda project_id, started_by_user_id: launched.append(project_id),
+    )
     session = _FakeSession(commit_error=RuntimeError("database is down"))
     app.dependency_overrides[get_session] = _override_session(session)
     app.dependency_overrides[deps.require_team_member] = _override_membership()

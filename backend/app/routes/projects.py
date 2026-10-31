@@ -194,7 +194,7 @@ async def submit_project(
             detail="Failed to persist the project submission",
         ) from exc
 
-    launch_pipeline(project.id)
+    launch_pipeline(project.id, membership.user_id)
     return ProjectSubmissionResponse(id=project.id, status=project.status)
 
 
