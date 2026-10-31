@@ -17,14 +17,21 @@ Docker services are Task 20, so a provider with no registered override raises
 orchestrator, once built, will register the real implementation at startup.
 """
 
+from __future__ import annotations
+
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from app.pipeline.agent import AgentRunner
 from app.pipeline.containers import ContainerService, WorkerPool
 
+if TYPE_CHECKING:
+    from app.pipeline.queue import ExperimentQueue
+
 _agent_runner: AgentRunner | None = None
 _container_service: ContainerService | None = None
 _worker_pool: WorkerPool | None = None
+_experiment_queue: ExperimentQueue | None = None
 
 
 def _require[SeamT](value: SeamT | None, name: str) -> SeamT:
@@ -63,6 +70,21 @@ def get_worker_pool() -> WorkerPool:
         LookupError: when no pool has been registered (Req 8.2, 8.6).
     """
     return _require(_worker_pool, "worker_pool")
+
+
+def get_experiment_queue() -> ExperimentQueue:
+    """Return the registered :class:`~app.pipeline.queue.ExperimentQueue`.
+
+    The queue is a stateful in-process singleton (a running consumer task), so
+    unlike the other seams it is registered once at app startup by the lifespan
+    (:func:`use_experiment_queue`) rather than reconstructed per access. Tests
+    register a queue bound to a fake session factory before driving the internal
+    route.
+
+    Raises:
+        LookupError: when no queue has been registered (Req 13.1).
+    """
+    return _require(_experiment_queue, "experiment_queue")
 
 
 def use_agent_runner(runner: AgentRunner) -> Callable[[], None]:
@@ -116,13 +138,33 @@ def use_worker_pool(pool: WorkerPool) -> Callable[[], None]:
     return restore
 
 
+def use_experiment_queue(queue: ExperimentQueue) -> Callable[[], None]:
+    """Register ``queue`` as the active ExperimentQueue; return a restore callback.
+
+    Calling the returned callback restores the previously registered queue, so
+    the app lifespan can register the started queue on enter and clear it on
+    exit, and a test can override it and undo the override in teardown (Req
+    13.1).
+    """
+    global _experiment_queue
+    previous = _experiment_queue
+    _experiment_queue = queue
+
+    def restore() -> None:
+        global _experiment_queue
+        _experiment_queue = previous
+
+    return restore
+
+
 def reset_providers() -> None:
     """Clear every registered provider back to the unregistered state.
 
     After this call each getter raises :class:`LookupError` again. Useful as a
     test-teardown reset so overrides never leak between tests.
     """
-    global _agent_runner, _container_service, _worker_pool
+    global _agent_runner, _container_service, _worker_pool, _experiment_queue
     _agent_runner = None
     _container_service = None
     _worker_pool = None
+    _experiment_queue = None
