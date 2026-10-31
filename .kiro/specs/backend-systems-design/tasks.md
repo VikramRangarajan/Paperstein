@@ -68,7 +68,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       `type RunStatus` as `Literal[...]`; shared UUID4 PK default and UTC `created_at` default
       (≥1s precision) helpers; no `Enum` subclasses
     - _Requirements: 6.6, 6.7_
-  - [ ] 4.2 Implement identity and ownership entities
+  - [x] 4.2 Implement identity and ownership entities
     - `User` (`id`/`uid`, `name`, `auth_reference`, `created_at`), `Team`, `Membership`
       (`user_id`, `team_id`, `role: Role` stored as `str`, unique `(user_id, team_id)`)
     - _Requirements: 6.4, 9.1, 10.1, 10.2_
