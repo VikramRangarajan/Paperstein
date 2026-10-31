@@ -223,7 +223,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     - **Validates: Requirements 4.1, 4.2**
 
 - [ ] 15. Pipeline orchestrator
-  - [ ] 15.1 Implement `app/pipeline/orchestrator.py` driving the DAG
+  - [x] 15.1 Implement `app/pipeline/orchestrator.py` driving the DAG
     - Background `asyncio` task: `submitted → analyzing` (fail before invoking the agent when
       `KIRO_API_KEY` is absent/empty), invoke `AgentRunner`, persist `Analysis_Result` and one
       `Experiment` per declared experiment with `config_found`; `analyzing → forking`; persist the
