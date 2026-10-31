@@ -155,7 +155,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       repo-url / fix-records / error / rejection-reason shapes; `400`/`404`/`403`; empty list
     - _Requirements: 1.3, 1.4, 1.5, 5.3, 5.4, 5.5, 5.6, 5.7, 5.8, 11.3_
 
-- [ ] 9. Agent session and feed routes
+- [x] 9. Agent session and feed routes
   - [x] 9.1 Implement `GET /api/sessions/{session_id}`
     - Return the `AgentSession` only when the acting user is a member of the session's owning
       team, else `403`
@@ -172,7 +172,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     - `403` non-member session read; empty feed with no public projects
     - _Requirements: 18.3, 20.5_
 
-- [ ] 10. Internal per-project experiment-submission route
+- [x] 10. Internal per-project experiment-submission route
   - [x] 10.1 Implement `POST /api/internal/experiments`
     - Gate by the per-project agent token minted at container launch; enqueue only
       `ExperimentRun`s for Experiments already declared for that specific project; `403` on
@@ -183,7 +183,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       experiment → `403`
     - _Requirements: 17.3, 17.4_
 
-- [ ] 11. Checkpoint - routes and data layer
+- [x] 11. Checkpoint - routes and data layer
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 12. Verification comparison
