@@ -93,10 +93,10 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       `embedding: Vector` pgvector column), `KB_Edge` (`knowledge_base_id`, `src_node_id`,
       `dst_node_id`, `relationship` as `str`, `weight`)
     - _Requirements: 6.4, 14.1, 14.2, 14.4_
-  - [ ]* 4.6 Write property test for persist-and-retrieve round trip
+  - [x]* 4.6 Write property test for persist-and-retrieve round trip
     - **Property 6: Persist-and-retrieve round trip; no partial record on failure**
     - **Validates: Requirements 6.4, 6.5, 1.6**
-  - [ ]* 4.7 Write property test for attribution always set
+  - [x]* 4.7 Write property test for attribution always set
     - **Property 7: Attribution is always set**
     - **Validates: Requirements 9.3, 11.1, 13.1**
 
@@ -106,7 +106,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       stub); `require_team_member` (403 when no Membership in `team_id`); `require_team_leader`
       (403 unless the Membership `role` is `leader`); reuse the `get_session` dependency
     - _Requirements: 9.2, 10.4, 11.3, 11.5, 14.6_
-  - [ ]* 5.2 Write property test for private access invariant
+  - [x]* 5.2 Write property test for private access invariant
     - **Property 2: Private access invariant**
     - **Validates: Requirements 11.3, 11.4, 11.5**
   - [x]* 5.3 Write property test for exactly one leader per team
@@ -119,7 +119,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       helper that asserts the target is a legal successor and that `completed`/`failed`/`rejected`
       are absorbing; persist the transition via the session
     - _Requirements: 2.1, 3.1, 4.1, 4.4_
-  - [ ]* 6.2 Write property test for legal-transition-only status advances
+  - [x]* 6.2 Write property test for legal-transition-only status advances
     - **Property 1: Project status only advances through legal transitions**
     - **Validates: Requirements 2.1, 3.1, 4.1, 4.4, 4.7**
 
@@ -165,10 +165,10 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       KB holds the project's Paper) descending, `created_at` descending as tiebreaker; exclude
       private; empty feed when no public project
     - _Requirements: 20.1, 20.2, 20.3, 20.4, 20.5_
-  - [ ]* 9.3 Write property test for the home feed ranking
+  - [x]* 9.3 Write property test for the home feed ranking
     - **Property 4: Home feed is exactly the public projects in rank order**
     - **Validates: Requirements 15.1, 15.2, 15.3, 15.4**
-  - [ ]* 9.4 Write unit tests for session access and empty feed
+  - [x]* 9.4 Write unit tests for session access and empty feed
     - `403` non-member session read; empty feed with no public projects
     - _Requirements: 18.3, 20.5_
 
@@ -191,7 +191,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     - `DEFAULT_RTOL = 0.02`; `reproduced(metrics_fixed, metrics_baseline, rtol)` returns true iff
       every compared metric satisfies `abs(fixed - baseline) <= rtol * abs(baseline)`
     - _Requirements: 14.2_
-  - [ ]* 12.2 Write property test for the reproduced flag
+  - [x]* 12.2 Write property test for the reproduced flag
     - **Property 5: Reproduced flag matches the per-metric relative-tolerance comparison**
     - **Validates: Requirements 4.4**
 
@@ -218,7 +218,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       bound each run by the configurable per-experiment wall-clock cap (default 3600s) and memory
       ceiling; exceeding either moves the Project to `rejected` with a `rejection_reason`
     - _Requirements: 13.2, 13.4, 15.2_
-  - [ ]* 14.3 Write property test for strictly sequential execution
+  - [x]* 14.3 Write property test for strictly sequential execution
     - **Property 8: Experiments execute strictly sequentially**
     - **Validates: Requirements 4.1, 4.2**
 
@@ -245,7 +245,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       re-run, bounded by a configured max retry count; `verifying → completed` when all within
       tolerance or retries exhausted without an unrecoverable error
     - _Requirements: 13.1, 14.1, 14.2, 14.3, 14.4_
-  - [ ]* 15.4 Write unit tests for orchestrator failure and rejection paths
+  - [x]* 15.4 Write unit tests for orchestrator failure and rejection paths
     - Missing `KIRO_API_KEY` → `failed` before agent runs; missing `GITHUB_TOKEN` → `failed` at
       acquisition; agent-budget timeout → `failed`; malformed analysis persists no
       `Analysis_Result`; fix failure retains `Fix_Record`s; GPU/too-heavy → `rejected`; worker
@@ -259,7 +259,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       `rejected` — `rejected_for_resources` with the `rejection_reason`; surfaced via
       `GET /api/projects/{project_id}`
     - _Requirements: 16.1, 16.2, 16.3, 16.4_
-  - [ ]* 16.2 Write unit tests for report contents across terminal states
+  - [x]* 16.2 Write unit tests for report contents across terminal states
     - `completed` report lists reproduced/not-reproduced and repo URL; `rejected` report records
       rejected-for-resources + reason
     - _Requirements: 16.2, 16.3_
@@ -273,7 +273,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       completed run and for a run that ends in `rejected`
     - _Requirements: 1.1, 5.1, 16.1, 16.4_
 
-- [ ] 19. Knowledge Base (LOW PRIORITY — late)
+- [x] 19. Knowledge Base (LOW PRIORITY — late)
   - [x] 19.1 Implement `app/embeddings.py` `EmbeddingService` + `EdgeBuilder` seams
     - `EmbeddingService.embed` (provider/model from env, optional `LLM_API_KEY`); `EdgeBuilder`
       computing candidate edges by authors, keywords, and/or semantic embedding similarity; add a
@@ -304,7 +304,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       (→ `rejected` on breach); `teardown` in a `finally`
     - _Requirements: 8.2, 13.4, 15.2_
 
-- [ ] 21. Final checkpoint - full suite green at 100% coverage
+- [x] 21. Final checkpoint - full suite green at 100% coverage
   - Ensure all tests pass, ask the user if questions arise.
 
 ## Notes
