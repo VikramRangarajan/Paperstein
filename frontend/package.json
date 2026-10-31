@@ -1,0 +1,21 @@
+{
+  "name": "paperstein-frontend",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "format": "biome format --write .",
+    "lint": "biome check .",
+    "test": "bun test --coverage"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.4",
+    "@happy-dom/global-registrator": "^21.0.4",
+    "@types/bun": "1.4.4",
+    "typescript": "5.9.3",
+    "vite": "7.3.7"
+  }
+}
