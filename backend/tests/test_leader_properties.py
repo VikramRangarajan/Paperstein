@@ -61,9 +61,10 @@ from tests.fake_session import FakeResult, filter_rows
 # Input strategies
 # ---------------------------------------------------------------------------
 # A Team ``name`` is a non-empty string. Exercise Unicode and the lower length
-# boundary, excluding only NUL (not a realistic name and awkward over HTTP).
+# boundary, excluding NUL and surrogate codepoints: the value is JSON-encoded
+# as UTF-8 over HTTP, which cannot encode lone surrogates.
 _name_strategy = st.text(
-    alphabet=st.characters(blacklist_characters="\x00"),
+    alphabet=st.characters(blacklist_characters="\x00", blacklist_categories=("Cs",)),
     min_size=1,
     max_size=64,
 )
