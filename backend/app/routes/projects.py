@@ -61,6 +61,10 @@ from app.db import get_session
 from app.deps import get_current_user, require_team_member
 from app.knowledge import add_paper_to_kb, get_team_knowledge_base
 from app.models import (
+    AgentSession,
+    Analysis_Result,
+    Experiment,
+    ExperimentRun,
     Fix_Record,
     Membership,
     Paper,
@@ -69,6 +73,7 @@ from app.models import (
     Report,
     Repository_Reference,
     User,
+    Visibility,
 )
 from app.pipeline.launch import launch_pipeline
 
@@ -472,3 +477,130 @@ async def list_team_projects(
         ProjectSummaryResponse(id=project.id, name=project.name, status=project.status)
         for project in result.scalars().all()
     ]
+
+
+async def _load_project_for_leader(session: AsyncSession, project_id: str, user: User) -> Project:
+    """Load a Project and require the acting User to lead its owning Team.
+
+    Shared by the project update and delete routes, which are keyed by project
+    id (the owning team is not in the path). Resolves the Project, then the
+    acting User's Membership in its Team, and enforces the ``leader`` role.
+
+    Raises:
+        HTTPException: ``400`` on a malformed id, ``404`` on an unknown Project,
+            ``403`` when the acting User is not the owning Team's leader.
+    """
+    parsed_id = _parse_project_id(project_id)
+    result = await session.execute(select(Project).where(Project.id == parsed_id))
+    project = result.scalars().first()
+    if project is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+    membership_result = await session.execute(
+        select(Membership).where(
+            Membership.user_id == user.id, Membership.team_id == project.team_id
+        )
+    )
+    membership = membership_result.scalars().first()
+    if membership is None or membership.role != "leader":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the owning team's leader may modify this project",
+        )
+    return project
+
+
+class ProjectUpdateRequest(BaseModel):
+    """Body of a project update: an optional new ``name`` and/or ``visibility``.
+
+    Both fields are optional so a caller can change either independently, but at
+    least one must be supplied, else the request is a no-op and rejected ``422``.
+    """
+
+    name: Annotated[str, Field(min_length=1, max_length=200)] | None = None
+    visibility: Visibility | None = None
+
+    @model_validator(mode="after")
+    def _require_at_least_one(self) -> ProjectUpdateRequest:
+        if self.name is None and self.visibility is None:
+            raise ValueError("at least one of name or visibility is required")
+        return self
+
+
+@router.patch("/projects/{project_id}")
+async def update_project(
+    project_id: str,
+    payload: ProjectUpdateRequest,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> ProjectSummaryResponse:
+    """Update a Project's ``name`` and/or ``visibility`` (owning-team leader only).
+
+    Raises:
+        HTTPException: ``400`` malformed id, ``404`` unknown Project, ``403``
+            non-leader, ``422`` when neither field is supplied, ``500`` on a
+            persistence failure (rolled back).
+    """
+    project = await _load_project_for_leader(session, project_id, user)
+    if payload.name is not None:
+        project.name = payload.name
+    if payload.visibility is not None:
+        project.visibility = payload.visibility
+    try:
+        session.add(project)
+        await session.commit()
+    except Exception as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to update the project",
+        ) from exc
+    return ProjectSummaryResponse(id=project.id, name=project.name, status=project.status)
+
+
+async def _delete_project_rows(
+    session: AsyncSession, model: type, column: object, pid: UUID
+) -> None:
+    """Delete every ``model`` row whose ``column`` equals ``pid`` (one by one)."""
+    result = await session.execute(select(model).where(column == pid))
+    for row in result.scalars().all():
+        await session.delete(row)
+
+
+@router.delete("/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_project(
+    project_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> None:
+    """Delete a Project and its owned rows (owning-team leader only).
+
+    Cascades to the Project's analyses, fix records, report, agent sessions, and
+    experiments (with their runs), leaf-first, since the schema has no SQL
+    cascade. The Project's Paper is team/project-agnostic and left in place.
+
+    Raises:
+        HTTPException: ``400`` malformed id, ``404`` unknown Project, ``403``
+            non-leader, ``500`` on a persistence failure (rolled back).
+    """
+    project = await _load_project_for_leader(session, project_id, user)
+    try:
+        experiment_result = await session.execute(
+            select(Experiment.id).where(Experiment.project_id == project.id)
+        )
+        for experiment_id in list(experiment_result.scalars().all()):
+            await _delete_project_rows(
+                session, ExperimentRun, ExperimentRun.experiment_id, experiment_id
+            )
+            await _delete_project_rows(session, Experiment, Experiment.id, experiment_id)
+        await _delete_project_rows(session, Analysis_Result, Analysis_Result.project_id, project.id)
+        await _delete_project_rows(session, Fix_Record, Fix_Record.project_id, project.id)
+        await _delete_project_rows(session, Report, Report.project_id, project.id)
+        await _delete_project_rows(session, AgentSession, AgentSession.project_id, project.id)
+        await session.delete(project)
+        await session.commit()
+    except Exception as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to delete the project",
+        ) from exc
