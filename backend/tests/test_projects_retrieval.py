@@ -163,6 +163,7 @@ async def test_get_project_completed_with_fix_records() -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["id"] == str(_PROJECT_ID)
+    assert body["name"] == "demo"
     assert body["status"] == "completed"
     assert body["repo_url"] == "https://github.com/octocat/Hello-World"
     assert body["error_message"] is None

@@ -96,14 +96,17 @@ type GitHubRepoUrl = Annotated[HttpUrl, AfterValidator(_require_github_repo_url)
 class ProjectSubmissionRequest(BaseModel):
     """Body of a project-submission request.
 
-    ``source_ref`` is the opaque paper source reference, constrained to 1–2048
-    characters (Req 1.1). ``repository_url`` is the optional GitHub repository
-    that accompanies the paper, validated against
+    ``name`` is the human-readable project name shown in listings, a non-empty
+    string of at most 200 characters. ``source_ref`` is the opaque paper source
+    reference, constrained to 1–2048 characters (Req 1.1). ``repository_url`` is
+    the optional GitHub repository that accompanies the paper, validated against
     ``https://github.com/{owner}/{name}`` by the :data:`GitHubRepoUrl` type
-    (Req 1.2, 1.5). At least one of the two must be supplied; a request omitting
-    both is rejected with ``422`` before the handler runs (Req 1.4).
+    (Req 1.2, 1.5). At least one of ``source_ref``/``repository_url`` must be
+    supplied; a request omitting both is rejected with ``422`` before the
+    handler runs (Req 1.4).
     """
 
+    name: Annotated[str, Field(min_length=1, max_length=200)]
     source_ref: Annotated[str, Field(min_length=1, max_length=2048)] | None = None
     repository_url: GitHubRepoUrl | None = None
 
@@ -190,7 +193,7 @@ async def submit_project(
 
     paper = Paper(source_ref=payload.source_ref or "")
     project = Project(
-        name=payload.source_ref or str(payload.repository_url),
+        name=payload.name,
         team_id=team_id,
         paper_id=paper.id,
         created_by_user_id=membership.user_id,
@@ -269,6 +272,7 @@ class ProjectDetailResponse(BaseModel):
     """
 
     id: UUID
+    name: str
     status: ProjectStatus
     repository_reference: RepositoryReferenceResponse | None
     repo_url: str | None
@@ -279,9 +283,10 @@ class ProjectDetailResponse(BaseModel):
 
 
 class ProjectSummaryResponse(BaseModel):
-    """One entry in the team's Project collection: id and status (Req 5.8)."""
+    """One entry in the team's Project collection: id, name, and status (Req 5.8)."""
 
     id: UUID
+    name: str
     status: ProjectStatus
 
 
@@ -418,6 +423,7 @@ async def get_project(
         # the team-private operational diagnostics hidden (Req 11.4).
         return ProjectDetailResponse(
             id=project.id,
+            name=project.name,
             status=project.status,
             repository_reference=repository_reference,
             repo_url=project.repo_url,
@@ -436,6 +442,7 @@ async def get_project(
 
     return ProjectDetailResponse(
         id=project.id,
+        name=project.name,
         status=project.status,
         repository_reference=repository_reference,
         repo_url=project.repo_url,
@@ -462,6 +469,6 @@ async def list_team_projects(
     """
     result = await session.execute(select(Project).where(Project.team_id == team_id))
     return [
-        ProjectSummaryResponse(id=project.id, status=project.status)
+        ProjectSummaryResponse(id=project.id, name=project.name, status=project.status)
         for project in result.scalars().all()
     ]

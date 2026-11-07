@@ -420,6 +420,7 @@ def _submissions(draw: st.DrawFn) -> dict[str, str]:
     path too.
     """
     body: dict[str, str] = {
+        "name": "Prop6 Project",
         "source_ref": draw(
             st.text(
                 # Exclude NUL and surrogate codepoints: the body is JSON-encoded
@@ -428,7 +429,7 @@ def _submissions(draw: st.DrawFn) -> dict[str, str]:
                 min_size=1,
                 max_size=64,
             )
-        )
+        ),
     }
     if draw(st.booleans()):
         body["repository_url"] = f"https://github.com/{draw(_segment)}/{draw(_segment)}"
