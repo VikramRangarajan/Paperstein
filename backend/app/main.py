@@ -17,7 +17,7 @@ from app.db import create_tables, get_database_url
 from app.embeddings import HashingEmbeddingService, SemanticEdgeBuilder
 from app.pipeline.providers import use_edge_builder, use_embedding_service, use_experiment_queue
 from app.pipeline.queue import ExperimentQueue
-from app.routes import feed, health, internal, knowledge, me, projects, sessions, teams
+from app.routes import auth, feed, health, internal, knowledge, me, projects, sessions, teams
 from app.security import get_jwt_secret
 
 
@@ -60,6 +60,7 @@ def create_app() -> FastAPI:
     """Build the FastAPI application with routers mounted under ``/api``."""
     app = FastAPI(title="Paperstein", lifespan=lifespan)
     app.include_router(health.router, prefix="/api")
+    app.include_router(auth.router, prefix="/api")
     app.include_router(me.router, prefix="/api")
     app.include_router(projects.router, prefix="/api")
     app.include_router(sessions.router, prefix="/api")
