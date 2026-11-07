@@ -78,7 +78,7 @@ def _override_current_user():
     """Build a ``get_current_user`` override yielding the acting User."""
 
     async def _dependency() -> User:
-        return User(id=_USER_ID, name="Ada", auth_reference="ref")
+        return User(id=_USER_ID, name="Ada", username="ada", password_hash="h")
 
     return _dependency
 

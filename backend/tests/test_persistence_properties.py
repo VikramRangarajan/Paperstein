@@ -136,7 +136,7 @@ _embedding = st.lists(
 # ---------------------------------------------------------------------------
 @st.composite
 def _users(draw: st.DrawFn) -> User:
-    return User(name=draw(_text), auth_reference=draw(_nonempty_text))
+    return User(name=draw(_text), username=draw(_nonempty_text), password_hash="h")
 
 
 @st.composite

@@ -13,14 +13,22 @@ from uuid import UUID
 
 import pytest
 from fastapi import HTTPException
+from fastapi.security import HTTPAuthorizationCredentials
 
 from app import deps
 from app.models import Membership, User
+from app.security import create_access_token
+from tests.auth_helpers import make_user
 
 
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
+
+
+def _credentials(token: str) -> HTTPAuthorizationCredentials:
+    """Build the parsed Bearer credentials FastAPI's HTTPBearer would yield."""
+    return HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
 
 
 class _FakeScalarResult:
@@ -60,56 +68,79 @@ class _FakeSession:
 
 
 def _user() -> User:
-    return User(name="Ada", auth_reference="auth-ref-123")
+    return make_user()
 
 
 @pytest.mark.anyio
-async def test_get_current_user_resolves_seeded_user() -> None:
+async def test_get_current_user_resolves_user_from_token() -> None:
     user = _user()
     session = _FakeSession(user)
 
     resolved = await deps.get_current_user(
-        auth_reference="auth-ref-123",
+        credentials=_credentials(create_access_token(user.id)),
         session=session,  # type: ignore[arg-type]
     )
 
     assert resolved is user
-    # The lookup was driven through the session exactly once.
+    # The user was looked up by id exactly once.
     assert len(session.statements) == 1
 
 
 @pytest.mark.anyio
-async def test_get_current_user_unknown_reference_raises_401() -> None:
-    session = _FakeSession(None)
+async def test_get_current_user_missing_credentials_raises_401() -> None:
+    session = _FakeSession(_user())
 
     with pytest.raises(HTTPException) as excinfo:
-        await deps.get_current_user(
-            auth_reference="missing",
-            session=session,  # type: ignore[arg-type]
-        )
+        await deps.get_current_user(credentials=None, session=session)  # type: ignore[arg-type]
 
     assert excinfo.value.status_code == 401
-    assert excinfo.value.detail == "Unknown auth reference"
+    # No lookup runs when there is no token.
+    assert session.statements == []
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("blank", ["", "   ", "\t\n"])
-async def test_get_current_user_blank_reference_raises_401(blank: str) -> None:
-    # A present-but-blank header must never resolve a User: the guard rejects it
-    # with a 401 before any lookup runs, so the session is never queried even
-    # though it holds a seeded User.
+async def test_get_current_user_blank_token_raises_401(blank: str) -> None:
     session = _FakeSession(_user())
 
     with pytest.raises(HTTPException) as excinfo:
         await deps.get_current_user(
-            auth_reference=blank,
+            credentials=_credentials(blank),
             session=session,  # type: ignore[arg-type]
         )
 
     assert excinfo.value.status_code == 401
-    assert excinfo.value.detail == "Unknown auth reference"
-    # The blank reference short-circuits before the DB lookup.
     assert session.statements == []
+
+
+@pytest.mark.anyio
+async def test_get_current_user_invalid_token_raises_401() -> None:
+    session = _FakeSession(_user())
+
+    with pytest.raises(HTTPException) as excinfo:
+        await deps.get_current_user(
+            credentials=_credentials("not-a-real-jwt"),
+            session=session,  # type: ignore[arg-type]
+        )
+
+    assert excinfo.value.status_code == 401
+    # The token never decodes, so no lookup runs.
+    assert session.statements == []
+
+
+@pytest.mark.anyio
+async def test_get_current_user_valid_token_unknown_user_raises_401() -> None:
+    # A well-signed token whose user no longer exists must still 401.
+    session = _FakeSession(None)
+
+    with pytest.raises(HTTPException) as excinfo:
+        await deps.get_current_user(
+            credentials=_credentials(create_access_token(UUID(int=9))),
+            session=session,  # type: ignore[arg-type]
+        )
+
+    assert excinfo.value.status_code == 401
+    assert len(session.statements) == 1
 
 
 @pytest.mark.anyio

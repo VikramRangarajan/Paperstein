@@ -71,23 +71,23 @@ def test_utc_now_tracks_the_clock() -> None:
 
 
 def test_user_defaults_fire_on_construction() -> None:
-    user = models.User(name="Ada", auth_reference="auth-ref-123")
+    user = models.User(name="Ada", username="ada", password_hash="hashed")
     # The id/created_at defaults fire via default_factory, no database needed.
     assert user.id.version == 4
     assert user.created_at.tzinfo is not None
     assert user.created_at.microsecond == 0
     assert user.name == "Ada"
-    assert user.auth_reference == "auth-ref-123"
+    assert user.username == "ada"
 
 
 def test_user_table_columns_and_constraints() -> None:
     table = _table("user")
     assert table.name == "user"
-    assert set(table.c.keys()) == {"id", "name", "auth_reference", "created_at"}
+    assert set(table.c.keys()) == {"id", "name", "username", "password_hash", "created_at"}
     assert table.c.id.primary_key
-    # auth_reference is unique and indexed so the opaque reference resolves one User.
-    assert table.c.auth_reference.unique
-    assert table.c.auth_reference.index
+    # username is unique and indexed so a login resolves exactly one User.
+    assert table.c.username.unique
+    assert table.c.username.index
 
 
 def test_team_defaults_fire_on_construction() -> None:
@@ -149,7 +149,7 @@ def test_membership_unique_user_team_constraint() -> None:
 
 def test_entities_use_uuid_primary_keys() -> None:
     # Every identity entity keys on a freshly generated UUID4 primary key.
-    user = models.User(name="n", auth_reference="r")
+    user = models.User(name="n", username="r", password_hash="h")
     team = models.Team(name="t")
     membership = models.Membership(user_id=user.id, team_id=team.id)
     for identifier in (user.id, team.id, membership.id):

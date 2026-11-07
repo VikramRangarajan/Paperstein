@@ -1,11 +1,10 @@
 """FastAPI dependencies: current-user resolution and team-scope guards.
 
-Authentication is opaque for this project (Req 9.2): a :class:`~app.models.User`
-carries an external ``auth_reference`` whose internal structure the backend does
-not model, and no auth provider, token, or session is modeled. The
-:func:`get_current_user` dependency is the demo stub that resolves the opaque
-``X-Auth-Reference`` request header to the single seeded User whose
-``auth_reference`` matches; real authentication is a future extension.
+Authentication is a bearer JWT: a client logs in (``POST /api/sessions``) to get
+an access token and sends it as ``Authorization: Bearer <token>`` on every
+authenticated request. :func:`get_current_user` decodes and verifies the token
+(:mod:`app.security`), loads the :class:`~app.models.User` it identifies, and
+rejects anything invalid with a uniform ``401``.
 
 Team-scoped resources live under ``/api/teams/{team_id}/...`` and pass through
 :func:`require_team_member` (any Membership in the team) or
@@ -19,44 +18,49 @@ the User without requiring a Membership and therefore do not use these guards.
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Depends, HTTPException, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from app.db import get_session
 from app.models import Membership, User
+from app.security import decode_token
+
+# auto_error=False so a missing/blank Authorization header reaches our code and
+# is rejected as a uniform 401, rather than FastAPI's default 403.
+_bearer = HTTPBearer(auto_error=False)
+
+_UNAUTHORIZED = HTTPException(
+    status_code=status.HTTP_401_UNAUTHORIZED,
+    detail="Not authenticated",
+    headers={"WWW-Authenticate": "Bearer"},
+)
 
 
 async def get_current_user(
-    auth_reference: Annotated[str, Header(alias="X-Auth-Reference")],
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> User:
-    """Resolve the opaque ``X-Auth-Reference`` header to the seeded User.
+    """Resolve the ``Authorization: Bearer <token>`` JWT to its User.
 
-    This is the demo authentication stub (Req 9.2): the header value is treated
-    as an opaque auth reference and matched against :attr:`User.auth_reference`,
-    which is unique, so it resolves at most one User. FastAPI itself returns a
-    ``422`` when the header is absent; a header that resolves to no User yields a
-    ``401``. A present-but-blank header (empty or whitespace-only) passes
-    FastAPI's required-header check, so it is rejected explicitly as a ``401``
-    before any lookup runs, so a blank reference can never resolve a User.
+    Rejects a missing/blank header, a token that fails signature/expiry
+    verification, or a token whose user no longer exists — all with the same
+    ``401`` so nothing is leaked about which check failed.
 
     Raises:
-        HTTPException: ``401`` when the ``auth_reference`` is blank or no User
-            has the given ``auth_reference``.
+        HTTPException: ``401`` when the token is absent, invalid/expired, or
+            identifies no User.
     """
-    if not auth_reference.strip():
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Unknown auth reference",
-        )
-    result = await session.execute(select(User).where(User.auth_reference == auth_reference))
+    if credentials is None or not credentials.credentials.strip():
+        raise _UNAUTHORIZED
+    user_id = decode_token(credentials.credentials)
+    if user_id is None:
+        raise _UNAUTHORIZED
+    result = await session.execute(select(User).where(User.id == user_id))
     user = result.scalars().first()
     if user is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Unknown auth reference",
-        )
+        raise _UNAUTHORIZED
     return user
 
 

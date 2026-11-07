@@ -60,9 +60,11 @@ from hypothesis import strategies as st
 from app import db
 from app.db import get_session
 from app.main import app
-from app.models import Knowledge_Base, Membership, Team, User
+from app.models import Knowledge_Base, Membership, Team
 from app.pipeline import launch, providers
 from app.pipeline.queue import ExperimentQueue
+from app.security import create_access_token
+from tests.auth_helpers import bearer, make_user
 from tests.e2e_support import FakeSession, FakeSessionFactory, Store
 from tests.fakes import FakeAgentRunner, FakeEdgeBuilder, FakeEmbeddingService, FakeWorkerPool
 
@@ -125,19 +127,18 @@ def _submissions(draw: st.DrawFn) -> dict[str, str]:
 _GITHUB_URL_PATTERN = re.compile(r"^https://github\.com/[^/?#]+/[^/?#]+$")
 
 
-def _seed_members(store: Store, count: int) -> list[tuple[UUID, UUID, str]]:
+def _seed_members(store: Store, count: int) -> list[tuple[UUID, UUID]]:
     """Seed ``count`` distinct member Users, each on their own Team.
 
-    Returns a list of ``(team_id, user_id, auth_reference)`` triples. Each User
-    has a Membership in its Team so the real member guard authorises a submission
-    made with that User's ``auth_reference`` header. Seeding several members lets
-    an example attribute its submission to any one of them, varying the acting
-    User across generated cases.
+    Returns a list of ``(team_id, user_id)`` pairs. Each User has a Membership in
+    its Team so the real member guard authorises a submission made with that
+    User's bearer token. Seeding several members lets an example attribute its
+    submission to any one of them, varying the acting User across generated
+    cases.
     """
-    seeded: list[tuple[UUID, UUID, str]] = []
+    seeded: list[tuple[UUID, UUID]] = []
     for index in range(count):
-        auth_reference = f"auth-ref-prop7-{index}"
-        user = User(name=f"Member {index}", auth_reference=auth_reference)
+        user = make_user(name=f"Member {index}", username=f"prop7-{index}")
         team = Team(name=f"Team {index}")
         membership = Membership(user_id=user.id, team_id=team.id, role="member")
         knowledge_base = Knowledge_Base(team_id=team.id)
@@ -147,7 +148,7 @@ def _seed_members(store: Store, count: int) -> list[tuple[UUID, UUID, str]]:
         # Every API-created Team owns one KB; seed it so the submission auto-add
         # resolves the Team KB and stages the KB_Node through the real path.
         store.knowledge_bases[knowledge_base.id] = knowledge_base
-        seeded.append((team.id, user.id, auth_reference))
+        seeded.append((team.id, user.id))
     return seeded
 
 
@@ -255,8 +256,8 @@ def test_property7_attribution_is_always_set(
         members = _seed_members(store, member_count)
         # Pick one seeded member to act; the generated index is clamped to the
         # seeded range so any valid member can be the acting User.
-        team_id, acting_user_id, auth_reference = members[member_pick % len(members)]
-        headers = {"X-Auth-Reference": auth_reference}
+        team_id, acting_user_id = members[member_pick % len(members)]
+        headers = bearer(create_access_token(acting_user_id))
 
         async with _harness(store) as queue:
             async with _client() as client:

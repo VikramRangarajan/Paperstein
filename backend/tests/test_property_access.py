@@ -83,6 +83,8 @@ from app.models import (
 )
 from app.pipeline.providers import reset_providers, use_edge_builder, use_embedding_service
 from app.routes import projects
+from app.security import create_access_token
+from tests.auth_helpers import bearer, make_user
 from tests.e2e_support import FakeSession, FakeSessionFactory, Store
 from tests.fakes import FakeEdgeBuilder, FakeEmbeddingService
 
@@ -104,12 +106,11 @@ def _seed_store(
     ``is_member`` the acting User is given a Membership in the owning Team with
     the generated ``role``; otherwise no Membership row exists, so the real
     predicate-aware Membership lookup resolves nothing and the production guards
-    see a genuine non-member. Returns ``(store, project_id, auth_reference)``.
+    see a genuine non-member. Returns ``(store, project_id, token)``.
     """
     store = Store()
 
-    auth_reference = f"auth-{uuid4()}"
-    user = _seed_user(store, "Actor", auth_reference)
+    user = _seed_user(store, "Actor", f"actor-{uuid4()}")
     team_id = uuid4()
     paper_id = uuid4()
     repo_id = uuid4()
@@ -152,12 +153,12 @@ def _seed_store(
         membership = Membership(user_id=user.id, team_id=team_id, role=role)
         store.memberships[membership.id] = membership
 
-    return store, project.id, auth_reference
+    return store, project.id, create_access_token(user.id)
 
 
-def _seed_user(store: Store, name: str, auth_reference: str) -> User:
+def _seed_user(store: Store, name: str, username: str) -> User:
     """Seed a User into ``store`` and return it."""
-    user = User(name=name, auth_reference=auth_reference)
+    user = make_user(name=name, username=username)
     store.users[user.id] = user
     return user
 
@@ -212,14 +213,12 @@ def test_property2_access_invariant(visibility: Visibility, is_member: bool, rol
       ``GET /api/teams/{team_id}/projects`` listing): ``200``/``201`` iff member,
       ``403`` otherwise, independent of the Project's visibility.
     """
-    store, project_id, auth_reference = _seed_store(
-        visibility=visibility, is_member=is_member, role=role
-    )
+    store, project_id, token = _seed_store(visibility=visibility, is_member=is_member, role=role)
     original_factory = db.get_session_factory
     original_launch = projects.launch_pipeline
     _install_store(store)
 
-    headers = {"X-Auth-Reference": auth_reference}
+    headers = bearer(token)
     team_id = store.projects[project_id].team_id
 
     async def _drive() -> None:

@@ -70,17 +70,19 @@ def utc_now() -> datetime:
 class User(SQLModel, table=True):
     """A persisted actor: the unit of attribution, never of ownership.
 
-    A User carries a UUID4 primary key (its ``uid``), a display ``name``, and an
-    opaque external ``auth_reference`` whose internal structure the backend does
-    not model. A single User may hold :class:`Membership` in many Teams, so the
-    identity lives here while access is decided per Team on the Membership.
+    A User carries a UUID4 primary key (its ``uid``), a display ``name``, a
+    unique ``username`` used to log in, and a bcrypt ``password_hash`` (never the
+    plaintext, and never serialized to a client). A single User may hold
+    :class:`Membership` in many Teams, so the identity lives here while access is
+    decided per Team on the Membership.
 
     SQLModel derives the ``user`` table name from the class name.
     """
 
     id: UUID = Field(default_factory=uuid_pk, primary_key=True)
     name: str
-    auth_reference: str = Field(index=True, unique=True, min_length=1)
+    username: str = Field(index=True, unique=True, min_length=1)
+    password_hash: str
     created_at: datetime = Field(default_factory=utc_now)
 
 
