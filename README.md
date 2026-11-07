@@ -18,3 +18,19 @@ that lives.
   Postgres `db` service).
 
 See `.kiro/steering/` for the full project context, standards, and workflow.
+
+## Running locally with Docker
+
+```bash
+cp .env.example .env        # then fill in LLM_API_KEY, KIRO_API_KEY, GITHUB_TOKEN
+docker compose up --build
+```
+
+| Service    | URL                               | Notes                                  |
+| ---------- | --------------------------------- | -------------------------------------- |
+| `frontend` | http://localhost:8080             | nginx; proxies `/api/*` to the backend |
+| `backend`  | http://localhost:8000/docs        | FastAPI OpenAPI docs                   |
+| `db`       | `postgresql://localhost:5432`     | Postgres 17 + pgvector, named volume   |
+
+Postgres data lives in the `db-data` volume. Scripts in `db/init/` run only when
+that volume is first created; run `docker compose down -v` to reset the database.
