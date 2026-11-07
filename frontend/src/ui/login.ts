@@ -1,76 +1,117 @@
 /**
- * The login view: resolve an `X-Auth-Reference` into a signed-in user.
+ * The signed-out view: log in with a username/password, or sign up.
  *
- * There is no sign-up and no password — the backend only recognizes seeded
- * references. So login offers one-click buttons for the seeded demo users plus
- * a free-text field for any reference, and validates the choice with
- * `GET /api/me`. A reference the backend rejects (401) shows an inline error
- * instead of letting every later call fail. On success the {@link SessionStore}
- * records the user and the app swaps to the console.
+ * Login (`POST /api/sessions`) returns a bearer token, which is stored in the
+ * {@link SessionStore} along with the user. Sign-up (`POST /api/users`) creates
+ * an account and then logs in with the same credentials, so a new user lands
+ * straight in the console. Backend errors (wrong password, taken username, weak
+ * password) are shown inline.
  */
 
 import { api } from "../api/client.ts";
 import { clear, el } from "./dom.ts";
+import { field } from "./field.ts";
 import { errorMessage } from "./panel.ts";
 import type { SessionStore } from "./session.ts";
 
-/** Seeded demo users (auth reference → display name) for one-click sign-in. */
-export const SEEDED_USERS: ReadonlyArray<{ reference: string; name: string }> = [
-  { reference: "alice", name: "Alice Chen (Vision leader, NLP member)" },
-  { reference: "bob", name: "Bob Okafor (Vision member)" },
-  { reference: "carol", name: "Carol Diaz (NLP leader)" },
-  { reference: "dave", name: "Dave Kim (no team)" },
-];
-
 /**
- * Validate `reference` via `GET /api/me` and sign in on success.
+ * Log in with `username`/`password`, signing the session in on success.
  *
- * Writes an error line into `status` when the reference is blank or rejected.
- * Exported so tests can drive the sign-in path directly.
+ * Exported so tests can drive the login path directly. Writes an error line to
+ * `status` on failure and leaves the session signed out.
  */
-export async function attemptSignIn(
+export async function attemptLogin(
   session: SessionStore,
-  reference: string,
+  username: string,
+  password: string,
   status: HTMLElement,
 ): Promise<void> {
-  const trimmed = reference.trim();
   clear(status);
-  if (trimmed.length === 0) {
-    status.append(el("p", { class: "error" }, ["Enter or pick an auth reference."]));
-    return;
-  }
   try {
-    const user = await api.me(trimmed);
-    session.signIn(trimmed, user);
+    const result = await api.login({ username, password });
+    session.signIn(result.access_token, result.user);
   } catch (error) {
-    status.append(el("p", { class: "error" }, [`Sign-in failed. ${errorMessage(error)}`]));
+    status.append(el("p", { class: "error" }, [`Login failed. ${errorMessage(error)}`]));
   }
 }
 
-/** Build the login screen into a section element. */
+/**
+ * Sign up, then log in with the same credentials.
+ *
+ * On a successful `POST /api/users` the account exists but the client has no
+ * token yet, so this immediately logs in. Any error (taken username, weak
+ * password) is shown inline and the session stays signed out.
+ */
+export async function attemptSignUp(
+  session: SessionStore,
+  name: string,
+  username: string,
+  password: string,
+  status: HTMLElement,
+): Promise<void> {
+  clear(status);
+  try {
+    await api.signUp({ name, username, password });
+    await attemptLogin(session, username, password, status);
+  } catch (error) {
+    status.append(el("p", { class: "error" }, [`Sign-up failed. ${errorMessage(error)}`]));
+  }
+}
+
+/** Build the login form (username + password). */
+function loginForm(session: SessionStore, status: HTMLElement): HTMLElement {
+  const username = field("Username", "alice");
+  const password = field("Password", "");
+  password.input.type = "password";
+
+  const button = el("button", { type: "button" }, ["Log in"]);
+  button.addEventListener("click", () => {
+    void attemptLogin(session, username.input.value, password.input.value, status);
+  });
+
+  return el("section", { class: "panel" }, [
+    el("h2", {}, ["Log in"]),
+    el("p", {}, ["Seeded users: alice, bob, carol, dave (password: paperstein)."]),
+    username.row,
+    password.row,
+    button,
+  ]);
+}
+
+/** Build the sign-up form (name + username + password). */
+function signUpForm(session: SessionStore, status: HTMLElement): HTMLElement {
+  const name = field("Display name", "Ada Lovelace");
+  const username = field("Username", "ada");
+  const password = field("Password (min 8 chars)", "");
+  password.input.type = "password";
+
+  const button = el("button", { type: "button" }, ["Sign up"]);
+  button.addEventListener("click", () => {
+    void attemptSignUp(
+      session,
+      name.input.value,
+      username.input.value,
+      password.input.value,
+      status,
+    );
+  });
+
+  return el("section", { class: "panel" }, [
+    el("h2", {}, ["Sign up"]),
+    name.row,
+    username.row,
+    password.row,
+    button,
+  ]);
+}
+
+/** Build the whole signed-out screen: login and sign-up, sharing a status area. */
 export function buildLogin(session: SessionStore): HTMLElement {
   const status = el("div", { class: "output" });
-
-  const input = el("input", { type: "text", placeholder: "auth reference" });
-  const signInButton = el("button", { type: "button" }, ["Sign in"]);
-  signInButton.addEventListener("click", () => {
-    void attemptSignIn(session, input.value, status);
-  });
-
-  const seededButtons = SEEDED_USERS.map((user) => {
-    const button = el("button", { type: "button", class: "seeded" }, [user.name]);
-    button.addEventListener("click", () => {
-      void attemptSignIn(session, user.reference, status);
-    });
-    return button;
-  });
-
-  return el("section", { class: "panel login" }, [
-    el("h2", {}, ["Sign in"]),
-    el("p", {}, ["Pick a seeded user, or enter any auth reference:"]),
-    el("div", { class: "seeded-users" }, seededButtons),
-    el("label", { class: "field" }, [el("span", {}, ["Auth reference"]), input]),
-    signInButton,
+  return el("main", { class: "app login" }, [
+    el("header", { class: "identity" }, [el("strong", {}, ["Paperstein"])]),
+    loginForm(session, status),
+    signUpForm(session, status),
     status,
   ]);
 }

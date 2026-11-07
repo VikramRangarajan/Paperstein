@@ -41,6 +41,7 @@ export interface TeamCreationResponse {
 
 // POST /api/teams/{team_id}/projects
 export interface ProjectSubmissionRequest {
+  name: string;
   source_ref?: string;
   repository_url?: string;
 }
@@ -72,6 +73,7 @@ export interface ReportResponse {
 }
 export interface ProjectDetailResponse {
   id: UUID;
+  name: string;
   status: ProjectStatus;
   repository_reference: RepositoryReferenceResponse | null;
   repo_url: string | null;
@@ -84,6 +86,7 @@ export interface ProjectDetailResponse {
 // GET /api/teams/{team_id}/projects
 export interface ProjectSummaryResponse {
   id: UUID;
+  name: string;
   status: ProjectStatus;
 }
 
@@ -150,7 +153,25 @@ export interface HealthResponse {
 export interface CurrentUserResponse {
   id: UUID;
   name: string;
-  auth_reference: string;
+  username: string;
+}
+
+// POST /api/users (sign-up)
+export interface SignUpRequest {
+  name: string;
+  username: string;
+  password: string;
+}
+
+// POST /api/sessions (login)
+export interface LoginRequest {
+  username: string;
+  password: string;
+}
+export interface TokenResponse {
+  access_token: string;
+  token_type: string;
+  user: CurrentUserResponse;
 }
 
 // GET /api/me/teams
