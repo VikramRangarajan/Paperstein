@@ -20,6 +20,7 @@ from pgvector.sqlalchemy import Vector
 from sqlalchemy import Column, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel, UniqueConstraint
+from sqlmodel import Relationship as ORMRelationship
 
 type Role = Literal["leader", "member"]
 type Visibility = Literal["public", "private"]
@@ -116,6 +117,10 @@ class Membership(SQLModel, table=True):
     # Typed as ``Role`` for precise narrowing but persisted as a plain string
     # column; SQLModel cannot map a ``Literal`` alias to a column type itself.
     role: Role = Field(default="member", sa_type=String)
+    # Parent links exist so SQLAlchemy inserts a new Team before rows that
+    # reference it in the same flush. Without a relationship it has no ordering
+    # information and may insert the child first, violating the foreign key.
+    team: Team = ORMRelationship()
 
 
 class Repository_Reference(SQLModel, table=True):  # noqa: N801
@@ -156,6 +161,8 @@ class Paper(SQLModel, table=True):
     repository_reference_id: UUID | None = Field(
         default=None, foreign_key="repository_reference.id", index=True
     )
+    # Insert-ordering link (see Membership.team).
+    repository_reference: Repository_Reference | None = ORMRelationship()
 
 
 class Project(SQLModel, table=True):
@@ -196,6 +203,8 @@ class Project(SQLModel, table=True):
         default_factory=dict, sa_column=Column("metadata", JSONB, nullable=False)
     )
     created_at: datetime = Field(default_factory=utc_now)
+    # Insert-ordering link (see Membership.team).
+    paper: Paper = ORMRelationship()
 
 
 class Analysis_Result(SQLModel, table=True):  # noqa: N801
@@ -350,6 +359,8 @@ class Knowledge_Base(SQLModel, table=True):  # noqa: N801
 
     id: UUID = Field(default_factory=uuid_pk, primary_key=True)
     team_id: UUID = Field(foreign_key="team.id", index=True, unique=True)
+    # Insert-ordering link (see Membership.team).
+    team: Team = ORMRelationship()
 
 
 class KB_Node(SQLModel, table=True):  # noqa: N801
@@ -371,6 +382,9 @@ class KB_Node(SQLModel, table=True):  # noqa: N801
     # pgvector column: SQLModel cannot infer a column type for the embedding, so
     # the pgvector ``Vector`` type is supplied explicitly as the SA column.
     embedding: list[float] = Field(sa_column=Column(Vector(), nullable=False))
+    # Insert-ordering links (see Membership.team).
+    knowledge_base: Knowledge_Base = ORMRelationship()
+    paper: Paper = ORMRelationship()
 
 
 class KB_Edge(SQLModel, table=True):  # noqa: N801
@@ -395,3 +409,11 @@ class KB_Edge(SQLModel, table=True):  # noqa: N801
     # string column; SQLModel cannot map a ``Literal`` alias to a column type.
     relationship: Relationship = Field(sa_type=String)
     weight: float | None = None
+    # Insert-ordering links (see Membership.team). Two FKs point at kb_node, so
+    # each link names the column it follows.
+    src_node: KB_Node = ORMRelationship(
+        sa_relationship_kwargs={"foreign_keys": "[KB_Edge.src_node_id]"}
+    )
+    dst_node: KB_Node = ORMRelationship(
+        sa_relationship_kwargs={"foreign_keys": "[KB_Edge.dst_node_id]"}
+    )
