@@ -226,7 +226,11 @@ def test_property2_access_invariant(visibility: Visibility, is_member: bool, rol
             read = await client.get(f"/api/projects/{project_id}", headers=headers)
             submit = await client.post(
                 f"/api/teams/{team_id}/projects",
-                json={"source_ref": "arxiv:9999.0000", "repository_url": _REPO_URL},
+                json={
+                    "name": "E2E Project",
+                    "source_ref": "arxiv:9999.0000",
+                    "repository_url": _REPO_URL,
+                },
                 headers=headers,
             )
             listing = await client.get(f"/api/teams/{team_id}/projects", headers=headers)

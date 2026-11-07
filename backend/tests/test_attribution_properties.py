@@ -113,7 +113,7 @@ def _submissions(draw: st.DrawFn) -> dict[str, str]:
     with-repo and without-repo code paths are both exercised while the
     attribution invariant is asserted on each.
     """
-    body: dict[str, str] = {"source_ref": draw(_source_ref_strategy)}
+    body: dict[str, str] = {"name": "Prop7 Project", "source_ref": draw(_source_ref_strategy)}
     if draw(st.booleans()):
         owner = draw(_segment_strategy)
         name = draw(_segment_strategy)

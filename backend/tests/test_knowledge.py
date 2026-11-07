@@ -652,7 +652,7 @@ async def test_submission_auto_add_then_search_surfaces_the_paper(
     submit_response = await _post(
         f"/api/teams/{_TEAM_ID}/projects",
         _FakeSession(store),
-        {"source_ref": "arxiv:1234.5678"},
+        {"name": "KB Project", "source_ref": "arxiv:1234.5678"},
     )
     assert submit_response.status_code == 201
     # The auto-add committed exactly one KB_Node for the submitted Paper under the

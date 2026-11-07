@@ -200,7 +200,11 @@ async def test_completed_run_submits_advances_and_persists_a_retrievable_report(
     async with _client() as client:
         submit = await client.post(
             f"/api/teams/{team_id}/projects",
-            json={"source_ref": "arxiv:1234.5678", "repository_url": _REPO_URL},
+            json={
+                "name": "E2E Project",
+                "source_ref": "arxiv:1234.5678",
+                "repository_url": _REPO_URL,
+            },
             headers=headers,
         )
         assert submit.status_code == 201
@@ -271,7 +275,11 @@ async def test_rejected_run_submits_advances_and_persists_a_resource_rejection_r
     async with _client() as client:
         submit = await client.post(
             f"/api/teams/{team_id}/projects",
-            json={"source_ref": "arxiv:9999.0000", "repository_url": _REPO_URL},
+            json={
+                "name": "E2E Project",
+                "source_ref": "arxiv:9999.0000",
+                "repository_url": _REPO_URL,
+            },
             headers=headers,
         )
         assert submit.status_code == 201
@@ -332,7 +340,11 @@ async def test_failed_run_submits_advances_and_persists_a_failure_report(
     async with _client() as client:
         submit = await client.post(
             f"/api/teams/{team_id}/projects",
-            json={"source_ref": "arxiv:1111.2222", "repository_url": _REPO_URL},
+            json={
+                "name": "E2E Project",
+                "source_ref": "arxiv:1111.2222",
+                "repository_url": _REPO_URL,
+            },
             headers=headers,
         )
         assert submit.status_code == 201
@@ -401,7 +413,11 @@ async def test_cap_breach_run_submits_advances_and_persists_a_resource_rejection
     async with _client() as client:
         submit = await client.post(
             f"/api/teams/{team_id}/projects",
-            json={"source_ref": "arxiv:3333.4444", "repository_url": _REPO_URL},
+            json={
+                "name": "E2E Project",
+                "source_ref": "arxiv:3333.4444",
+                "repository_url": _REPO_URL,
+            },
             headers=headers,
         )
         assert submit.status_code == 201
@@ -472,7 +488,11 @@ async def test_completed_run_with_a_genuine_non_reproduction_populates_not_repro
     async with _client() as client:
         submit = await client.post(
             f"/api/teams/{team_id}/projects",
-            json={"source_ref": "arxiv:5555.6666", "repository_url": _REPO_URL},
+            json={
+                "name": "E2E Project",
+                "source_ref": "arxiv:5555.6666",
+                "repository_url": _REPO_URL,
+            },
             headers=headers,
         )
         assert submit.status_code == 201
@@ -527,7 +547,11 @@ async def test_non_member_submit_is_forbidden(store: Store, queue: ExperimentQue
     async with _client() as client:
         submit = await client.post(
             f"/api/teams/{team_id}/projects",
-            json={"source_ref": "arxiv:7777.8888", "repository_url": _REPO_URL},
+            json={
+                "name": "E2E Project",
+                "source_ref": "arxiv:7777.8888",
+                "repository_url": _REPO_URL,
+            },
             headers=bearer(create_access_token(outsider.id)),
         )
 
@@ -615,7 +639,11 @@ async def test_minted_agent_token_validates_through_the_real_internal_route(
     async with _client() as client:
         submit = await client.post(
             f"/api/teams/{team_id}/projects",
-            json={"source_ref": "arxiv:9191.9191", "repository_url": _REPO_URL},
+            json={
+                "name": "E2E Project",
+                "source_ref": "arxiv:9191.9191",
+                "repository_url": _REPO_URL,
+            },
             headers=headers,
         )
         assert submit.status_code == 201

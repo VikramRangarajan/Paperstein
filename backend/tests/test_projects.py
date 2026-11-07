@@ -130,7 +130,7 @@ async def test_submit_project_without_repo_returns_201(monkeypatch: pytest.Monke
         async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
             response = await client.post(
                 f"/api/teams/{_TEAM_ID}/projects",
-                json={"source_ref": "arxiv:1234.5678"},
+                json={"name": "Test Project", "source_ref": "arxiv:1234.5678"},
             )
     finally:
         app.dependency_overrides.clear()
@@ -177,6 +177,7 @@ async def test_submit_project_with_repo_returns_201(monkeypatch: pytest.MonkeyPa
             response = await client.post(
                 f"/api/teams/{_TEAM_ID}/projects",
                 json={
+                    "name": "Test Project",
                     "source_ref": "arxiv:1234.5678",
                     "repository_url": "https://github.com/octocat/Hello-World",
                 },
@@ -210,7 +211,10 @@ async def test_submit_project_with_only_repo_returns_201(monkeypatch: pytest.Mon
         async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
             response = await client.post(
                 f"/api/teams/{_TEAM_ID}/projects",
-                json={"repository_url": "https://github.com/octocat/Hello-World"},
+                json={
+                    "name": "Test Project",
+                    "repository_url": "https://github.com/octocat/Hello-World",
+                },
             )
     finally:
         app.dependency_overrides.clear()
@@ -218,9 +222,10 @@ async def test_submit_project_with_only_repo_returns_201(monkeypatch: pytest.Mon
     assert response.status_code == 201
     papers = [added for added in session.added if isinstance(added, Paper)]
     projects_added = [added for added in session.added if isinstance(added, Project)]
-    # With no source_ref, the Project name derives from the repository URL.
+    # With no source_ref, the Paper's source_ref is empty; the Project name is
+    # the one supplied in the request.
     assert papers[0].source_ref == ""
-    assert projects_added[0].name == "https://github.com/octocat/Hello-World"
+    assert projects_added[0].name == "Test Project"
 
 
 @pytest.mark.anyio
@@ -231,12 +236,35 @@ async def test_submit_project_both_omitted_returns_422() -> None:
     try:
         transport = httpx2.ASGITransport(app=app)
         async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
-            response = await client.post(f"/api/teams/{_TEAM_ID}/projects", json={})
+            # Has a name, so the 422 is specifically the source-ref-or-repo rule.
+            response = await client.post(
+                f"/api/teams/{_TEAM_ID}/projects", json={"name": "Test Project"}
+            )
     finally:
         app.dependency_overrides.clear()
 
     assert response.status_code == 422
     # No Project (or any row) was created.
+    assert session.added == []
+    assert session.committed is False
+
+
+@pytest.mark.anyio
+async def test_submit_project_missing_name_returns_422() -> None:
+    session = _FakeSession()
+    app.dependency_overrides[get_session] = _override_session(session)
+    app.dependency_overrides[deps.require_team_member] = _override_membership()
+    try:
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
+            # A valid source_ref but no name is rejected before anything is written.
+            response = await client.post(
+                f"/api/teams/{_TEAM_ID}/projects", json={"source_ref": "arxiv:1234.5678"}
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 422
     assert session.added == []
     assert session.committed is False
 
@@ -269,6 +297,7 @@ async def test_submit_project_bad_url_returns_422_with_no_project(repository_url
             response = await client.post(
                 f"/api/teams/{_TEAM_ID}/projects",
                 json={
+                    "name": "Test Project",
                     "source_ref": "arxiv:1234.5678",
                     "repository_url": repository_url,
                 },
@@ -301,7 +330,7 @@ async def test_submit_project_persist_failure_returns_500_and_rolls_back(
         async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
             response = await client.post(
                 f"/api/teams/{_TEAM_ID}/projects",
-                json={"source_ref": "arxiv:1234.5678"},
+                json={"name": "Test Project", "source_ref": "arxiv:1234.5678"},
             )
     finally:
         app.dependency_overrides.clear()
@@ -333,7 +362,7 @@ async def test_submit_project_auto_adds_paper_to_team_kb(
         async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
             response = await client.post(
                 f"/api/teams/{_TEAM_ID}/projects",
-                json={"source_ref": "arxiv:1234.5678"},
+                json={"name": "Test Project", "source_ref": "arxiv:1234.5678"},
             )
     finally:
         app.dependency_overrides.clear()
@@ -373,7 +402,7 @@ async def test_submit_project_missing_team_kb_returns_500(
         async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
             response = await client.post(
                 f"/api/teams/{_TEAM_ID}/projects",
-                json={"source_ref": "arxiv:1234.5678"},
+                json={"name": "Test Project", "source_ref": "arxiv:1234.5678"},
             )
     finally:
         app.dependency_overrides.clear()
@@ -402,7 +431,7 @@ async def test_submit_project_persist_failure_stages_no_kb_node(
         async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
             response = await client.post(
                 f"/api/teams/{_TEAM_ID}/projects",
-                json={"source_ref": "arxiv:1234.5678"},
+                json={"name": "Test Project", "source_ref": "arxiv:1234.5678"},
             )
     finally:
         app.dependency_overrides.clear()
@@ -452,7 +481,7 @@ async def test_submit_project_non_member_returns_403() -> None:
         async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
             response = await client.post(
                 f"/api/teams/{_TEAM_ID}/projects",
-                json={"source_ref": "arxiv:1234.5678"},
+                json={"name": "Test Project", "source_ref": "arxiv:1234.5678"},
             )
     finally:
         app.dependency_overrides.clear()
