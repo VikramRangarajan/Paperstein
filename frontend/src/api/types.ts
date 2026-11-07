@@ -1,0 +1,147 @@
+/**
+ * TypeScript mirror of the Paperstein backend's request/response contract.
+ *
+ * Every shape here matches a Pydantic model in `backend/app/routes/*.py` and
+ * the `Literal` value sets in `backend/app/models.py`. UUIDs and datetimes
+ * cross the wire as strings. Keep this module as the single source of the
+ * contract so the client and views never hand-roll field names.
+ */
+
+export type UUID = string;
+
+// Literal value sets from app/models.py.
+export type Role = "leader" | "member";
+export type Visibility = "public" | "private";
+export type ProjectStatus =
+  | "submitted"
+  | "analyzing"
+  | "forking"
+  | "fixing"
+  | "verifying"
+  | "completed"
+  | "failed"
+  | "rejected";
+export type FixCategory =
+  | "dependencies"
+  | "structure"
+  | "documentation"
+  | "entry_point"
+  | "reproducibility";
+export type RunVariant = "baseline" | "fixed";
+
+// POST /api/teams
+export interface TeamCreationRequest {
+  name: string;
+}
+export interface TeamCreationResponse {
+  id: UUID;
+  name: string;
+  membership_id: UUID;
+}
+
+// POST /api/teams/{team_id}/projects
+export interface ProjectSubmissionRequest {
+  source_ref?: string;
+  repository_url?: string;
+}
+export interface ProjectSubmissionResponse {
+  id: UUID;
+  status: ProjectStatus;
+}
+
+// GET /api/projects/{project_id}
+export interface RepositoryReferenceResponse {
+  id: UUID;
+  host_url: string;
+  owner: string;
+  name: string;
+}
+export interface FixRecordResponse {
+  id: UUID;
+  category: string;
+  summary: string;
+}
+export interface ReportResponse {
+  id: UUID;
+  reproduced: UUID[];
+  not_reproduced: UUID[];
+  repo_url: string | null;
+  rejected_for_resources: boolean;
+  rejection_reason: string | null;
+  summary: string;
+}
+export interface ProjectDetailResponse {
+  id: UUID;
+  status: ProjectStatus;
+  repository_reference: RepositoryReferenceResponse | null;
+  repo_url: string | null;
+  fix_records: FixRecordResponse[] | null;
+  error_message: string | null;
+  rejection_reason: string | null;
+  report: ReportResponse | null;
+}
+
+// GET /api/teams/{team_id}/projects
+export interface ProjectSummaryResponse {
+  id: UUID;
+  status: ProjectStatus;
+}
+
+// GET /api/feed
+export interface FeedItemResponse {
+  id: UUID;
+  status: ProjectStatus;
+  kb_add_count: number;
+}
+
+// GET /api/sessions/{session_id}
+export interface AgentSessionResponse {
+  session_id: UUID;
+  project_id: UUID;
+  team_id: UUID;
+  started_by_user_id: UUID;
+  started_at: string;
+  agent_metadata: Record<string, unknown>;
+}
+
+// POST /api/teams/{team_id}/knowledge/papers
+export interface KnowledgePaperAddRequest {
+  source_ref?: string;
+  public_project_id?: UUID;
+}
+export interface KnowledgePaperAddResponse {
+  node_id: UUID;
+  paper_id: UUID;
+  knowledge_base_id: UUID;
+  edge_count: number;
+  repo_url: string | null;
+}
+
+// POST /api/teams/{team_id}/knowledge/search
+export interface KnowledgeSearchRequest {
+  query: string;
+  limit?: number;
+}
+export interface KnowledgeSearchResultResponse {
+  node_id: UUID;
+  paper_id: UUID;
+  score: number;
+}
+
+// POST /api/internal/experiments
+export interface ExperimentSubmissionRequest {
+  project_id: UUID;
+  experiment_id: UUID;
+  variant?: RunVariant;
+}
+export interface ExperimentSubmissionResponse {
+  project_id: UUID;
+  experiment_id: UUID;
+  variant: RunVariant;
+  run_id: UUID;
+}
+
+// GET /api/health
+export interface HealthResponse {
+  status: string;
+}
