@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { clear, el, jsonBlock } from "./dom.ts";
+import { clear, el, jsonBlock, select } from "./dom.ts";
 
 describe("el", () => {
   test("creates an element with attributes and string children", () => {
@@ -38,5 +38,32 @@ describe("jsonBlock", () => {
     expect(pre.tagName).toBe("PRE");
     expect(pre.getAttribute("class")).toBe("json");
     expect(pre.textContent).toBe('{\n  "a": 1\n}');
+  });
+});
+
+describe("select", () => {
+  test("builds options from values and labels", () => {
+    const node = select([
+      { value: "a", label: "Alpha" },
+      { value: "b", label: "Beta" },
+    ]);
+    const options = [...node.querySelectorAll("option")];
+    expect(options.map((o) => o.value)).toEqual(["a", "b"]);
+    expect(options.map((o) => o.textContent)).toEqual(["Alpha", "Beta"]);
+  });
+
+  test("prepends a disabled, selected placeholder when given", () => {
+    const node = select([{ value: "a", label: "Alpha" }], "Pick one…");
+    const first = node.querySelector("option") as HTMLOptionElement;
+    expect(first.value).toBe("");
+    expect(first.textContent).toBe("Pick one…");
+    expect(first.disabled).toBe(true);
+    expect(first.selected).toBe(true);
+    expect(node.querySelectorAll("option").length).toBe(2);
+  });
+
+  test("omits the placeholder when not given", () => {
+    const node = select([{ value: "a", label: "Alpha" }]);
+    expect(node.querySelectorAll("option").length).toBe(1);
   });
 });

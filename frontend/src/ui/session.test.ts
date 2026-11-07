@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { CurrentUserResponse } from "../api/types.ts";
 import { SessionStore } from "./session.ts";
 
 /** An in-memory Storage stand-in so tests never touch real localStorage. */
@@ -24,47 +25,73 @@ class FakeStorage implements Storage {
   }
 }
 
+const USER: CurrentUserResponse = { id: "u1", name: "Ada", auth_reference: "alice" };
+
 describe("SessionStore", () => {
-  test("starts empty with fresh storage", () => {
+  test("starts signed out with fresh storage", () => {
     const store = new SessionStore(new FakeStorage());
     expect(store.authReference).toBe("");
+    expect(store.currentUser).toBeNull();
+    expect(store.isSignedIn).toBe(false);
   });
 
-  test("restores a persisted reference from storage", () => {
+  test("restores a persisted reference (still signed out until validated)", () => {
     const storage = new FakeStorage();
     storage.setItem("paperstein.authReference", "alice");
-    expect(new SessionStore(storage).authReference).toBe("alice");
+    const store = new SessionStore(storage);
+    expect(store.authReference).toBe("alice");
+    expect(store.isSignedIn).toBe(false);
   });
 
-  test("setAuthReference persists and notifies subscribers", () => {
+  test("signIn records the user, persists the reference, and notifies", () => {
     const storage = new FakeStorage();
     const store = new SessionStore(storage);
-    const seen: string[] = [];
-    store.subscribe((reference) => seen.push(reference));
+    const seen: Array<CurrentUserResponse | null> = [];
+    store.subscribe((user) => seen.push(user));
 
-    store.setAuthReference("bob");
+    store.signIn("alice", USER);
 
-    expect(store.authReference).toBe("bob");
-    expect(storage.getItem("paperstein.authReference")).toBe("bob");
-    expect(seen).toEqual(["bob"]);
+    expect(store.isSignedIn).toBe(true);
+    expect(store.currentUser).toEqual(USER);
+    expect(store.authReference).toBe("alice");
+    expect(storage.getItem("paperstein.authReference")).toBe("alice");
+    expect(seen).toEqual([USER]);
+  });
+
+  test("signOut clears the user and the stored reference and notifies", () => {
+    const storage = new FakeStorage();
+    const store = new SessionStore(storage);
+    store.signIn("alice", USER);
+    const seen: Array<CurrentUserResponse | null> = [];
+    store.subscribe((user) => seen.push(user));
+
+    store.signOut();
+
+    expect(store.isSignedIn).toBe(false);
+    expect(store.currentUser).toBeNull();
+    expect(store.authReference).toBe("");
+    expect(storage.getItem("paperstein.authReference")).toBeNull();
+    expect(seen).toEqual([null]);
   });
 
   test("unsubscribe stops further notifications", () => {
     const store = new SessionStore(new FakeStorage());
-    const seen: string[] = [];
-    const unsubscribe = store.subscribe((reference) => seen.push(reference));
+    const seen: Array<CurrentUserResponse | null> = [];
+    const unsubscribe = store.subscribe((user) => seen.push(user));
 
-    store.setAuthReference("a");
+    store.signIn("alice", USER);
     unsubscribe();
-    store.setAuthReference("b");
+    store.signOut();
 
-    expect(seen).toEqual(["a"]);
+    expect(seen).toEqual([USER]);
   });
 
   test("works without any storage backend", () => {
     const store = new SessionStore(undefined);
     expect(store.authReference).toBe("");
-    store.setAuthReference("carol");
-    expect(store.authReference).toBe("carol");
+    store.signIn("carol", { ...USER, auth_reference: "carol" });
+    expect(store.isSignedIn).toBe(true);
+    store.signOut();
+    expect(store.isSignedIn).toBe(false);
   });
 });
