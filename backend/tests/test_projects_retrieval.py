@@ -333,6 +333,7 @@ async def test_get_private_project_member_allowed() -> None:
 
     assert response.status_code == 200
     assert response.json()["status"] == "analyzing"
+    assert response.json()["visibility"] == "private"
 
 
 @pytest.mark.anyio
@@ -344,6 +345,7 @@ async def test_get_public_project_readable_by_non_member() -> None:
 
     assert response.status_code == 200
     assert response.json()["status"] == "submitted"
+    assert response.json()["visibility"] == "public"
 
 
 @pytest.mark.anyio
