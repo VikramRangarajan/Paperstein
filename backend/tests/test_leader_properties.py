@@ -55,6 +55,8 @@ from hypothesis import strategies as st
 from app.db import get_session
 from app.main import app
 from app.models import Knowledge_Base, Membership, Team, User
+from app.security import create_access_token
+from tests.auth_helpers import bearer, make_user
 from tests.fake_session import FakeResult, filter_rows
 
 # ---------------------------------------------------------------------------
@@ -171,19 +173,17 @@ def _client() -> httpx2.AsyncClient:
 
 
 def _seed_users(store: Store, count: int) -> list[tuple[UUID, str]]:
-    """Seed ``count`` distinct Users, each with a unique ``auth_reference``.
+    """Seed ``count`` distinct Users, each with a unique bearer token.
 
-    Returns a list of ``(user_id, auth_reference)`` pairs. Seeding several Users
-    lets an example attribute each creation to any one of them, varying the
-    acting User across generated cases so the per-creation attribution check is
-    meaningful.
+    Returns a list of ``(user_id, token)`` pairs. Seeding several Users lets an
+    example attribute each creation to any one of them, varying the acting User
+    across generated cases so the per-creation attribution check is meaningful.
     """
     seeded: list[tuple[UUID, str]] = []
     for index in range(count):
-        auth_reference = f"auth-ref-prop3-{index}"
-        user = User(name=f"User {index}", auth_reference=auth_reference)
+        user = make_user(name=f"User {index}", username=f"prop3-{index}")
         store.users.append(user)
-        seeded.append((user.id, auth_reference))
+        seeded.append((user.id, create_access_token(user.id)))
     return seeded
 
 
@@ -231,11 +231,11 @@ def test_property3_exactly_one_leader_per_team(
                 for user_index, name in creations:
                     # Clamp the generated index to the seeded range so any valid
                     # seeded User can be the acting User.
-                    acting_user_id, auth_reference = users[user_index % len(users)]
+                    acting_user_id, token = users[user_index % len(users)]
                     response = await client.post(
                         "/api/teams",
                         json={"name": name},
-                        headers={"X-Auth-Reference": auth_reference},
+                        headers=bearer(token),
                     )
                     assert response.status_code == 201
                     body = response.json()

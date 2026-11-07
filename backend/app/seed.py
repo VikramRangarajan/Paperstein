@@ -51,6 +51,7 @@ from app.models import (
     Visibility,
 )
 from app.pipeline.verify import DEFAULT_RTOL, reproduced
+from app.security import hash_password
 
 _NAMESPACE = UUID("6b1f3c9e-2d4a-4f8e-9c1b-7a5e0d3f2b18")
 _BASE_TIME = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
@@ -64,7 +65,10 @@ SEED_USERS: dict[str, str] = {
     "carol": "Carol Diaz",
     "dave": "Dave Kim",
 }
-"""``auth_reference`` -> display name. Dave belongs to no team (handy for 403s)."""
+"""``username`` -> display name. Dave belongs to no team (handy for 403s)."""
+
+SEED_PASSWORD = "paperstein"
+"""The password every seeded user logs in with (demo only, never for real use)."""
 
 _TEAMS: dict[str, str] = {"vision": "Vision Lab", "nlp": "NLP Group"}
 
@@ -507,9 +511,16 @@ async def _add_knowledge_bases(tiers: _Tiers) -> None:
 async def build_seed_tiers() -> list[list[SQLModel]]:
     """Return every seed row, grouped into foreign-key-safe insert tiers."""
     tiers = _Tiers()
-    for ref, name in SEED_USERS.items():
+    password_hash = hash_password(SEED_PASSWORD)
+    for username, name in SEED_USERS.items():
         tiers.parents.append(
-            User(id=seed_id(f"user:{ref}"), name=name, auth_reference=ref, created_at=_BASE_TIME)
+            User(
+                id=seed_id(f"user:{username}"),
+                name=name,
+                username=username,
+                password_hash=password_hash,
+                created_at=_BASE_TIME,
+            )
         )
     for key, name in _TEAMS.items():
         tiers.parents.append(Team(id=seed_id(f"team:{key}"), name=name, created_at=_BASE_TIME))
@@ -577,7 +588,7 @@ async def run(*, reset: bool) -> str:
     if not inserted:
         return "Example data is already present; nothing to do. Use --reset to start over."
     refs = ", ".join(SEED_USERS)
-    return f"Seeded example data. Send X-Auth-Reference with one of: {refs}."
+    return f"Seeded example data. Log in with username one of: {refs} (password: {SEED_PASSWORD})."
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -28,9 +28,11 @@ import pytest
 from app.db import get_session
 from app.main import app
 from app.models import Knowledge_Base, Membership, Team, User
+from app.security import create_access_token
+from tests.auth_helpers import auth_header, bearer, make_user
 from tests.fake_session import FakeResult, filter_rows
 
-_AUTH_REFERENCE = "auth-ref-team"
+_USERNAME = "ada-team"
 
 
 @pytest.fixture
@@ -150,7 +152,7 @@ async def _post_team(
 def _seeded_store() -> tuple[_Store, User]:
     """Return a store seeded with the acting User and that User."""
     store = _Store()
-    user = User(name="Ada", auth_reference=_AUTH_REFERENCE)
+    user = make_user(name="Ada", username=_USERNAME)
     store.users.append(user)
     return store, user
 
@@ -160,9 +162,7 @@ async def test_create_team_persists_team_leader_membership_and_knowledge_base() 
     store, user = _seeded_store()
     session = _FakeSession(store)
 
-    response = await _post_team(
-        session, {"X-Auth-Reference": _AUTH_REFERENCE}, {"name": "Reproducers"}
-    )
+    response = await _post_team(session, auth_header(user), {"name": "Reproducers"})
 
     assert response.status_code == 201
     body = response.json()
@@ -193,10 +193,8 @@ async def test_repeated_creation_keeps_one_leader_and_knowledge_base_per_team() 
     session = _FakeSession(store)
 
     # The SAME authenticated User creates two differently-named Teams in turn.
-    first = await _post_team(
-        session, {"X-Auth-Reference": _AUTH_REFERENCE}, {"name": "Reproducers"}
-    )
-    second = await _post_team(session, {"X-Auth-Reference": _AUTH_REFERENCE}, {"name": "Reviewers"})
+    first = await _post_team(session, auth_header(user), {"name": "Reproducers"})
+    second = await _post_team(session, auth_header(user), {"name": "Reviewers"})
 
     assert first.status_code == 201
     assert second.status_code == 201
@@ -230,40 +228,42 @@ async def test_repeated_creation_keeps_one_leader_and_knowledge_base_per_team() 
 
 
 @pytest.mark.anyio
-async def test_create_team_rejects_missing_auth_header() -> None:
+async def test_create_team_rejects_missing_token() -> None:
     store, _ = _seeded_store()
     session = _FakeSession(store)
 
-    # No X-Auth-Reference header: FastAPI rejects the missing required header
-    # with 422 before the handler runs, so no rows are written.
+    # No Authorization header: get_current_user rejects it with 401 before the
+    # handler runs, so no rows are written.
     response = await _post_team(session, {}, {"name": "Reproducers"})
 
-    assert response.status_code == 422
+    assert response.status_code == 401
     assert store.teams == []
     assert store.memberships == []
     assert store.knowledge_bases == []
 
 
 @pytest.mark.anyio
-async def test_create_team_rejects_blank_auth_header() -> None:
+async def test_create_team_rejects_invalid_token() -> None:
     store, _ = _seeded_store()
     session = _FakeSession(store)
 
-    # A present-but-blank header is rejected as 401 by get_current_user before
-    # any row is written.
-    response = await _post_team(session, {"X-Auth-Reference": "   "}, {"name": "Reproducers"})
+    # A malformed bearer token fails to decode and is rejected as 401 before any
+    # row is written.
+    response = await _post_team(session, bearer("not-a-jwt"), {"name": "Reproducers"})
 
     assert response.status_code == 401
     assert store.teams == []
 
 
 @pytest.mark.anyio
-async def test_create_team_rejects_unknown_auth_reference() -> None:
+async def test_create_team_rejects_token_for_unknown_user() -> None:
     store, _ = _seeded_store()
     session = _FakeSession(store)
 
-    # A well-formed header that resolves to no seeded User yields 401.
-    response = await _post_team(session, {"X-Auth-Reference": "nobody"}, {"name": "Reproducers"})
+    # A well-signed token whose user is not in the store resolves nobody → 401.
+    response = await _post_team(
+        session, bearer(create_access_token(make_user().id)), {"name": "Reproducers"}
+    )
 
     assert response.status_code == 401
     assert store.teams == []
@@ -271,12 +271,12 @@ async def test_create_team_rejects_unknown_auth_reference() -> None:
 
 @pytest.mark.anyio
 async def test_create_team_rejects_blank_name() -> None:
-    store, _ = _seeded_store()
+    store, user = _seeded_store()
     session = _FakeSession(store)
 
     # A blank team name fails the request model's min_length=1 at the edge, so
     # FastAPI returns 422 before the handler runs and nothing is written.
-    response = await _post_team(session, {"X-Auth-Reference": _AUTH_REFERENCE}, {"name": ""})
+    response = await _post_team(session, auth_header(user), {"name": ""})
 
     assert response.status_code == 422
     assert store.teams == []
@@ -286,12 +286,10 @@ async def test_create_team_rejects_blank_name() -> None:
 
 @pytest.mark.anyio
 async def test_create_team_rolls_back_on_persistence_failure() -> None:
-    store, _ = _seeded_store()
+    store, user = _seeded_store()
     session = _CommitFailingSession(store)
 
-    response = await _post_team(
-        session, {"X-Auth-Reference": _AUTH_REFERENCE}, {"name": "Reproducers"}
-    )
+    response = await _post_team(session, auth_header(user), {"name": "Reproducers"})
 
     assert response.status_code == 500
     assert session.rolled_back is True

@@ -2,9 +2,9 @@
 
 The app exposes every endpoint under the ``/api`` prefix (Req 7.1) by including
 the concern-specific routers from :mod:`app.routes` with that prefix. A lifespan
-handler validates ``DATABASE_URL`` on startup via :func:`app.db.get_database_url`
-so the Backend fails fast with ``"DATABASE_URL required"`` / the Postgres-required
-message when the connection string is missing or malformed (Req 6.1, 6.2, 6.3).
+handler validates ``DATABASE_URL`` via :func:`app.db.get_database_url` and the
+JWT signing secret via :func:`app.security.get_jwt_secret` on startup, so the
+Backend fails fast when either is missing or malformed (Req 6.1, 6.2, 6.3).
 Engine construction stays lazy, so startup validation never opens a connection.
 """
 
@@ -18,6 +18,7 @@ from app.embeddings import HashingEmbeddingService, SemanticEdgeBuilder
 from app.pipeline.providers import use_edge_builder, use_embedding_service, use_experiment_queue
 from app.pipeline.queue import ExperimentQueue
 from app.routes import feed, health, internal, knowledge, me, projects, sessions, teams
+from app.security import get_jwt_secret
 
 
 @asynccontextmanager
@@ -38,6 +39,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     restored.
     """
     get_database_url()
+    get_jwt_secret()
     await create_tables()
     queue = ExperimentQueue()
     queue.start()

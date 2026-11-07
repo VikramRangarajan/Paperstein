@@ -177,7 +177,7 @@ async def test_seed_flushes_each_tier_then_commits_once() -> None:
 
 @pytest.mark.anyio
 async def test_seed_is_a_no_op_when_already_seeded() -> None:
-    session = _FakeSession(existing=User(name="Alice Chen", auth_reference="alice"))
+    session = _FakeSession(existing=User(name="Alice Chen", username="alice", password_hash="h"))
     assert await seed.seed(session) is False  # type: ignore[arg-type]
     assert session.calls == []
 
@@ -270,7 +270,8 @@ async def test_run_seeds_without_dropping(monkeypatch: pytest.MonkeyPatch) -> No
     assert calls == ["create", "seed"]
     assert engine.disposed
     assert message == (
-        "Seeded example data. Send X-Auth-Reference with one of: alice, bob, carol, dave."
+        "Seeded example data. Log in with username one of: alice, bob, carol, dave "
+        "(password: paperstein)."
     )
 
 

@@ -34,7 +34,7 @@ class CurrentUserResponse(BaseModel):
 
     id: UUID
     name: str
-    auth_reference: str
+    username: str
 
 
 class MembershipResponse(BaseModel):
@@ -58,7 +58,7 @@ async def get_me(
     return CurrentUserResponse(
         id=user.id,
         name=user.name,
-        auth_reference=user.auth_reference,
+        username=user.username,
     )
 
 

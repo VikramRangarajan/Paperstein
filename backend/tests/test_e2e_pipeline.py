@@ -62,14 +62,16 @@ import pytest
 from app import db
 from app.db import get_session
 from app.main import app
-from app.models import Knowledge_Base, Membership, Project, Team, User
+from app.models import Knowledge_Base, Membership, Project, Team
 from app.pipeline import launch, providers
 from app.pipeline.orchestrator import DEFAULT_MAX_VERIFY_RETRIES
 from app.pipeline.queue import ExperimentQueue
+from app.security import create_access_token
+from tests.auth_helpers import bearer, make_user
 from tests.e2e_support import FakeSession, FakeSessionFactory, Store
 from tests.fakes import FakeAgentRunner, FakeEdgeBuilder, FakeEmbeddingService, FakeWorkerPool
 
-_AUTH_REFERENCE = "auth-ref-e2e"
+_USERNAME = "e2e-member"
 _REPO_URL = "https://github.com/acme/demo"
 
 
@@ -81,12 +83,11 @@ def anyio_backend() -> str:
 def _seed_member(store: Store) -> tuple[UUID, UUID]:
     """Seed a User + Team + Membership so the member guard authorises the call.
 
-    Returns the ``(team_id, user_id)`` pair; the User's ``auth_reference`` is the
-    value the test sends in the ``X-Auth-Reference`` header so
-    :func:`app.deps.get_current_user` resolves it and
+    Returns the ``(team_id, user_id)`` pair; the test mints a bearer token for
+    ``user_id`` so :func:`app.deps.get_current_user` resolves it and
     :func:`app.deps.require_team_member` finds the Membership.
     """
-    user = User(name="E2E Member", auth_reference=_AUTH_REFERENCE)
+    user = make_user(name="E2E Member", username=_USERNAME)
     team = Team(name="E2E Team")
     membership = Membership(user_id=user.id, team_id=team.id, role="member")
     knowledge_base = Knowledge_Base(team_id=team.id)
@@ -191,11 +192,11 @@ async def test_completed_run_submits_advances_and_persists_a_retrievable_report(
     that it lists the reproduced experiment and carries the cleaned ``repo_url``,
     and that ``rejected_for_resources`` is False (Req 1.1, 5.1, 16.1, 16.4).
     """
-    team_id, _user_id = _seed_member(store)
+    team_id, user_id = _seed_member(store)
     providers.use_agent_runner(FakeAgentRunner())
     providers.use_worker_pool(FakeWorkerPool())
 
-    headers = {"X-Auth-Reference": _AUTH_REFERENCE}
+    headers = bearer(create_access_token(user_id))
     async with _client() as client:
         submit = await client.post(
             f"/api/teams/{team_id}/projects",
@@ -261,12 +262,12 @@ async def test_rejected_run_submits_advances_and_persists_a_resource_rejection_r
     is persisted and returned, and that it is marked ``rejected_for_resources``
     with the ``rejection_reason`` surfaced (Req 1.1, 5.1, 16.1, 16.4).
     """
-    team_id, _user_id = _seed_member(store)
+    team_id, user_id = _seed_member(store)
     rejection_reason = "Experiments require a GPU; too heavy for the CPU-only demo."
     providers.use_agent_runner(FakeAgentRunner(rejection_reason=rejection_reason))
     providers.use_worker_pool(FakeWorkerPool())
 
-    headers = {"X-Auth-Reference": _AUTH_REFERENCE}
+    headers = bearer(create_access_token(user_id))
     async with _client() as client:
         submit = await client.post(
             f"/api/teams/{team_id}/projects",
@@ -322,12 +323,12 @@ async def test_failed_run_submits_advances_and_persists_a_failure_report(
     (Req 2.5, 5.4, 16.1, 16.4). An error result carries no analysis, so no
     partial Experiment/ExperimentRun data is persisted.
     """
-    team_id, _user_id = _seed_member(store)
+    team_id, user_id = _seed_member(store)
     agent_error = "Analysis was incomplete: no reproducible experiment config located."
     providers.use_agent_runner(FakeAgentRunner(error=agent_error))
     providers.use_worker_pool(FakeWorkerPool())
 
-    headers = {"X-Auth-Reference": _AUTH_REFERENCE}
+    headers = bearer(create_access_token(user_id))
     async with _client() as client:
         submit = await client.post(
             f"/api/teams/{team_id}/projects",
@@ -392,11 +393,11 @@ async def test_cap_breach_run_submits_advances_and_persists_a_resource_rejection
     single breached ``baseline`` run exists). No xfail: this is a real passing
     assertion against current main (Req 13.4, 15.2, 16.1, 16.3).
     """
-    team_id, _user_id = _seed_member(store)
+    team_id, user_id = _seed_member(store)
     providers.use_agent_runner(FakeAgentRunner())
     providers.use_worker_pool(FakeWorkerPool(cap_exceeded=True))
 
-    headers = {"X-Auth-Reference": _AUTH_REFERENCE}
+    headers = bearer(create_access_token(user_id))
     async with _client() as client:
         submit = await client.post(
             f"/api/teams/{team_id}/projects",
@@ -458,7 +459,7 @@ async def test_completed_run_with_a_genuine_non_reproduction_populates_not_repro
     one per retry — proving the retry loop actually ran rather than short-cutting
     (Req 14.2, 14.3, 14.4, 16.1, 16.4).
     """
-    team_id, _user_id = _seed_member(store)
+    team_id, user_id = _seed_member(store)
     providers.use_agent_runner(FakeAgentRunner())
     # Baseline reproduces nothing: the fixed run reports a metric far outside the
     # default rtol and the single-entry sequence is reused on every retry, so the
@@ -467,7 +468,7 @@ async def test_completed_run_with_a_genuine_non_reproduction_populates_not_repro
         FakeWorkerPool(baseline_metrics={"accuracy": 0.90}, fixed_metrics=[{"accuracy": 0.50}])
     )
 
-    headers = {"X-Auth-Reference": _AUTH_REFERENCE}
+    headers = bearer(create_access_token(user_id))
     async with _client() as client:
         submit = await client.post(
             f"/api/teams/{team_id}/projects",
@@ -520,14 +521,14 @@ async def test_non_member_submit_is_forbidden(store: Store, queue: ExperimentQue
     """
     team_id, _member_id = _seed_member(store)
     # A resolved but non-member User (own auth reference, no Membership row).
-    outsider = User(name="Outsider", auth_reference="auth-ref-outsider")
+    outsider = make_user(name="Outsider", username="outsider")
     store.users[outsider.id] = outsider
 
     async with _client() as client:
         submit = await client.post(
             f"/api/teams/{team_id}/projects",
             json={"source_ref": "arxiv:7777.8888", "repository_url": _REPO_URL},
-            headers={"X-Auth-Reference": "auth-ref-outsider"},
+            headers=bearer(create_access_token(outsider.id)),
         )
 
     assert submit.status_code == 403
@@ -548,7 +549,7 @@ async def test_non_member_read_follows_project_visibility(
     through the predicate-aware e2e fake session's Membership lookup.
     """
     team_id, member_id = _seed_member(store)
-    outsider = User(name="Outsider", auth_reference="auth-ref-outsider")
+    outsider = make_user(name="Outsider", username="outsider")
     store.users[outsider.id] = outsider
 
     private_project = Project(
@@ -568,7 +569,7 @@ async def test_non_member_read_follows_project_visibility(
     store.projects[private_project.id] = private_project
     store.projects[public_project.id] = public_project
 
-    headers = {"X-Auth-Reference": "auth-ref-outsider"}
+    headers = bearer(create_access_token(outsider.id))
     async with _client() as client:
         private_read = await client.get(f"/api/projects/{private_project.id}", headers=headers)
         public_read = await client.get(f"/api/projects/{public_project.id}", headers=headers)
@@ -606,11 +607,11 @@ async def test_minted_agent_token_validates_through_the_real_internal_route(
     of the existing unit coverage only tests against a canned stand-in of the
     other (Req 17.2, 17.3, 17.4).
     """
-    team_id, _user_id = _seed_member(store)
+    team_id, user_id = _seed_member(store)
     providers.use_agent_runner(FakeAgentRunner())
     providers.use_worker_pool(FakeWorkerPool())
 
-    headers = {"X-Auth-Reference": _AUTH_REFERENCE}
+    headers = bearer(create_access_token(user_id))
     async with _client() as client:
         submit = await client.post(
             f"/api/teams/{team_id}/projects",
@@ -679,8 +680,8 @@ async def test_unknown_project_id_after_pipeline_is_not_found(
     the same seeded member, confirming the black-box GET distinguishes an unknown
     id from a persisted one (Req 5.6).
     """
-    _seed_member(store)
-    headers = {"X-Auth-Reference": _AUTH_REFERENCE}
+    team_id, user_id = _seed_member(store)
+    headers = bearer(create_access_token(user_id))
     async with _client() as client:
         detail = await client.get(f"/api/projects/{uuid4()}", headers=headers)
     assert detail.status_code == 404

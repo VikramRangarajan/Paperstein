@@ -28,6 +28,7 @@ services:
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql://paperstein:paperstein@db:5432/paperstein}
       BASE_URL: ${BASE_URL:-http://localhost:8000}
+      JWT_SECRET: ${JWT_SECRET:-dev-insecure-change-me-to-a-32-byte-random-value}
       LLM_API_KEY: ${LLM_API_KEY:-}
       KIRO_API_KEY: ${KIRO_API_KEY:-}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}

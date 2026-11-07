@@ -94,7 +94,7 @@ def _override_current_user():
     """Build a ``get_current_user`` override yielding the acting User."""
 
     async def _dependency() -> User:
-        return User(id=_USER_ID, name="Ada", auth_reference="ref")
+        return User(id=_USER_ID, name="Ada", username="ada", password_hash="h")
 
     return _dependency
 
@@ -181,8 +181,8 @@ async def test_feed_empty_when_no_public_projects() -> None:
 
 @pytest.mark.anyio
 async def test_feed_requires_resolved_user() -> None:
-    # No X-Auth-Reference header and no get_current_user override: FastAPI
-    # rejects the missing required header with 422 before the feed is read.
+    # No Authorization header and no get_current_user override: the bearer guard
+    # rejects the missing token with 401 before the feed is read.
     app.dependency_overrides[get_session] = _override_session(_FakeSession([]))
     try:
         transport = httpx2.ASGITransport(app=app)
@@ -191,4 +191,4 @@ async def test_feed_requires_resolved_user() -> None:
     finally:
         app.dependency_overrides.clear()
 
-    assert response.status_code == 422
+    assert response.status_code == 401

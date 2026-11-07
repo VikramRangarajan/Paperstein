@@ -1,13 +1,13 @@
 """Integration tests for the current-user routes ``GET /api/me`` and
 ``GET /api/me/teams``.
 
-Both resolve the acting User from ``X-Auth-Reference`` via
-:func:`app.deps.get_current_user`, so the auth-rejection paths (missing header →
-``422``, blank/unknown → ``401``) are covered alongside the happy paths. The
-suite runs DB-free: a small in-memory store seeds Users, Teams, and Memberships,
-and a fake session serves the ``get_current_user`` user lookup and the
-membership→team join the ``/me/teams`` route issues. The real SQL runs against
-the Postgres service container in CI.
+Both resolve the acting User from the ``Authorization: Bearer`` JWT via
+:func:`app.deps.get_current_user`, so the auth-rejection paths (missing token →
+``401``, token for an unknown user → ``401``) are covered alongside the happy
+paths. The suite runs DB-free: a small in-memory store seeds Users, Teams, and
+Memberships, and a fake session serves the ``get_current_user`` user lookup and
+the membership→team join the ``/me/teams`` route issues. The real SQL runs
+against the Postgres service container in CI.
 """
 
 from __future__ import annotations
@@ -20,9 +20,9 @@ import pytest
 from app.db import get_session
 from app.main import app
 from app.models import Membership, Team, User
+from app.security import create_access_token
+from tests.auth_helpers import auth_header, bearer, make_user
 from tests.fake_session import FakeScalars, filter_rows
-
-_AUTH_REFERENCE = "auth-ref-me"
 
 
 @pytest.fixture
@@ -139,7 +139,7 @@ async def _get(path: str, session: _FakeSession, headers: dict[str, str]) -> htt
 
 def _store_with_user() -> tuple[_Store, User]:
     store = _Store()
-    user = User(name="Ada Lovelace", auth_reference=_AUTH_REFERENCE)
+    user = make_user(name="Ada Lovelace", username="ada")
     store.users.append(user)
     return store, user
 
@@ -150,27 +150,30 @@ def _store_with_user() -> tuple[_Store, User]:
 @pytest.mark.anyio
 async def test_me_returns_the_resolved_user() -> None:
     store, user = _store_with_user()
-    response = await _get("/api/me", _FakeSession(store), {"X-Auth-Reference": _AUTH_REFERENCE})
+    response = await _get("/api/me", _FakeSession(store), auth_header(user))
 
     assert response.status_code == 200
     assert response.json() == {
         "id": str(user.id),
         "name": "Ada Lovelace",
-        "auth_reference": _AUTH_REFERENCE,
+        "username": "ada",
     }
 
 
 @pytest.mark.anyio
-async def test_me_rejects_missing_header() -> None:
+async def test_me_rejects_missing_token() -> None:
     store, _ = _store_with_user()
     response = await _get("/api/me", _FakeSession(store), {})
-    assert response.status_code == 422
+    assert response.status_code == 401
 
 
 @pytest.mark.anyio
-async def test_me_rejects_unknown_reference() -> None:
+async def test_me_rejects_token_for_unknown_user() -> None:
     store, _ = _store_with_user()
-    response = await _get("/api/me", _FakeSession(store), {"X-Auth-Reference": "nobody"})
+    # A well-signed token whose user id is not in the store resolves nobody.
+    response = await _get(
+        "/api/me", _FakeSession(store), bearer(create_access_token(make_user().id))
+    )
     assert response.status_code == 401
 
 
@@ -189,15 +192,11 @@ async def test_my_teams_lists_memberships_with_role_ordered_by_name() -> None:
             Membership(user_id=user.id, team_id=nlp.id, role="member"),
             Membership(user_id=user.id, team_id=vision.id, role="leader"),
             # A membership for a different user must not leak in.
-            Membership(
-                user_id=User(name="X", auth_reference="x").id, team_id=other.id, role="leader"
-            ),
+            Membership(user_id=make_user(username="x").id, team_id=other.id, role="leader"),
         ]
     )
 
-    response = await _get(
-        "/api/me/teams", _FakeSession(store), {"X-Auth-Reference": _AUTH_REFERENCE}
-    )
+    response = await _get("/api/me/teams", _FakeSession(store), auth_header(user))
 
     assert response.status_code == 200
     assert response.json() == [
@@ -208,16 +207,14 @@ async def test_my_teams_lists_memberships_with_role_ordered_by_name() -> None:
 
 @pytest.mark.anyio
 async def test_my_teams_is_empty_for_a_user_in_no_team() -> None:
-    store, _ = _store_with_user()
-    response = await _get(
-        "/api/me/teams", _FakeSession(store), {"X-Auth-Reference": _AUTH_REFERENCE}
-    )
+    store, user = _store_with_user()
+    response = await _get("/api/me/teams", _FakeSession(store), auth_header(user))
     assert response.status_code == 200
     assert response.json() == []
 
 
 @pytest.mark.anyio
-async def test_my_teams_rejects_blank_header() -> None:
+async def test_my_teams_rejects_missing_token() -> None:
     store, _ = _store_with_user()
-    response = await _get("/api/me/teams", _FakeSession(store), {"X-Auth-Reference": "  "})
+    response = await _get("/api/me/teams", _FakeSession(store), {})
     assert response.status_code == 401
