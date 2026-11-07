@@ -1,0 +1,23 @@
+# Build contexts are the repo root; each Dockerfile copies only what it needs.
+.git
+.github
+.kiro
+**/.DS_Store
+.env
+.env.*
+!.env.example
+
+# Python / backend
+**/.venv
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.coverage
+**/.coverage.*
+**/htmlcov
+backend/tests
+
+# Node / TypeScript / frontend
+**/node_modules
+**/dist
+**/*.local
