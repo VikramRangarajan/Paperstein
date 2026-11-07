@@ -11,13 +11,20 @@ import type { CurrentUserResponse } from "../api/types.ts";
 
 const TOKEN_KEY = "paperstein.token";
 
+/** The slice of `Storage` the session uses — just token persistence. */
+export interface TokenStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
 export class SessionStore {
   private token: string;
   private user: CurrentUserResponse | null = null;
   private readonly listeners = new Set<(user: CurrentUserResponse | null) => void>();
-  private readonly storage: Storage | undefined;
+  private readonly storage: TokenStorage | undefined;
 
-  constructor(storage: Storage | undefined = globalThis.localStorage) {
+  constructor(storage: TokenStorage | undefined = globalThis.localStorage) {
     this.storage = storage;
     this.token = storage?.getItem(TOKEN_KEY) ?? "";
   }

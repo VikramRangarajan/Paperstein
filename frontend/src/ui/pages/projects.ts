@@ -1,0 +1,138 @@
+/**
+ * The projects page (`/projects`): every project across the user's teams, with
+ * a "group by team" toggle, plus a form to submit a new project to a chosen
+ * team.
+ */
+
+import { api } from "../../api/client.ts";
+import type { MembershipResponse, MyProjectResponse } from "../../api/types.ts";
+import { el, link, type Option, select } from "../dom.ts";
+import { field, optionalText } from "../field.ts";
+import type { SessionStore } from "../session.ts";
+import { loadInto, runMutation } from "../view.ts";
+
+interface ProjectsData {
+  projects: MyProjectResponse[];
+  teams: MembershipResponse[];
+}
+
+/** One project row linking to its detail page. */
+function projectRow(project: MyProjectResponse): HTMLElement {
+  return el("li", {}, [
+    link(`/projects/${project.id}`, project.name),
+    el("span", { class: "badge" }, [project.status]),
+  ]);
+}
+
+/** Render the flat (ungrouped) project list. */
+function renderFlat(projects: MyProjectResponse[]): Node {
+  if (projects.length === 0) {
+    return el("p", { class: "empty" }, ["No projects yet."]);
+  }
+  return el("ul", { class: "list" }, projects.map(projectRow));
+}
+
+/** Render projects grouped under their team's name. */
+function renderGrouped(data: ProjectsData): Node {
+  if (data.projects.length === 0) {
+    return el("p", { class: "empty" }, ["No projects yet."]);
+  }
+  const teamName = new Map(data.teams.map((t) => [t.team_id, t.team_name]));
+  const byTeam = new Map<string, MyProjectResponse[]>();
+  for (const project of data.projects) {
+    const bucket = byTeam.get(project.team_id) ?? [];
+    bucket.push(project);
+    byTeam.set(project.team_id, bucket);
+  }
+  const groups = [...byTeam.entries()]
+    .map(([teamId, projects]) => ({ teamId, name: teamName.get(teamId) ?? teamId, projects }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return el(
+    "div",
+    {},
+    groups.map((group) =>
+      el("div", { class: "group" }, [
+        el("h3", {}, [link(`/teams/${group.teamId}`, group.name)]),
+        el("ul", { class: "list" }, group.projects.map(projectRow)),
+      ]),
+    ),
+  );
+}
+
+/** Build the submit-a-project form; calls `onSubmitted` after a successful create. */
+function buildSubmitForm(
+  session: SessionStore,
+  teams: MembershipResponse[],
+  onSubmitted: () => void,
+): HTMLElement {
+  const status = el("div", { class: "output" });
+  const name = field("Project name", "My Reproduction");
+  const sourceRef = field("Source ref", "https://arxiv.org/abs/1706.03762");
+  const repoUrl = field("Repository URL", "https://github.com/owner/name");
+
+  const options: Option[] = teams.map((t) => ({ value: t.team_id, label: t.team_name }));
+  const teamSelect = select(options, "Choose a team…");
+  const teamRow = el("label", { class: "field" }, [el("span", {}, ["Team"]), teamSelect]);
+
+  const button = el("button", { type: "button" }, ["Submit project"]);
+  button.addEventListener("click", () => {
+    void runMutation(
+      status,
+      async () => {
+        if (teamSelect.value === "") {
+          throw new Error("Pick a team.");
+        }
+        await api.submitProject(session.accessToken, teamSelect.value, {
+          name: name.input.value,
+          source_ref: optionalText(sourceRef.input),
+          repository_url: optionalText(repoUrl.input),
+        });
+      },
+      onSubmitted,
+    );
+  });
+
+  const fields: HTMLElement[] =
+    teams.length === 0
+      ? [el("p", { class: "hint" }, ["Create a team first (in Account) to submit a project."])]
+      : [teamRow, name.row, sourceRef.row, repoUrl.row, button, status];
+  return el("section", { class: "card" }, [el("h2", {}, ["Submit a project"]), ...fields]);
+}
+
+/** Build the projects page. */
+export function buildProjectsPage(session: SessionStore): HTMLElement {
+  const token = session.accessToken;
+  const listRegion = el("div", {}, []);
+  const submitRegion = el("div", {}, []);
+  let grouped = false;
+
+  const load = async (): Promise<ProjectsData> => {
+    const [projects, teams] = await Promise.all([api.myProjects(token), api.myTeams(token)]);
+    return { projects, teams };
+  };
+
+  const refresh = (): void => {
+    void loadInto(listRegion, load, (data) =>
+      grouped ? renderGrouped(data) : renderFlat(data.projects),
+    );
+    void loadInto(submitRegion, load, (data) => buildSubmitForm(session, data.teams, refresh));
+  };
+
+  const toggle = el("button", { type: "button" }, ["Group by team"]);
+  toggle.addEventListener("click", () => {
+    grouped = !grouped;
+    toggle.textContent = grouped ? "Show flat list" : "Group by team";
+    // Re-render only the list region from the already-chosen grouping.
+    void loadInto(listRegion, load, (data) =>
+      grouped ? renderGrouped(data) : renderFlat(data.projects),
+    );
+  });
+
+  const page = el("section", { class: "page" }, [
+    el("div", { class: "page-head" }, [el("h1", {}, ["Projects"]), toggle]),
+    listRegion,
+    submitRegion,
+  ]);
+  refresh();
+  return page;
+}

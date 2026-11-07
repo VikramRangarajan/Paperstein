@@ -1,149 +1,285 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
-import type { CurrentUserResponse } from "../api/types.ts";
-import { mountApp, render, restoreSession } from "./app.ts";
-import { SessionStore } from "./session.ts";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { buildRouter, mountApp, renderRoute, restoreSession } from "./app.ts";
+import type { Router } from "./router.ts";
+import type { SessionStore } from "./session.ts";
+import { SessionStore as Store } from "./session.ts";
+import {
+  FakeStorage,
+  settle,
+  signedInStore,
+  signedOutStore,
+  stubRoutes,
+  TEST_USER,
+} from "./test_support.ts";
 
-class FakeStorage implements Storage {
-  private readonly map = new Map<string, string>();
-  get length(): number {
-    return this.map.size;
-  }
-  clear(): void {
-    this.map.clear();
-  }
-  getItem(key: string): string | null {
-    return this.map.get(key) ?? null;
-  }
-  key(index: number): string | null {
-    return [...this.map.keys()][index] ?? null;
-  }
-  removeItem(key: string): void {
-    this.map.delete(key);
-  }
-  setItem(key: string, value: string): void {
-    this.map.set(key, value);
-  }
+/** Stub routes used across most signed-in page renders. */
+function stubCommon(extra: Record<string, () => { status: number; body: unknown }> = {}) {
+  return stubRoutes({
+    "GET /api/me": () => ({ status: 200, body: TEST_USER }),
+    "GET /api/me/teams": () => ({ status: 200, body: [] }),
+    "GET /api/me/projects": () => ({ status: 200, body: [] }),
+    "GET /api/feed": () => ({ status: 200, body: [] }),
+    ...extra,
+  });
 }
 
-const USER: CurrentUserResponse = { id: "u", name: "Alice Chen", username: "alice" };
-
-/** Stub fetch; routes /me and /me/teams, everything else empties. */
-function stubFetch(meStatus = 200): void {
-  globalThis.fetch = mock((url: string) => {
-    const body = url.endsWith("/me") ? USER : [];
-    return Promise.resolve(
-      new Response(JSON.stringify(body), {
-        status: url.endsWith("/me") ? meStatus : 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
-  }) as unknown as typeof fetch;
+function routerAt(path: string): Router {
+  globalThis.location.href = `http://localhost${path}`;
+  return buildRouter();
 }
 
-function newStore(): SessionStore {
-  return new SessionStore(new FakeStorage());
-}
+beforeEach(() => {
+  globalThis.location.href = "http://localhost/";
+});
 
 afterEach(() => {
   mock.restore();
+  globalThis.location.href = "http://localhost/";
 });
 
-describe("render", () => {
-  test("shows the login screen when signed out", () => {
+describe("renderRoute (signed out)", () => {
+  test("shows the login page on /login", () => {
     const root = document.createElement("div");
-    render(root, newStore());
-    expect(root.querySelector("main.login")).not.toBeNull();
-    expect(root.querySelector(".current")).toBeNull();
+    renderRoute(root, signedOutStore(), routerAt("/login"));
+    expect(root.querySelector(".auth-page h2")?.textContent).toBe("Log in");
   });
 
-  test("shows the console when signed in", () => {
-    stubFetch();
-    const store = newStore();
-    store.signIn("jwt", USER);
+  test("shows the sign-up page on /signup", () => {
     const root = document.createElement("div");
-    render(root, store);
-    expect(root.querySelector("main.app")).not.toBeNull();
-    expect(root.querySelector("main.login")).toBeNull();
-    expect(root.querySelector(".current")?.textContent).toContain("Alice Chen");
+    renderRoute(root, signedOutStore(), routerAt("/signup"));
+    expect(root.querySelector(".auth-page h2")?.textContent).toBe("Sign up");
+  });
+
+  test("falls back to login for any other path when signed out", () => {
+    const root = document.createElement("div");
+    renderRoute(root, signedOutStore(), routerAt("/projects"));
+    expect(root.querySelector(".auth-page h2")?.textContent).toBe("Log in");
+  });
+});
+
+describe("renderRoute (signed in)", () => {
+  test("renders the feed inside the shell on /", async () => {
+    stubCommon();
+    const root = document.createElement("div");
+    renderRoute(root, signedInStore(), routerAt("/"));
+    await settle();
+    expect(root.querySelector(".layout")).not.toBeNull();
+    expect(root.querySelector(".page h1")?.textContent).toBe("Home feed");
+  });
+
+  test("renders the projects page on /projects", async () => {
+    stubCommon();
+    const root = document.createElement("div");
+    renderRoute(root, signedInStore(), routerAt("/projects"));
+    await settle();
+    expect(root.querySelector(".page h1")?.textContent).toBe("Projects");
+  });
+
+  test("renders a project detail on /projects/:id", async () => {
+    stubCommon({
+      "GET /api/projects/p1": () => ({
+        status: 200,
+        body: {
+          id: "p1",
+          name: "P",
+          status: "completed",
+          repository_reference: null,
+          repo_url: null,
+          fix_records: null,
+          error_message: null,
+          rejection_reason: null,
+          report: null,
+        },
+      }),
+    });
+    const root = document.createElement("div");
+    renderRoute(root, signedInStore(), routerAt("/projects/p1"));
+    await settle();
+    expect(root.querySelector(".page h1")?.textContent).toBe("Project");
+  });
+
+  test("renders the account page on /account", async () => {
+    stubCommon();
+    const root = document.createElement("div");
+    renderRoute(root, signedInStore(), routerAt("/account"));
+    await settle();
+    expect(root.querySelector(".page h1")?.textContent).toBe("Account");
+  });
+
+  test("renders a team detail on /teams/:id", async () => {
+    stubCommon({
+      "GET /api/teams/t1": () => ({ status: 200, body: { id: "t1", name: "T", role: "leader" } }),
+      "GET /api/teams/t1/members": () => ({ status: 200, body: [] }),
+    });
+    const root = document.createElement("div");
+    renderRoute(root, signedInStore(), routerAt("/teams/t1"));
+    await settle();
+    expect(root.querySelector(".page h1")?.textContent).toBe("Team");
+  });
+
+  test("shows a not-found page inside the shell for an unknown signed-in path", () => {
+    stubCommon();
+    const root = document.createElement("div");
+    renderRoute(root, signedInStore(), routerAt("/nope"));
+    expect(root.querySelector(".page h1")?.textContent).toBe("Not found");
+  });
+
+  test("redirects /login to / when already signed in", async () => {
+    stubCommon();
+    const root = document.createElement("div");
+    const router = routerAt("/login");
+    const store = signedInStore();
+    router.start(() => renderRoute(root, store, router));
+    renderRoute(root, store, router);
+    await settle();
+    // Redirected to the feed rather than showing the login page.
+    expect(router.currentPath()).toBe("/");
+    expect(root.querySelector(".auth-page")).toBeNull();
   });
 });
 
 describe("restoreSession", () => {
-  test("signs in when a persisted token still resolves", async () => {
-    stubFetch();
+  test("signs in when a persisted token resolves", async () => {
+    stubRoutes({ "GET /api/me": () => ({ status: 200, body: TEST_USER }) });
     const storage = new FakeStorage();
     storage.setItem("paperstein.token", "jwt-persisted");
-    const store = new SessionStore(storage);
-
+    const store: SessionStore = new Store(storage);
     await restoreSession(store);
-
     expect(store.isSignedIn).toBe(true);
-    expect(store.currentUser).toEqual(USER);
   });
 
-  test("clears an expired/invalid token", async () => {
-    stubFetch(401);
+  test("clears an invalid token", async () => {
+    stubRoutes({ "GET /api/me": () => ({ status: 401, body: { detail: "bad" } }) });
     const storage = new FakeStorage();
-    storage.setItem("paperstein.token", "jwt-expired");
-    const store = new SessionStore(storage);
-
+    storage.setItem("paperstein.token", "jwt-bad");
+    const store: SessionStore = new Store(storage);
     await restoreSession(store);
-
     expect(store.isSignedIn).toBe(false);
     expect(store.accessToken).toBe("");
   });
 
   test("does nothing without a token", async () => {
-    const store = newStore();
+    const store = signedOutStore();
     await restoreSession(store);
     expect(store.isSignedIn).toBe(false);
   });
 
   test("does nothing when already signed in", async () => {
-    const store = newStore();
-    store.signIn("jwt", USER);
+    const store = signedInStore();
     await restoreSession(store);
     expect(store.isSignedIn).toBe(true);
   });
 });
 
 describe("mountApp", () => {
-  test("is a no-op when the root is null", async () => {
-    await expect(mountApp(null, newStore())).resolves.toBeUndefined();
+  test("no-op when root is null", async () => {
+    await expect(mountApp(null)).resolves.toBeUndefined();
   });
 
-  test("renders login, then swaps to the console on sign-in", async () => {
-    stubFetch();
-    const store = newStore();
+  test("renders login when signed out and swaps to the app on sign-in", async () => {
+    stubCommon();
+    const store = signedOutStore();
     const root = document.createElement("div");
-    await mountApp(root, store);
-    expect(root.querySelector("main.login")).not.toBeNull();
+    await mountApp(root, store, routerAt("/"));
+    expect(root.querySelector(".auth-page")).not.toBeNull();
 
-    store.signIn("jwt", USER);
-    expect(root.querySelector("main.app")).not.toBeNull();
-    expect(root.querySelector("main.login")).toBeNull();
-
-    store.signOut();
-    expect(root.querySelector("main.login")).not.toBeNull();
-    expect(root.querySelector(".current")).toBeNull();
+    store.signIn("jwt", TEST_USER);
+    await settle();
+    expect(root.querySelector(".layout")).not.toBeNull();
+    expect(root.querySelector(".auth-page")).toBeNull();
   });
 
   test("restores a persisted session on mount", async () => {
-    stubFetch();
+    stubCommon();
     const storage = new FakeStorage();
     storage.setItem("paperstein.token", "jwt-persisted");
-    const store = new SessionStore(storage);
+    const store: SessionStore = new Store(storage);
     const root = document.createElement("div");
-
-    await mountApp(root, store);
-
-    expect(root.querySelector("main.app")).not.toBeNull();
+    await mountApp(root, store, routerAt("/"));
+    await settle();
+    expect(root.querySelector(".layout")).not.toBeNull();
   });
 
-  test("constructs a default session store when none is given", async () => {
+  test("navigating via the router re-renders the page", async () => {
+    stubCommon();
+    const store = signedInStore();
+    const root = document.createElement("div");
+    const router = routerAt("/");
+    await mountApp(root, store, router);
+    await settle();
+    router.navigate("/account");
+    await settle();
+    expect(root.querySelector(".page h1")?.textContent).toBe("Account");
+  });
+
+  test("defaults the session and router when omitted", async () => {
     const root = document.createElement("div");
     await mountApp(root);
-    // Default store is signed out with no token, so the login screen renders.
-    expect(root.querySelector("main.login")).not.toBeNull();
+    expect(root.querySelector(".auth-page")).not.toBeNull();
+  });
+
+  test("logging in from the login page navigates into the app", async () => {
+    stubCommon({
+      "POST /api/sessions": () => ({
+        status: 200,
+        body: { access_token: "jwt", token_type: "bearer", user: TEST_USER },
+      }),
+    });
+    const store = signedOutStore();
+    const root = document.createElement("div");
+    const router = routerAt("/login");
+    await mountApp(root, store, router);
+    const inputs = root.querySelectorAll("input");
+    (inputs[0] as HTMLInputElement).value = "alice";
+    (inputs[1] as HTMLInputElement).value = "pw";
+    root.querySelector(".auth-page button")?.dispatchEvent(new Event("click"));
+    await settle();
+    // Signed in → navigated to "/" and the shell is shown.
+    expect(router.currentPath()).toBe("/");
+    expect(root.querySelector(".layout")).not.toBeNull();
+  });
+
+  test("the sign-up page's success navigates into the app", async () => {
+    stubCommon({
+      "POST /api/users": () => ({ status: 201, body: TEST_USER }),
+      "POST /api/sessions": () => ({
+        status: 200,
+        body: { access_token: "jwt", token_type: "bearer", user: TEST_USER },
+      }),
+    });
+    const store = signedOutStore();
+    const root = document.createElement("div");
+    const router = routerAt("/signup");
+    await mountApp(root, store, router);
+    const inputs = root.querySelectorAll("input");
+    (inputs[0] as HTMLInputElement).value = "Ada";
+    (inputs[1] as HTMLInputElement).value = "ada";
+    (inputs[2] as HTMLInputElement).value = "s3cretpw!";
+    root.querySelector(".auth-page button")?.dispatchEvent(new Event("click"));
+    await settle();
+    expect(root.querySelector(".layout")).not.toBeNull();
+  });
+
+  test("the shell log-out button returns to the login page", async () => {
+    stubCommon();
+    const store = signedInStore();
+    const root = document.createElement("div");
+    await mountApp(root, store, routerAt("/"));
+    await settle();
+    root.querySelector(".who button")?.dispatchEvent(new Event("click"));
+    await settle();
+    expect(root.querySelector(".auth-page")).not.toBeNull();
+  });
+
+  test("the not-found page's log-out works", async () => {
+    stubCommon();
+    const store = signedInStore();
+    const root = document.createElement("div");
+    await mountApp(root, store, routerAt("/no-such-page"));
+    await settle();
+    expect(root.querySelector(".page h1")?.textContent).toBe("Not found");
+    root.querySelector(".who button")?.dispatchEvent(new Event("click"));
+    await settle();
+    expect(root.querySelector(".auth-page")).not.toBeNull();
   });
 });

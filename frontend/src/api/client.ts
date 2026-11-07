@@ -9,20 +9,27 @@
  */
 
 import type {
-  AgentSessionResponse,
+  AddMemberRequest,
+  ChangePasswordRequest,
   CurrentUserResponse,
   FeedItemResponse,
   HealthResponse,
   LoginRequest,
+  MemberResponse,
   MembershipResponse,
+  MyProjectResponse,
   ProjectDetailResponse,
   ProjectSubmissionRequest,
   ProjectSubmissionResponse,
   ProjectSummaryResponse,
+  ProjectUpdateRequest,
   SignUpRequest,
   TeamCreationRequest,
   TeamCreationResponse,
+  TeamDetailResponse,
+  TeamUpdateRequest,
   TokenResponse,
+  UpdateProfileRequest,
   UUID,
 } from "./types.ts";
 
@@ -124,12 +131,52 @@ export const api = {
     return request<CurrentUserResponse>("/me", { token });
   },
 
+  updateProfile(token: string, body: UpdateProfileRequest): Promise<CurrentUserResponse> {
+    return request<CurrentUserResponse>("/me", { method: "PATCH", token, body });
+  },
+
+  changePassword(token: string, body: ChangePasswordRequest): Promise<void> {
+    return request<void>("/me/password", { method: "PUT", token, body });
+  },
+
+  deleteAccount(token: string): Promise<void> {
+    return request<void>("/me", { method: "DELETE", token });
+  },
+
   myTeams(token: string): Promise<MembershipResponse[]> {
     return request<MembershipResponse[]>("/me/teams", { token });
   },
 
+  myProjects(token: string): Promise<MyProjectResponse[]> {
+    return request<MyProjectResponse[]>("/me/projects", { token });
+  },
+
   createTeam(token: string, body: TeamCreationRequest): Promise<TeamCreationResponse> {
     return request<TeamCreationResponse>("/teams", { method: "POST", token, body });
+  },
+
+  getTeam(token: string, teamId: string): Promise<TeamDetailResponse> {
+    return request<TeamDetailResponse>(`/teams/${teamId}`, { token });
+  },
+
+  updateTeam(token: string, teamId: string, body: TeamUpdateRequest): Promise<TeamDetailResponse> {
+    return request<TeamDetailResponse>(`/teams/${teamId}`, { method: "PATCH", token, body });
+  },
+
+  deleteTeam(token: string, teamId: string): Promise<void> {
+    return request<void>(`/teams/${teamId}`, { method: "DELETE", token });
+  },
+
+  listMembers(token: string, teamId: string): Promise<MemberResponse[]> {
+    return request<MemberResponse[]>(`/teams/${teamId}/members`, { token });
+  },
+
+  addMember(token: string, teamId: string, body: AddMemberRequest): Promise<MemberResponse> {
+    return request<MemberResponse>(`/teams/${teamId}/members`, { method: "POST", token, body });
+  },
+
+  removeMember(token: string, teamId: string, userId: string): Promise<void> {
+    return request<void>(`/teams/${teamId}/members/${userId}`, { method: "DELETE", token });
   },
 
   submitProject(
@@ -152,11 +199,23 @@ export const api = {
     return request<ProjectDetailResponse>(`/projects/${projectId}`, { token });
   },
 
-  getFeed(token: string): Promise<FeedItemResponse[]> {
-    return request<FeedItemResponse[]>("/feed", { token });
+  updateProject(
+    token: string,
+    projectId: string,
+    body: ProjectUpdateRequest,
+  ): Promise<ProjectSummaryResponse> {
+    return request<ProjectSummaryResponse>(`/projects/${projectId}`, {
+      method: "PATCH",
+      token,
+      body,
+    });
   },
 
-  getSession(token: string, sessionId: string): Promise<AgentSessionResponse> {
-    return request<AgentSessionResponse>(`/sessions/${sessionId}`, { token });
+  deleteProject(token: string, projectId: string): Promise<void> {
+    return request<void>(`/projects/${projectId}`, { method: "DELETE", token });
+  },
+
+  getFeed(token: string): Promise<FeedItemResponse[]> {
+    return request<FeedItemResponse[]>("/feed", { token });
   },
 };
