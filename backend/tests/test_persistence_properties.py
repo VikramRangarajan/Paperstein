@@ -398,12 +398,15 @@ _USER_ID = UUID(int=2)
 # A GitHub ``{owner}/{name}`` segment the route's URL validator accepts: non-
 # empty and free of the ``/ ? # % \`` characters that would break the
 # ``https://github.com/{owner}/{name}`` shape (see ``_GITHUB_URL_PATTERN`` in
-# ``app.routes.projects``).
+# ``app.routes.projects``). Bare dot-segments (``.`` and ``..``) are excluded
+# because Pydantic ``HttpUrl`` normalizes them away (``https://github.com/0/.``
+# becomes ``https://github.com/0/``), so the route rejects the URL with ``422``
+# before the persist-failure path runs. Same fix as Property 7's strategy.
 _segment = st.text(
     alphabet=st.characters(min_codepoint=0x21, max_codepoint=0x7E, blacklist_characters="/?#%\\"),
     min_size=1,
     max_size=24,
-)
+).filter(lambda segment: segment not in (".", ".."))
 
 
 @st.composite
