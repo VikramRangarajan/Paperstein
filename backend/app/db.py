@@ -10,9 +10,7 @@ network until a session is actually used.
 import os
 from collections.abc import AsyncGenerator
 
-from pgvector.asyncpg import register_vector
-from sqlalchemy import event, text
-from sqlalchemy.engine.interfaces import AdaptedConnection
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -49,36 +47,24 @@ def _async_url(url: str) -> str:
     return url.replace("postgresql://", f"{_ASYNC_DRIVER}://", 1)
 
 
-def register_pgvector(engine: AsyncEngine) -> None:
-    """Register the pgvector type for every new connection of ``engine``.
-
-    Uses a ``connect`` event so the ``vector`` type is set up as connections are
-    created, without opening one here.
-    """
-
-    @event.listens_for(engine.sync_engine, "connect")
-    def _on_connect(dbapi_connection: AdaptedConnection, connection_record: object) -> None:
-        dbapi_connection.run_async(register_vector)
-
-
 def create_engine() -> AsyncEngine:
     """Create the async engine for the configured Postgres database.
 
     The engine is constructed lazily and does not connect until first use.
+    Vector columns need no per-connection setup: pgvector's SQLAlchemy
+    ``Vector`` type encodes and decodes values as text. Registering pgvector's
+    asyncpg binary codec as well breaks inserts, because that codec rejects the
+    text the ``Vector`` type has already produced.
     """
-    engine = create_async_engine(_async_url(get_database_url()))
-    register_pgvector(engine)
-    return engine
+    return create_async_engine(_async_url(get_database_url()))
 
 
 async def create_tables() -> None:
     """Enable pgvector and create every missing table (existing ones are left alone).
 
-    Uses a short-lived engine *without* the pgvector ``connect`` hook: that hook
-    fails with ``unknown type: public.vector`` until the extension exists, so the
-    extension must be created on a plain connection first. ``create_all`` checks
-    for each table before creating it, so this is safe to run on every startup.
-    It does not alter existing tables; schema changes need a reset or migration.
+    ``create_all`` checks for each table before creating it, so this is safe to
+    run on every startup. It does not alter existing tables; schema changes need
+    a reset or migration.
     """
     engine = create_async_engine(_async_url(get_database_url()))
     try:

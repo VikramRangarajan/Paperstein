@@ -9,6 +9,7 @@ fakes/monkeypatching so the suite reaches 100% coverage without a database.
 """
 
 import pytest
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app import db
@@ -82,34 +83,25 @@ def test_get_session_factory_caches_singleton(monkeypatch: pytest.MonkeyPatch) -
     assert factory.kw["bind"] is db.get_engine()
 
 
-class _FakeDBAPIConnection:
-    """Records the callable passed to ``run_async`` without connecting."""
-
-    def __init__(self) -> None:
-        self.ran: object | None = None
-
-    def run_async(self, fn: object) -> None:
-        self.ran = fn
-
-
-def test_register_pgvector_hook_fires_on_connect(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_create_engine_adds_no_connect_hook(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Regression: an asyncpg pgvector codec registered on connect rejected the
+    # text the SQLAlchemy Vector type already produces, so every KB_Node insert
+    # failed. The app engine must carry exactly the listeners of a bare engine.
     monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost:5432/db")
+    bare = create_async_engine(db._async_url(db.get_database_url()))
+    engine = db.create_engine()
+    assert len(engine.sync_engine.pool.dispatch.connect) == len(
+        bare.sync_engine.pool.dispatch.connect
+    )
 
-    # Build a bare engine (SQLAlchemy may wire its own internal connect
-    # listeners), then register pgvector and capture exactly the listener it
-    # adds. Diffing the listener set is robust to the inner hook being renamed.
-    engine = create_async_engine(db._async_url(db.get_database_url()))
-    before = set(engine.sync_engine.pool.dispatch.connect)
-    db.register_pgvector(engine)
-    added = [fn for fn in engine.sync_engine.pool.dispatch.connect if fn not in before]
-    assert len(added) == 1
 
-    fake_conn = _FakeDBAPIConnection()
-    # Run the pgvector "connect" listener against our fake connection, so the
-    # hook is exercised without a live connection.
-    added[0](fake_conn, object())
-
-    assert fake_conn.ran is db.register_vector
+def test_vector_column_encodes_to_text_without_a_codec() -> None:
+    # Why no codec is needed: the column type itself turns a list into the
+    # pgvector text literal before asyncpg sees it.
+    column_type = db.SQLModel.metadata.tables["kb_node"].c.embedding.type
+    process = column_type.bind_processor(postgresql.asyncpg.dialect())
+    assert process is not None
+    assert process([1.0, 2.5]) == "[1.0,2.5]"
 
 
 class _FakeSession:
