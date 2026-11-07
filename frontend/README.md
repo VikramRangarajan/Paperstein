@@ -27,7 +27,7 @@ bun run dev
    the token expires); **Log out** clears it.
 2. **Pick a team** from the dropdown (your teams, from `GET /api/me/teams`, with
    your role). Or **create a team**; it's added and auto-selected.
-3. **Pick a project** from the per-team dropdown (shown as *name (status)*), or
+3. **Pick a project** from the per-team dropdown (shown as _name (status)_), or
    **submit a project** — give it a name, and optionally a source ref and/or a
    GitHub URL. The new project is added and selected. **Get project** fetches the
    selected project's full detail.
