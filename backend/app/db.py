@@ -7,8 +7,10 @@ engine does not open a connection, so building the engine never touches the
 network until a session is actually used.
 """
 
+import json
 import os
 from collections.abc import AsyncGenerator
+from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
@@ -47,6 +49,22 @@ def _async_url(url: str) -> str:
     return url.replace("postgresql://", f"{_ASYNC_DRIVER}://", 1)
 
 
+def _json_serializer(value: object) -> str:
+    """Encode JSONB values, writing UUIDs as strings.
+
+    The default ``json.dumps`` raises ``TypeError`` on :class:`~uuid.UUID`, and
+    :class:`~app.models.Report` stores experiment ids as ``list[UUID]``. They
+    come back as strings, which the Pydantic response models parse into UUIDs.
+    """
+    return json.dumps(value, default=_encode_uuid)
+
+
+def _encode_uuid(value: object) -> str:
+    if isinstance(value, UUID):
+        return str(value)
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 def create_engine() -> AsyncEngine:
     """Create the async engine for the configured Postgres database.
 
@@ -56,7 +74,7 @@ def create_engine() -> AsyncEngine:
     asyncpg binary codec as well breaks inserts, because that codec rejects the
     text the ``Vector`` type has already produced.
     """
-    return create_async_engine(_async_url(get_database_url()))
+    return create_async_engine(_async_url(get_database_url()), json_serializer=_json_serializer)
 
 
 async def create_tables() -> None:
