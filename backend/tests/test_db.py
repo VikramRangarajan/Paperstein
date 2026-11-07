@@ -137,3 +137,99 @@ async def test_get_session_yields_and_closes(monkeypatch: pytest.MonkeyPatch) ->
     with pytest.raises(StopAsyncIteration):
         await agen.__anext__()
     assert fake_session.closed
+
+
+class _FakeConn:
+    """Records the SQL and sync callables run inside ``engine.begin()``."""
+
+    def __init__(self) -> None:
+        self.sql: list[str] = []
+        self.synced: list[object] = []
+
+    async def execute(self, statement: object) -> None:
+        self.sql.append(str(statement))
+
+    async def run_sync(self, fn: object) -> None:
+        self.synced.append(fn)
+
+
+class _FakeBegin:
+    def __init__(self, conn: _FakeConn) -> None:
+        self.conn = conn
+
+    async def __aenter__(self) -> _FakeConn:
+        return self.conn
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+
+class _FakeEngine:
+    def __init__(self, fail: bool = False) -> None:
+        self.conn = _FakeConn()
+        self.fail = fail
+        self.disposed = False
+        self.url: str | None = None
+
+    def begin(self) -> _FakeBegin:
+        if self.fail:
+            raise ConnectionError("db down")
+        return _FakeBegin(self.conn)
+
+    async def dispose(self) -> None:
+        self.disposed = True
+
+
+@pytest.mark.anyio
+async def test_create_tables_enables_pgvector_then_creates_all(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost:5432/db")
+    engine = _FakeEngine()
+
+    def _fake_create(url: str) -> _FakeEngine:
+        engine.url = url
+        return engine
+
+    monkeypatch.setattr(db, "create_async_engine", _fake_create)
+
+    await db.create_tables()
+
+    assert engine.url == "postgresql+asyncpg://user:pass@localhost:5432/db"
+    # The extension must exist before any vector column is created.
+    assert engine.conn.sql == ["CREATE EXTENSION IF NOT EXISTS vector"]
+    assert engine.conn.synced == [db.SQLModel.metadata.create_all]
+    assert engine.disposed
+
+
+@pytest.mark.anyio
+async def test_create_tables_disposes_engine_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost:5432/db")
+    engine = _FakeEngine(fail=True)
+    monkeypatch.setattr(db, "create_async_engine", lambda url: engine)
+
+    with pytest.raises(ConnectionError, match="db down"):
+        await db.create_tables()
+    assert engine.disposed
+
+
+def test_metadata_registers_every_table() -> None:
+    # Importing app.db must register all models, or create_all would skip tables.
+    expected = {
+        "user",
+        "team",
+        "membership",
+        "repository_reference",
+        "paper",
+        "project",
+        "analysis_result",
+        "fix_record",
+        "agentsession",
+        "experiment",
+        "experimentrun",
+        "report",
+        "knowledge_base",
+        "kb_node",
+        "kb_edge",
+    }
+    assert expected <= set(db.SQLModel.metadata.tables)

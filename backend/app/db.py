@@ -11,7 +11,7 @@ import os
 from collections.abc import AsyncGenerator
 
 from pgvector.asyncpg import register_vector
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.engine.interfaces import AdaptedConnection
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -19,6 +19,9 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
+from sqlmodel import SQLModel
+
+from app import models  # noqa: F401  (registers every table on SQLModel.metadata)
 
 _ASYNC_DRIVER = "postgresql+asyncpg"
 
@@ -66,6 +69,24 @@ def create_engine() -> AsyncEngine:
     engine = create_async_engine(_async_url(get_database_url()))
     register_pgvector(engine)
     return engine
+
+
+async def create_tables() -> None:
+    """Enable pgvector and create every missing table (existing ones are left alone).
+
+    Uses a short-lived engine *without* the pgvector ``connect`` hook: that hook
+    fails with ``unknown type: public.vector`` until the extension exists, so the
+    extension must be created on a plain connection first. ``create_all`` checks
+    for each table before creating it, so this is safe to run on every startup.
+    It does not alter existing tables; schema changes need a reset or migration.
+    """
+    engine = create_async_engine(_async_url(get_database_url()))
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+            await conn.run_sync(SQLModel.metadata.create_all)
+    finally:
+        await engine.dispose()
 
 
 def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:

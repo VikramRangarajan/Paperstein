@@ -15,6 +15,7 @@ import httpx2
 import pytest
 from fastapi import FastAPI
 
+from app import main as main_module
 from app.db import get_session
 from app.main import app, create_app, lifespan
 
@@ -109,16 +110,28 @@ async def test_unknown_api_path_returns_404() -> None:
 
 @pytest.mark.anyio
 async def test_lifespan_validates_database_url(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A valid Postgres URL lets startup complete; no connection is opened.
+    # A valid Postgres URL lets startup complete and creates the tables. The
+    # table creation is stubbed so no connection is opened.
     monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost:5432/db")
+    calls: list[str] = []
+
+    async def _fake_create_tables() -> None:
+        calls.append("create_tables")
+
+    monkeypatch.setattr(main_module, "create_tables", _fake_create_tables)
     built = create_app()
     async with lifespan(built):
-        pass
+        assert calls == ["create_tables"]
 
 
 @pytest.mark.anyio
 async def test_lifespan_rejects_missing_database_url(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    async def _must_not_run() -> None:
+        raise AssertionError("create_tables ran without a valid DATABASE_URL")
+
+    monkeypatch.setattr(main_module, "create_tables", _must_not_run)
     built = FastAPI(lifespan=lifespan)
     with pytest.raises(RuntimeError, match="DATABASE_URL required"):
         async with lifespan(built):
