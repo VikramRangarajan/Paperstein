@@ -29,6 +29,22 @@ export function clear(node: HTMLElement): void {
   node.replaceChildren();
 }
 
+/**
+ * Build an in-app navigation anchor (`<a data-link href="/...">`).
+ *
+ * The `data-link` marker is what the router's delegated click handler looks for
+ * to intercept the click and navigate without a reload. `href` must be an
+ * app-relative path (starting with `/`). The label is set as text, never HTML.
+ */
+export function link(
+  href: string,
+  label: string,
+  attrs: Record<string, string> = {},
+): HTMLAnchorElement {
+  const anchor = el("a", { ...attrs, href, "data-link": "" }, [label]);
+  return anchor;
+}
+
 /** An option for a {@link select} dropdown: a value and its visible label. */
 export interface Option {
   value: string;
@@ -59,14 +75,4 @@ export function select(options: Option[], placeholder?: string): HTMLSelectEleme
     node.append(opt);
   }
   return node;
-}
-
-/**
- * Render a value as formatted JSON inside a `<pre>` for quick inspection.
- *
- * The demo UI shows raw payloads so every route's output is visible; this is
- * the shared renderer for those blocks.
- */
-export function jsonBlock(value: unknown): HTMLPreElement {
-  return el("pre", { class: "json" }, [JSON.stringify(value, null, 2)]);
 }

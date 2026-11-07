@@ -1,33 +1,106 @@
 /**
- * Top-level view: swap between the login screen and the signed-in console.
+ * The application root: owns the {@link Router} and {@link SessionStore}, maps
+ * routes to pages, and renders the right thing for the current URL and auth
+ * state.
  *
- * The {@link SessionStore} is the single source of truth for who is signed in.
- * {@link mountApp} renders the right view for the current state, re-renders on
- * sign-in/out, and — when a token was persisted from a previous visit —
- * validates it against `GET /api/me` so a reload lands straight in the console
- * (or back on login if the token has expired).
+ * Auth routing: `/login` and `/signup` are the signed-out pages. Every other
+ * route requires a signed-in session; when signed out, the app shows the login
+ * page (and the router stays on `/login`). On load, a persisted token is
+ * validated via `GET /api/me` so a reload lands back where it belongs.
+ *
+ * Security: the token lives only in the session store and is sent solely as the
+ * `Authorization` header to same-origin `/api`. Pages build DOM via `el`/
+ * `textContent`, so URL params and server strings are never interpreted as HTML.
  */
 
 import { api } from "../api/client.ts";
-import { buildConsole } from "./console.ts";
-import { clear } from "./dom.ts";
-import { buildLogin } from "./login.ts";
+import { clear, el } from "./dom.ts";
+import { buildLoginPage, buildSignUpPage } from "./login.ts";
+import { buildAccountPage } from "./pages/account.ts";
+import { buildFeedPage } from "./pages/feed.ts";
+import { buildProjectDetailPage } from "./pages/project_detail.ts";
+import { buildProjectsPage } from "./pages/projects.ts";
+import { buildTeamDetailPage } from "./pages/team_detail.ts";
+import { Router } from "./router.ts";
 import { SessionStore } from "./session.ts";
+import { buildShell } from "./shell.ts";
 
-/** Render either the console (when signed in) or the login screen. */
-export function render(root: HTMLElement, session: SessionStore): void {
-  clear(root);
-  const user = session.currentUser;
-  root.append(user ? buildConsole(session, user) : buildLogin(session));
+/** Build a router with every app route registered. */
+export function buildRouter(): Router {
+  return new Router()
+    .add("/login")
+    .add("/signup")
+    .add("/")
+    .add("/projects")
+    .add("/projects/:id")
+    .add("/account")
+    .add("/teams/:id");
 }
 
 /**
- * Validate a persisted token and sign the session in if it still resolves.
+ * Render the view for the current route and auth state into `root`.
  *
- * Called once at mount when a token was restored from storage but no user is
- * resolved yet. A valid token signs the session in (which triggers a re-render
- * to the console); an expired/invalid one is cleared so the login screen shows.
- * Exported so tests can drive the restore path.
+ * Signed-out: only `/login` and `/signup` render their pages; any other path
+ * falls back to the login page. Signed-in: the matched page is wrapped in the
+ * shell; `/login` and `/signup` redirect to `/`. An unknown path shows a simple
+ * not-found inside the shell.
+ */
+export function renderRoute(root: HTMLElement, session: SessionStore, router: Router): void {
+  const navigate = (path: string) => router.navigate(path);
+  const path = router.currentPath();
+  const match = router.resolve(path);
+  clear(root);
+
+  const user = session.currentUser;
+  if (user === null) {
+    if (match?.pattern === "/signup") {
+      root.append(buildSignUpPage(session, () => navigate("/")));
+    } else {
+      root.append(buildLoginPage(session, () => navigate("/")));
+    }
+    return;
+  }
+
+  if (match?.pattern === "/login" || match?.pattern === "/signup") {
+    navigate("/");
+    return;
+  }
+  if (match === null) {
+    const notFound = el("section", { class: "page" }, [el("h1", {}, ["Not found"])]);
+    root.append(buildShell(user, path, notFound, () => session.signOut()));
+    return;
+  }
+
+  const page = buildPage(session, match.pattern, match.params, navigate);
+  root.append(buildShell(user, path, page, () => session.signOut()));
+}
+
+/** Build the page element for a matched signed-in route. */
+function buildPage(
+  session: SessionStore,
+  pattern: string,
+  params: Record<string, string>,
+  navigate: (path: string) => void,
+): HTMLElement {
+  switch (pattern) {
+    case "/projects":
+      return buildProjectsPage(session);
+    case "/projects/:id":
+      return buildProjectDetailPage(session, params.id, navigate);
+    case "/account":
+      return buildAccountPage(session, navigate);
+    case "/teams/:id":
+      return buildTeamDetailPage(session, params.id, navigate);
+    default:
+      return buildFeedPage(session);
+  }
+}
+
+/**
+ * Validate a persisted token so a reload restores the session.
+ *
+ * When a token was stored but no user is resolved, confirm it via `GET /api/me`
+ * and sign in; a failure clears it. Exported for tests.
  */
 export async function restoreSession(session: SessionStore): Promise<void> {
   const token = session.accessToken;
@@ -43,21 +116,22 @@ export async function restoreSession(session: SessionStore): Promise<void> {
 }
 
 /**
- * Mount the app into `root` and keep it in sync with the session.
+ * Mount the app into `root`: wire the router, re-render on navigation and on
+ * sign-in/out, restore any persisted session, and render the initial route.
  *
- * No-op when `root` is missing. Renders the current state, subscribes so a
- * sign-in/out re-renders the whole view, and kicks off a token restore when one
- * was persisted. Returns the restore promise so tests can await it; in the
- * browser it runs in the background.
+ * Returns the restore promise so tests can await it. No-op when `root` is null.
  */
 export function mountApp(
   root: HTMLElement | null,
   session: SessionStore = new SessionStore(),
+  router: Router = buildRouter(),
 ): Promise<void> {
   if (!root) {
     return Promise.resolve();
   }
-  render(root, session);
-  session.subscribe(() => render(root, session));
+  const render = () => renderRoute(root, session, router);
+  router.start(render);
+  session.subscribe(render);
+  render();
   return restoreSession(session);
 }

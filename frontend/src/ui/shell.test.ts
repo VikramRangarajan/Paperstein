@@ -1,0 +1,40 @@
+import { describe, expect, test } from "bun:test";
+import type { CurrentUserResponse } from "../api/types.ts";
+import { buildShell } from "./shell.ts";
+
+const USER: CurrentUserResponse = { id: "u", name: "Alice Chen", username: "alice" };
+
+describe("buildShell", () => {
+  test("renders the sidebar, nav links, content, and the user", () => {
+    const content = document.createElement("section");
+    content.textContent = "page body";
+    const shell = buildShell(USER, "/projects", content, () => {});
+
+    const hrefs = [...shell.querySelectorAll(".sidebar a")].map((a) => a.getAttribute("href"));
+    expect(hrefs).toEqual(["/", "/projects", "/account"]);
+    expect(shell.querySelector(".content")?.textContent).toContain("page body");
+    expect(shell.querySelector(".who")?.textContent).toContain("Alice Chen");
+  });
+
+  test("marks the active nav entry", () => {
+    const shell = buildShell(USER, "/projects", document.createElement("div"), () => {});
+    const active = shell.querySelector("a.active");
+    expect(active?.getAttribute("href")).toBe("/projects");
+  });
+
+  test("home is active only on the root path", () => {
+    const onProjects = buildShell(USER, "/projects", document.createElement("div"), () => {});
+    expect(onProjects.querySelector('a[href="/"]')?.classList.contains("active")).toBe(false);
+    const onHome = buildShell(USER, "/", document.createElement("div"), () => {});
+    expect(onHome.querySelector('a[href="/"]')?.classList.contains("active")).toBe(true);
+  });
+
+  test("the log-out button invokes the callback", () => {
+    let signedOut = false;
+    const shell = buildShell(USER, "/", document.createElement("div"), () => {
+      signedOut = true;
+    });
+    shell.querySelector(".who button")?.dispatchEvent(new Event("click"));
+    expect(signedOut).toBe(true);
+  });
+});

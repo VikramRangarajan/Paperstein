@@ -166,10 +166,66 @@ describe("api wrappers", () => {
     expect(calls[0][0]).toBe("/api/feed");
   });
 
-  test("getSession targets the session path", async () => {
-    const { calls } = stubFetch(200, { session_id: "s" });
-    await api.getSession("jwt", "sess-1");
-    expect(calls[0][0]).toBe("/api/sessions/sess-1");
+  test("updateProfile PATCHes /me", async () => {
+    const { calls } = stubFetch(200, { id: "u", name: "New", username: "ada" });
+    await api.updateProfile("jwt", { name: "New" });
+    expect(calls[0][0]).toBe("/api/me");
+    expect(calls[0][1].method).toBe("PATCH");
+  });
+
+  test("changePassword PUTs /me/password", async () => {
+    const { calls } = stubFetch(204, undefined);
+    await api.changePassword("jwt", { current_password: "a", new_password: "bbbbbbbb" });
+    expect(calls[0][0]).toBe("/api/me/password");
+    expect(calls[0][1].method).toBe("PUT");
+  });
+
+  test("deleteAccount DELETEs /me", async () => {
+    const { calls } = stubFetch(204, undefined);
+    await api.deleteAccount("jwt");
+    expect(calls[0][0]).toBe("/api/me");
+    expect(calls[0][1].method).toBe("DELETE");
+  });
+
+  test("myProjects GETs /me/projects", async () => {
+    const { calls } = stubFetch(200, []);
+    await api.myProjects("jwt");
+    expect(calls[0][0]).toBe("/api/me/projects");
+  });
+
+  test("getTeam / updateTeam / deleteTeam target the team path", async () => {
+    stubFetch(200, { id: "t", name: "T", role: "leader" });
+    await api.getTeam("jwt", "team-1");
+    const upd = stubFetch(200, { id: "t", name: "T2", role: "leader" });
+    await api.updateTeam("jwt", "team-1", { name: "T2" });
+    expect(upd.calls[0][0]).toBe("/api/teams/team-1");
+    expect(upd.calls[0][1].method).toBe("PATCH");
+    const del = stubFetch(204, undefined);
+    await api.deleteTeam("jwt", "team-1");
+    expect(del.calls[0][1].method).toBe("DELETE");
+  });
+
+  test("listMembers / addMember / removeMember target the members path", async () => {
+    const list = stubFetch(200, []);
+    await api.listMembers("jwt", "team-1");
+    expect(list.calls[0][0]).toBe("/api/teams/team-1/members");
+    const add = stubFetch(201, { user_id: "u", name: "B", username: "bob", role: "member" });
+    await api.addMember("jwt", "team-1", { username: "bob" });
+    expect(add.calls[0][1].method).toBe("POST");
+    const rm = stubFetch(204, undefined);
+    await api.removeMember("jwt", "team-1", "user-9");
+    expect(rm.calls[0][0]).toBe("/api/teams/team-1/members/user-9");
+    expect(rm.calls[0][1].method).toBe("DELETE");
+  });
+
+  test("updateProject / deleteProject target the project path", async () => {
+    const upd = stubFetch(200, { id: "p", name: "N", status: "submitted" });
+    await api.updateProject("jwt", "proj-1", { name: "N" });
+    expect(upd.calls[0][0]).toBe("/api/projects/proj-1");
+    expect(upd.calls[0][1].method).toBe("PATCH");
+    const del = stubFetch(204, undefined);
+    await api.deleteProject("jwt", "proj-1");
+    expect(del.calls[0][1].method).toBe("DELETE");
   });
 
   test("health GETs the health path", async () => {

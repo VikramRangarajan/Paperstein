@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { clear, el, jsonBlock, select } from "./dom.ts";
+import { clear, el, link, select } from "./dom.ts";
 
 describe("el", () => {
   test("creates an element with attributes and string children", () => {
@@ -32,15 +32,6 @@ describe("clear", () => {
   });
 });
 
-describe("jsonBlock", () => {
-  test("renders a value as pretty JSON in a pre.json", () => {
-    const pre = jsonBlock({ a: 1 });
-    expect(pre.tagName).toBe("PRE");
-    expect(pre.getAttribute("class")).toBe("json");
-    expect(pre.textContent).toBe('{\n  "a": 1\n}');
-  });
-});
-
 describe("select", () => {
   test("builds options from values and labels", () => {
     const node = select([
@@ -65,5 +56,26 @@ describe("select", () => {
   test("omits the placeholder when not given", () => {
     const node = select([{ value: "a", label: "Alpha" }]);
     expect(node.querySelectorAll("option").length).toBe(1);
+  });
+});
+
+describe("link", () => {
+  test("builds a data-link anchor with the href and text label", () => {
+    const anchor = link("/projects", "Projects");
+    expect(anchor.tagName).toBe("A");
+    expect(anchor.getAttribute("href")).toBe("/projects");
+    expect(anchor.hasAttribute("data-link")).toBe(true);
+    expect(anchor.textContent).toBe("Projects");
+  });
+
+  test("merges extra attributes", () => {
+    const anchor = link("/", "Home", { class: "active" });
+    expect(anchor.getAttribute("class")).toBe("active");
+  });
+
+  test("sets the label as text, not HTML", () => {
+    const anchor = link("/", "<b>x</b>");
+    expect(anchor.querySelector("b")).toBeNull();
+    expect(anchor.textContent).toBe("<b>x</b>");
   });
 });

@@ -180,3 +180,49 @@ export interface MembershipResponse {
   team_name: string;
   role: Role;
 }
+
+// GET /api/me/projects
+export interface MyProjectResponse {
+  id: UUID;
+  name: string;
+  status: string;
+  team_id: UUID;
+}
+
+// PATCH /api/me
+export interface UpdateProfileRequest {
+  name: string;
+}
+
+// PUT /api/me/password
+export interface ChangePasswordRequest {
+  current_password: string;
+  new_password: string;
+}
+
+// GET/PATCH /api/teams/{id}
+export interface TeamDetailResponse {
+  id: UUID;
+  name: string;
+  role: Role;
+}
+export interface TeamUpdateRequest {
+  name: string;
+}
+
+// GET/POST /api/teams/{id}/members
+export interface MemberResponse {
+  user_id: UUID;
+  name: string;
+  username: string;
+  role: Role;
+}
+export interface AddMemberRequest {
+  username: string;
+}
+
+// PATCH /api/projects/{id}
+export interface ProjectUpdateRequest {
+  name?: string;
+  visibility?: Visibility;
+}

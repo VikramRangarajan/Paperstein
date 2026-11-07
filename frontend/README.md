@@ -1,16 +1,16 @@
 # Paperstein frontend
 
-A deliberately plain **dev console** for exercising the backend `/api/*` routes.
-No framework and little styling — the goal is working wiring, not looks.
+A small single-page app over the Paperstein API: real client-side routing with
+a sidebar, built in plain TypeScript (no framework) on Vite + Bun.
 
 ## Running
 
 With the full stack up (`docker compose up --build` from the repo root) and the
 backend seeded (`docker compose exec backend python -m app.seed`), open
-<http://localhost:8080>. The frontend's nginx proxies `/api/*` to the backend,
-so the browser uses a single origin.
+<http://localhost:8080>. nginx serves the built app and proxies `/api/*` to the
+backend, and falls back to `index.html` so deep links (e.g. `/account`) work.
 
-For a dev server with hot reload (proxying to a backend on `localhost:8000`):
+Dev server with hot reload (proxying to a backend on `localhost:8000`):
 
 ```bash
 cd frontend
@@ -18,45 +18,36 @@ bun install
 bun run dev
 ```
 
-## Using the console
+## Routes
 
-1. **Sign in or sign up.** Log in with a username and password, or create an
-   account with the sign-up form (it logs you in immediately). Seeded users are
-   `alice`, `bob`, `carol`, `dave` — all with password `paperstein`. Auth uses a
-   JWT bearer token, stored in `localStorage`, so a reload stays signed in (until
-   the token expires); **Log out** clears it.
-2. **Pick a team** from the dropdown (your teams, from `GET /api/me/teams`, with
-   your role). Or **create a team**; it's added and auto-selected.
-3. **Pick a project** from the per-team dropdown (shown as _name (status)_), or
-   **submit a project** — give it a name, and optionally a source ref and/or a
-   GitHub URL. The new project is added and selected. **Get project** fetches the
-   selected project's full detail.
-4. The **public feed**, **health**, and **get agent session** panels round out
-   the routes that exist today. (Sessions have no list endpoint, so that one
-   takes an id.)
+Real URLs via the History API — back/forward and deep links work:
 
-No UUID copying for the common flow: teams and projects are chosen from
-dropdowns driven by the logged-in user.
+- `/login`, `/signup` — signed-out pages. Sign-up logs you in.
+- `/` — home feed (public projects), the landing page after login.
+- `/projects` — all your projects across every team, with a "group by team"
+  toggle, and a form to submit a new project to a chosen team.
+- `/projects/:id` — a project's details, with edit (name/visibility) and delete
+  (both leader-only on the backend).
+- `/account` — your profile (edit display name, change password, delete
+  account) and your teams (create one, open one).
+- `/teams/:id` — a team's members (add by username / remove), rename, and
+  delete. Leader-only actions are enforced by the backend.
 
-## Scope
-
-Only endpoints that exist in the backend today are wired. Knowledge-base add/
-search, project reports as a standalone view, and the agent-token experiment
-submission are intentionally left out. Project submissions still end in `failed`
-and in-progress runs stay `fixing`/`running` — that is real backend state
-pending the agent/worker work (Task 20), and the UI shows it as-is.
+Auth uses a JWT bearer token kept in `localStorage`; a reload restores the
+session by validating the token via `GET /api/me`. Seeded users: `alice`, `bob`,
+`carol` (password `paperstein`).
 
 ## Layout
 
-- `src/api/types.ts` — TypeScript mirror of the backend request/response models.
-- `src/api/client.ts` — the single `fetch` wrapper (bearer token) and the typed
-  `api.*` methods, including `signUp` and `login`.
-- `src/ui/session.ts` — the signed-in identity (bearer token + resolved user).
-- `src/ui/selection.ts` — the current team/project selection shared by panels.
-- `src/ui/login.ts` — the login and sign-up forms.
-- `src/ui/console.ts` — the signed-in console (dropdowns + panels).
-- `src/ui/app.ts` — swaps between login and console, and restores a persisted
-  token on load.
+- `src/api/` — the typed client (`client.ts`) and the request/response types
+  (`types.ts`); the single place that calls `fetch`.
+- `src/ui/router.ts` — the hand-rolled History-API router (path patterns with
+  `:params`, link interception, back/forward).
+- `src/ui/app.ts` — maps routes to pages and guards signed-in routes.
+- `src/ui/shell.ts` — the sidebar + content layout.
+- `src/ui/pages/` — one module per page.
+- `src/ui/{session,view,dom,field}.ts` — session store, render helpers, and DOM
+  builders. All DOM is built with `textContent`/attributes, never `innerHTML`.
 
 ## Checks
 
@@ -64,5 +55,5 @@ pending the agent/worker work (Task 20), and the UI shows it as-is.
 bun run format
 bun run lint
 bun run build          # tsc typecheck + Vite build
-bun test --coverage    # 100% coverage enforced
+bun test --coverage    # 100% line coverage enforced
 ```

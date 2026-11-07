@@ -1,85 +1,85 @@
 /**
- * The signed-out view: log in with a username/password, or sign up.
+ * The signed-out pages: `/login` and `/signup`.
  *
- * Login (`POST /api/sessions`) returns a bearer token, which is stored in the
- * {@link SessionStore} along with the user. Sign-up (`POST /api/users`) creates
- * an account and then logs in with the same credentials, so a new user lands
- * straight in the console. Backend errors (wrong password, taken username, weak
- * password) are shown inline.
+ * Login (`POST /api/sessions`) returns a bearer token stored in the session;
+ * sign-up (`POST /api/users`) creates the account then logs in. Both navigate
+ * to `/` (the home feed) on success. Errors are shown inline. Each page links
+ * to the other.
  */
 
 import { api } from "../api/client.ts";
-import { clear, el } from "./dom.ts";
+import { el, link } from "./dom.ts";
 import { field } from "./field.ts";
-import { errorMessage } from "./panel.ts";
 import type { SessionStore } from "./session.ts";
+import { runMutation } from "./view.ts";
 
-/**
- * Log in with `username`/`password`, signing the session in on success.
- *
- * Exported so tests can drive the login path directly. Writes an error line to
- * `status` on failure and leaves the session signed out.
- */
-export async function attemptLogin(
+/** Log in and, on success, store the session and go home. */
+export async function doLogin(
   session: SessionStore,
   username: string,
   password: string,
   status: HTMLElement,
+  onSuccess: () => void,
 ): Promise<void> {
-  clear(status);
-  try {
-    const result = await api.login({ username, password });
-    session.signIn(result.access_token, result.user);
-  } catch (error) {
-    status.append(el("p", { class: "error" }, [`Login failed. ${errorMessage(error)}`]));
-  }
+  await runMutation(
+    status,
+    async () => {
+      const result = await api.login({ username, password });
+      session.signIn(result.access_token, result.user);
+    },
+    onSuccess,
+  );
 }
 
-/**
- * Sign up, then log in with the same credentials.
- *
- * On a successful `POST /api/users` the account exists but the client has no
- * token yet, so this immediately logs in. Any error (taken username, weak
- * password) is shown inline and the session stays signed out.
- */
-export async function attemptSignUp(
+/** Sign up, then log in with the same credentials, then go home. */
+export async function doSignUp(
   session: SessionStore,
   name: string,
   username: string,
   password: string,
   status: HTMLElement,
+  onSuccess: () => void,
 ): Promise<void> {
-  clear(status);
-  try {
-    await api.signUp({ name, username, password });
-    await attemptLogin(session, username, password, status);
-  } catch (error) {
-    status.append(el("p", { class: "error" }, [`Sign-up failed. ${errorMessage(error)}`]));
-  }
+  await runMutation(
+    status,
+    async () => {
+      await api.signUp({ name, username, password });
+      const result = await api.login({ username, password });
+      session.signIn(result.access_token, result.user);
+    },
+    onSuccess,
+  );
 }
 
-/** Build the login form (username + password). */
-function loginForm(session: SessionStore, status: HTMLElement): HTMLElement {
+/** Build the `/login` page. */
+export function buildLoginPage(session: SessionStore, goHome: () => void): HTMLElement {
+  const status = el("div", { class: "output" });
   const username = field("Username", "alice");
   const password = field("Password", "");
   password.input.type = "password";
 
   const button = el("button", { type: "button" }, ["Log in"]);
   button.addEventListener("click", () => {
-    void attemptLogin(session, username.input.value, password.input.value, status);
+    void doLogin(session, username.input.value, password.input.value, status, goHome);
   });
 
-  return el("section", { class: "panel" }, [
-    el("h2", {}, ["Log in"]),
-    el("p", {}, ["Seeded users: alice, bob, carol, dave (password: paperstein)."]),
-    username.row,
-    password.row,
-    button,
+  return el("main", { class: "auth-page" }, [
+    el("h1", {}, ["Paperstein"]),
+    el("section", { class: "card" }, [
+      el("h2", {}, ["Log in"]),
+      el("p", { class: "hint" }, ["Seeded users: alice, bob, carol (password: paperstein)."]),
+      username.row,
+      password.row,
+      button,
+      status,
+      el("p", {}, ["No account? ", link("/signup", "Sign up")]),
+    ]),
   ]);
 }
 
-/** Build the sign-up form (name + username + password). */
-function signUpForm(session: SessionStore, status: HTMLElement): HTMLElement {
+/** Build the `/signup` page. */
+export function buildSignUpPage(session: SessionStore, goHome: () => void): HTMLElement {
+  const status = el("div", { class: "output" });
   const name = field("Display name", "Ada Lovelace");
   const username = field("Username", "ada");
   const password = field("Password (min 8 chars)", "");
@@ -87,31 +87,26 @@ function signUpForm(session: SessionStore, status: HTMLElement): HTMLElement {
 
   const button = el("button", { type: "button" }, ["Sign up"]);
   button.addEventListener("click", () => {
-    void attemptSignUp(
+    void doSignUp(
       session,
       name.input.value,
       username.input.value,
       password.input.value,
       status,
+      goHome,
     );
   });
 
-  return el("section", { class: "panel" }, [
-    el("h2", {}, ["Sign up"]),
-    name.row,
-    username.row,
-    password.row,
-    button,
-  ]);
-}
-
-/** Build the whole signed-out screen: login and sign-up, sharing a status area. */
-export function buildLogin(session: SessionStore): HTMLElement {
-  const status = el("div", { class: "output" });
-  return el("main", { class: "app login" }, [
-    el("header", { class: "identity" }, [el("strong", {}, ["Paperstein"])]),
-    loginForm(session, status),
-    signUpForm(session, status),
-    status,
+  return el("main", { class: "auth-page" }, [
+    el("h1", {}, ["Paperstein"]),
+    el("section", { class: "card" }, [
+      el("h2", {}, ["Sign up"]),
+      name.row,
+      username.row,
+      password.row,
+      button,
+      status,
+      el("p", {}, ["Already have an account? ", link("/login", "Log in")]),
+    ]),
   ]);
 }
