@@ -15,7 +15,13 @@ from fastapi import FastAPI
 
 from app.db import create_tables, get_database_url
 from app.embeddings import HashingEmbeddingService, SemanticEdgeBuilder
-from app.pipeline.providers import use_edge_builder, use_embedding_service, use_experiment_queue
+from app.pipeline.cpu_worker import SubprocessWorkerPool
+from app.pipeline.providers import (
+    use_edge_builder,
+    use_embedding_service,
+    use_experiment_queue,
+    use_worker_pool,
+)
 from app.pipeline.queue import ExperimentQueue
 from app.routes import auth, feed, health, internal, knowledge, me, projects, sessions, teams
 from app.security import get_jwt_secret
@@ -34,7 +40,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     through the provider seam so the internal route can enqueue onto it (Req
     13.1). The default Knowledge Base seams (the network-free hashing embedder
     and semantic edge builder) are registered too, since every project
-    submission and KB add goes through them. On shutdown the queue drains
+    submission and KB add goes through them. The default
+    :class:`~app.pipeline.cpu_worker.SubprocessWorkerPool` is registered as the
+    :class:`~app.pipeline.containers.WorkerPool` seam, so each experiment run
+    executes as a bounded local CPU subprocess. On shutdown the queue drains
     in-flight work and stops cleanly, and every provider registration is
     restored.
     """
@@ -47,6 +56,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         use_experiment_queue(queue),
         use_embedding_service(HashingEmbeddingService()),
         use_edge_builder(SemanticEdgeBuilder()),
+        use_worker_pool(SubprocessWorkerPool()),
     ]
     try:
         yield

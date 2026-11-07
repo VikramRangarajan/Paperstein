@@ -20,6 +20,7 @@ from app.db import get_session
 from app.embeddings import HashingEmbeddingService, SemanticEdgeBuilder
 from app.main import app, create_app, lifespan
 from app.pipeline import providers
+from app.pipeline.cpu_worker import SubprocessWorkerPool
 
 
 @pytest.fixture
@@ -127,11 +128,15 @@ async def test_lifespan_validates_database_url(monkeypatch: pytest.MonkeyPatch) 
         # The default KB seams are registered for the app's lifetime.
         assert isinstance(providers.get_embedding_service(), HashingEmbeddingService)
         assert isinstance(providers.get_edge_builder(), SemanticEdgeBuilder)
+        # The default CPU worker pool is registered as the WorkerPool seam.
+        assert isinstance(providers.get_worker_pool(), SubprocessWorkerPool)
     # ...and cleared again on shutdown.
     with pytest.raises(LookupError):
         providers.get_embedding_service()
     with pytest.raises(LookupError):
         providers.get_edge_builder()
+    with pytest.raises(LookupError):
+        providers.get_worker_pool()
 
 
 @pytest.mark.anyio
