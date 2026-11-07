@@ -63,6 +63,10 @@ class FakeResult:
     def scalars(self) -> FakeScalars:
         return FakeScalars(self._rows)
 
+    def all(self) -> list[object]:
+        """Return the rows directly, for a joined column-select's ``result.all()``."""
+        return self._rows
+
 
 class FakeScalars:
     def __init__(self, rows: list[object]) -> None:
