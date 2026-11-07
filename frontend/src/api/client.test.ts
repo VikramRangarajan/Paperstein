@@ -52,24 +52,24 @@ describe("ApiError", () => {
 });
 
 describe("request", () => {
-  test("GET attaches the auth header and prefixes /api, parsing JSON", async () => {
+  test("GET attaches the bearer token and prefixes /api, parsing JSON", async () => {
     const { calls } = stubFetch(200, { status: "ok" });
-    const result = await request<{ status: string }>("/health", { authReference: "alice" });
+    const result = await request<{ status: string }>("/health", { token: "jwt-abc" });
 
     expect(result).toEqual({ status: "ok" });
     const [url, init] = calls[0];
     expect(url).toBe("/api/health");
     expect(init.method).toBe("GET");
     const headers = init.headers as Record<string, string>;
-    expect(headers["X-Auth-Reference"]).toBe("alice");
+    expect(headers.Authorization).toBe("Bearer jwt-abc");
     expect(headers["Content-Type"]).toBeUndefined();
   });
 
-  test("omits the auth header when the reference is empty", async () => {
+  test("omits the Authorization header when no token is given", async () => {
     const { calls } = stubFetch(200, { status: "ok" });
-    await request("/health", { authReference: "" });
+    await request("/health", { token: "" });
     const headers = calls[0][1].headers as Record<string, string>;
-    expect(headers["X-Auth-Reference"]).toBeUndefined();
+    expect(headers.Authorization).toBeUndefined();
   });
 
   test("sends a JSON body with a Content-Type header", async () => {
@@ -78,16 +78,6 @@ describe("request", () => {
     const [, init] = calls[0];
     expect(init.body).toBe('{"name":"Lab"}');
     expect((init.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
-  });
-
-  test("passes through custom headers (agent token)", async () => {
-    const { calls } = stubFetch(202, {});
-    await request("/internal/experiments", {
-      method: "POST",
-      body: {},
-      headers: { "X-Agent-Token": "tok" },
-    });
-    expect((calls[0][1].headers as Record<string, string>)["X-Agent-Token"]).toBe("tok");
   });
 
   test("resolves to undefined on an empty body", async () => {
@@ -117,66 +107,69 @@ describe("request", () => {
 });
 
 describe("api wrappers", () => {
-  test("createTeam posts the body to /teams", async () => {
-    const { calls } = stubFetch(201, { id: "t", name: "Lab", membership_id: "m" });
-    const result = await api.createTeam("alice", { name: "Lab" });
-    expect(result.id).toBe("t");
-    expect(calls[0][0]).toBe("/api/teams");
+  test("signUp posts to /users", async () => {
+    const { calls } = stubFetch(201, { id: "u", name: "Ada", username: "ada" });
+    await api.signUp({ name: "Ada", username: "ada", password: "s3cretpw!" });
+    expect(calls[0][0]).toBe("/api/users");
     expect(calls[0][1].method).toBe("POST");
   });
 
-  test("submitProject targets the team path", async () => {
+  test("login posts to /sessions and returns a token", async () => {
+    const { calls } = stubFetch(200, { access_token: "jwt", token_type: "bearer", user: {} });
+    const result = await api.login({ username: "ada", password: "pw" });
+    expect(result.access_token).toBe("jwt");
+    expect(calls[0][0]).toBe("/api/sessions");
+  });
+
+  test("me GETs /me with the token", async () => {
+    const { calls } = stubFetch(200, { id: "u", name: "Ada", username: "ada" });
+    await api.me("jwt");
+    expect(calls[0][0]).toBe("/api/me");
+    expect((calls[0][1].headers as Record<string, string>).Authorization).toBe("Bearer jwt");
+  });
+
+  test("myTeams GETs /me/teams", async () => {
+    const { calls } = stubFetch(200, []);
+    await api.myTeams("jwt");
+    expect(calls[0][0]).toBe("/api/me/teams");
+  });
+
+  test("createTeam posts the body to /teams", async () => {
+    const { calls } = stubFetch(201, { id: "t", name: "Lab", membership_id: "m" });
+    const result = await api.createTeam("jwt", { name: "Lab" });
+    expect(result.id).toBe("t");
+    expect(calls[0][0]).toBe("/api/teams");
+  });
+
+  test("submitProject targets the team path with a named project", async () => {
     const { calls } = stubFetch(201, { id: "p", status: "submitted" });
-    await api.submitProject("alice", "team-1", { source_ref: "x" });
+    await api.submitProject("jwt", "team-1", { name: "P", source_ref: "x" });
     expect(calls[0][0]).toBe("/api/teams/team-1/projects");
+    expect(JSON.parse(calls[0][1].body as string)).toEqual({ name: "P", source_ref: "x" });
   });
 
   test("listTeamProjects GETs the team projects path", async () => {
     const { calls } = stubFetch(200, []);
-    await api.listTeamProjects("alice", "team-1");
+    await api.listTeamProjects("jwt", "team-1");
     expect(calls[0][0]).toBe("/api/teams/team-1/projects");
-    expect(calls[0][1].method).toBe("GET");
   });
 
   test("getProject targets the project path", async () => {
-    const { calls } = stubFetch(200, { id: "p", status: "completed" });
-    await api.getProject("alice", "proj-1");
+    const { calls } = stubFetch(200, { id: "p", name: "P", status: "completed" });
+    await api.getProject("jwt", "proj-1");
     expect(calls[0][0]).toBe("/api/projects/proj-1");
   });
 
   test("getFeed targets the feed path", async () => {
     const { calls } = stubFetch(200, []);
-    await api.getFeed("alice");
+    await api.getFeed("jwt");
     expect(calls[0][0]).toBe("/api/feed");
   });
 
   test("getSession targets the session path", async () => {
     const { calls } = stubFetch(200, { session_id: "s" });
-    await api.getSession("alice", "sess-1");
+    await api.getSession("jwt", "sess-1");
     expect(calls[0][0]).toBe("/api/sessions/sess-1");
-  });
-
-  test("addKnowledgePaper posts to the KB papers path", async () => {
-    const { calls } = stubFetch(201, { node_id: "n" });
-    await api.addKnowledgePaper("alice", "team-1", { source_ref: "x" });
-    expect(calls[0][0]).toBe("/api/teams/team-1/knowledge/papers");
-  });
-
-  test("searchKnowledge posts to the KB search path", async () => {
-    const { calls } = stubFetch(200, []);
-    await api.searchKnowledge("alice", "team-1", { query: "attention" });
-    expect(calls[0][0]).toBe("/api/teams/team-1/knowledge/search");
-  });
-
-  test("submitExperiment posts with the agent token header", async () => {
-    const { calls } = stubFetch(202, { run_id: "r" });
-    await api.submitExperiment("tok", {
-      project_id: "p",
-      experiment_id: "e",
-      variant: "fixed",
-    });
-    expect(calls[0][0]).toBe("/api/internal/experiments");
-    expect((calls[0][1].headers as Record<string, string>)["X-Agent-Token"]).toBe("tok");
   });
 
   test("health GETs the health path", async () => {
@@ -184,19 +177,5 @@ describe("api wrappers", () => {
     const result = await api.health();
     expect(result.status).toBe("ok");
     expect(calls[0][0]).toBe("/api/health");
-  });
-
-  test("me GETs /me with the auth header", async () => {
-    const { calls } = stubFetch(200, { id: "u", name: "Ada", auth_reference: "alice" });
-    const result = await api.me("alice");
-    expect(result.name).toBe("Ada");
-    expect(calls[0][0]).toBe("/api/me");
-    expect((calls[0][1].headers as Record<string, string>)["X-Auth-Reference"]).toBe("alice");
-  });
-
-  test("myTeams GETs /me/teams", async () => {
-    const { calls } = stubFetch(200, []);
-    await api.myTeams("alice");
-    expect(calls[0][0]).toBe("/api/me/teams");
   });
 });

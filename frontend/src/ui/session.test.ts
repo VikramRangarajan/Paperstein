@@ -25,43 +25,43 @@ class FakeStorage implements Storage {
   }
 }
 
-const USER: CurrentUserResponse = { id: "u1", name: "Ada", auth_reference: "alice" };
+const USER: CurrentUserResponse = { id: "u1", name: "Ada", username: "alice" };
 
 describe("SessionStore", () => {
   test("starts signed out with fresh storage", () => {
     const store = new SessionStore(new FakeStorage());
-    expect(store.authReference).toBe("");
+    expect(store.accessToken).toBe("");
     expect(store.currentUser).toBeNull();
     expect(store.isSignedIn).toBe(false);
   });
 
-  test("restores a persisted reference (still signed out until validated)", () => {
+  test("restores a persisted token (still signed out until validated)", () => {
     const storage = new FakeStorage();
-    storage.setItem("paperstein.authReference", "alice");
+    storage.setItem("paperstein.token", "jwt-abc");
     const store = new SessionStore(storage);
-    expect(store.authReference).toBe("alice");
+    expect(store.accessToken).toBe("jwt-abc");
     expect(store.isSignedIn).toBe(false);
   });
 
-  test("signIn records the user, persists the reference, and notifies", () => {
+  test("signIn records the token and user, persists the token, and notifies", () => {
     const storage = new FakeStorage();
     const store = new SessionStore(storage);
     const seen: Array<CurrentUserResponse | null> = [];
     store.subscribe((user) => seen.push(user));
 
-    store.signIn("alice", USER);
+    store.signIn("jwt-abc", USER);
 
     expect(store.isSignedIn).toBe(true);
     expect(store.currentUser).toEqual(USER);
-    expect(store.authReference).toBe("alice");
-    expect(storage.getItem("paperstein.authReference")).toBe("alice");
+    expect(store.accessToken).toBe("jwt-abc");
+    expect(storage.getItem("paperstein.token")).toBe("jwt-abc");
     expect(seen).toEqual([USER]);
   });
 
-  test("signOut clears the user and the stored reference and notifies", () => {
+  test("signOut clears the user and the stored token and notifies", () => {
     const storage = new FakeStorage();
     const store = new SessionStore(storage);
-    store.signIn("alice", USER);
+    store.signIn("jwt-abc", USER);
     const seen: Array<CurrentUserResponse | null> = [];
     store.subscribe((user) => seen.push(user));
 
@@ -69,8 +69,8 @@ describe("SessionStore", () => {
 
     expect(store.isSignedIn).toBe(false);
     expect(store.currentUser).toBeNull();
-    expect(store.authReference).toBe("");
-    expect(storage.getItem("paperstein.authReference")).toBeNull();
+    expect(store.accessToken).toBe("");
+    expect(storage.getItem("paperstein.token")).toBeNull();
     expect(seen).toEqual([null]);
   });
 
@@ -79,7 +79,7 @@ describe("SessionStore", () => {
     const seen: Array<CurrentUserResponse | null> = [];
     const unsubscribe = store.subscribe((user) => seen.push(user));
 
-    store.signIn("alice", USER);
+    store.signIn("jwt-abc", USER);
     unsubscribe();
     store.signOut();
 
@@ -88,8 +88,8 @@ describe("SessionStore", () => {
 
   test("works without any storage backend", () => {
     const store = new SessionStore(undefined);
-    expect(store.authReference).toBe("");
-    store.signIn("carol", { ...USER, auth_reference: "carol" });
+    expect(store.accessToken).toBe("");
+    store.signIn("jwt", { ...USER, username: "carol" });
     expect(store.isSignedIn).toBe(true);
     store.signOut();
     expect(store.isSignedIn).toBe(false);

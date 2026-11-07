@@ -1,32 +1,30 @@
 /**
- * Holds the current demo identity: the signed-in user and the `X-Auth-Reference`
- * the UI sends.
+ * Holds the current session: the signed-in user and their bearer token.
  *
- * There is no real auth yet — the backend resolves the header to a seeded User,
- * and there is no sign-up endpoint. So "login" is: send a reference, and if
- * `GET /api/me` resolves it, remember that reference and the resolved user. The
- * reference is persisted to `localStorage` so a reload stays signed in;
- * subscribers re-render on sign-in and sign-out.
+ * Login (`POST /api/sessions`) returns a JWT the UI sends as
+ * `Authorization: Bearer <token>` on every authenticated request. The token is
+ * persisted to `localStorage` so a reload stays signed in; subscribers
+ * re-render on sign-in and sign-out.
  */
 
 import type { CurrentUserResponse } from "../api/types.ts";
 
-const STORAGE_KEY = "paperstein.authReference";
+const TOKEN_KEY = "paperstein.token";
 
 export class SessionStore {
-  private reference: string;
+  private token: string;
   private user: CurrentUserResponse | null = null;
   private readonly listeners = new Set<(user: CurrentUserResponse | null) => void>();
   private readonly storage: Storage | undefined;
 
   constructor(storage: Storage | undefined = globalThis.localStorage) {
     this.storage = storage;
-    this.reference = storage?.getItem(STORAGE_KEY) ?? "";
+    this.token = storage?.getItem(TOKEN_KEY) ?? "";
   }
 
-  /** The reference last used to sign in (may be set before validation). */
-  get authReference(): string {
-    return this.reference;
+  /** The persisted bearer token (may be set before the user is resolved). */
+  get accessToken(): string {
+    return this.token;
   }
 
   /** The resolved signed-in user, or null when signed out. */
@@ -34,33 +32,31 @@ export class SessionStore {
     return this.user;
   }
 
-  /** True once a user has been resolved via `GET /api/me`. */
+  /** True once a user has been resolved for the current token. */
   get isSignedIn(): boolean {
     return this.user !== null;
   }
 
-  /** Record a successful sign-in: the validated reference and its user. */
-  signIn(reference: string, user: CurrentUserResponse): void {
-    this.reference = reference;
+  /** Record a successful sign-in: the token and its resolved user. */
+  signIn(token: string, user: CurrentUserResponse): void {
+    this.token = token;
     this.user = user;
-    this.storage?.setItem(STORAGE_KEY, reference);
+    this.storage?.setItem(TOKEN_KEY, token);
     this.notify();
   }
 
-  /** Clear the signed-in user (keeps nothing; forgets the reference). */
+  /** Clear the session (forgets the token and user). */
   signOut(): void {
-    this.reference = "";
+    this.token = "";
     this.user = null;
-    this.storage?.removeItem(STORAGE_KEY);
+    this.storage?.removeItem(TOKEN_KEY);
     this.notify();
   }
 
   /** Subscribe to sign-in/out changes; returns an unsubscribe function. */
   subscribe(listener: (user: CurrentUserResponse | null) => void): () => void {
     this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
+    return () => this.listeners.delete(listener);
   }
 
   private notify(): void {

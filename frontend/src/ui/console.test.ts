@@ -25,7 +25,7 @@ class FakeStorage implements Storage {
   }
 }
 
-const USER: CurrentUserResponse = { id: "u", name: "Alice Chen", auth_reference: "alice" };
+const USER: CurrentUserResponse = { id: "u", name: "Alice Chen", username: "alice" };
 
 type Route = (init: RequestInit) => { status: number; body: unknown };
 
@@ -54,7 +54,7 @@ function stubRoutes(routes: Record<string, Route>): { calls: Array<[string, Requ
 
 function signedInStore(): SessionStore {
   const store = new SessionStore(new FakeStorage());
-  store.signIn("alice", USER);
+  store.signIn("jwt", USER);
   return store;
 }
 

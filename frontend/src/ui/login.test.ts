@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import type { CurrentUserResponse } from "../api/types.ts";
-import { attemptSignIn, buildLogin, SEEDED_USERS } from "./login.ts";
+import { attemptLogin, attemptSignUp, buildLogin } from "./login.ts";
 import { SessionStore } from "./session.ts";
 
 class FakeStorage implements Storage {
@@ -25,27 +25,25 @@ class FakeStorage implements Storage {
   }
 }
 
-/** Stub fetch to resolve /me for known refs and 401 otherwise. */
-function stubMe(known: Record<string, CurrentUserResponse>): void {
-  globalThis.fetch = mock((_url: string, init: RequestInit) => {
-    const headers = (init.headers ?? {}) as Record<string, string>;
-    const ref = headers["X-Auth-Reference"];
-    const user = known[ref];
-    if (user) {
-      return Promise.resolve(
-        new Response(JSON.stringify(user), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
-      );
-    }
+const USER: CurrentUserResponse = { id: "u", name: "Ada", username: "alice" };
+
+type Route = (init: RequestInit) => { status: number; body: unknown };
+
+/** Route stubbed fetch by `METHOD /api/path`; unmatched routes 404. */
+function stubRoutes(routes: Record<string, Route>): { calls: Array<[string, RequestInit]> } {
+  const calls: Array<[string, RequestInit]> = [];
+  globalThis.fetch = mock((url: string, init: RequestInit) => {
+    calls.push([url, init]);
+    const handler = routes[`${init.method ?? "GET"} ${url}`];
+    const { status, body } = handler ? handler(init) : { status: 404, body: { detail: "no stub" } };
     return Promise.resolve(
-      new Response(JSON.stringify({ detail: "Unknown auth reference" }), {
-        status: 401,
+      new Response(JSON.stringify(body), {
+        status,
         headers: { "Content-Type": "application/json" },
       }),
     );
   }) as unknown as typeof fetch;
+  return { calls };
 }
 
 function newStore(): SessionStore {
@@ -56,88 +54,127 @@ afterEach(() => {
   mock.restore();
 });
 
-describe("attemptSignIn", () => {
-  test("signs in when the reference resolves", async () => {
-    const user: CurrentUserResponse = { id: "u", name: "Ada", auth_reference: "alice" };
-    stubMe({ alice: user });
+describe("attemptLogin", () => {
+  test("signs in on correct credentials", async () => {
+    stubRoutes({
+      "POST /api/sessions": () => ({
+        status: 200,
+        body: { access_token: "jwt-ok", token_type: "bearer", user: USER },
+      }),
+    });
     const store = newStore();
     const status = document.createElement("div");
 
-    await attemptSignIn(store, "alice", status);
+    await attemptLogin(store, "alice", "paperstein", status);
 
     expect(store.isSignedIn).toBe(true);
-    expect(store.currentUser).toEqual(user);
+    expect(store.accessToken).toBe("jwt-ok");
+    expect(store.currentUser).toEqual(USER);
     expect(status.querySelector(".error")).toBeNull();
   });
 
-  test("trims the reference before validating", async () => {
-    const user: CurrentUserResponse = { id: "u", name: "Ada", auth_reference: "alice" };
-    stubMe({ alice: user });
-    const store = newStore();
-
-    await attemptSignIn(store, "  alice  ", document.createElement("div"));
-
-    expect(store.authReference).toBe("alice");
-  });
-
-  test("shows an error and stays signed out on a blank reference", async () => {
-    stubMe({});
+  test("shows an error and stays signed out on a 401", async () => {
+    stubRoutes({
+      "POST /api/sessions": () => ({
+        status: 401,
+        body: { detail: "Incorrect username or password" },
+      }),
+    });
     const store = newStore();
     const status = document.createElement("div");
 
-    await attemptSignIn(store, "   ", status);
+    await attemptLogin(store, "alice", "wrong", status);
 
     expect(store.isSignedIn).toBe(false);
-    expect(status.querySelector(".error")?.textContent).toContain("Enter or pick");
+    expect(status.querySelector(".error")?.textContent).toContain("Login failed");
   });
+});
 
-  test("shows an error and stays signed out when the backend rejects it", async () => {
-    stubMe({});
+describe("attemptSignUp", () => {
+  test("creates the account then logs in", async () => {
+    stubRoutes({
+      "POST /api/users": () => ({ status: 201, body: USER }),
+      "POST /api/sessions": () => ({
+        status: 200,
+        body: { access_token: "jwt-new", token_type: "bearer", user: USER },
+      }),
+    });
     const store = newStore();
     const status = document.createElement("div");
 
-    await attemptSignIn(store, "nobody", status);
+    await attemptSignUp(store, "Ada", "alice", "s3cretpw!", status);
+
+    expect(store.isSignedIn).toBe(true);
+    expect(store.accessToken).toBe("jwt-new");
+  });
+
+  test("shows an error and stays signed out when sign-up is rejected", async () => {
+    stubRoutes({
+      "POST /api/users": () => ({ status: 409, body: { detail: "Username already taken" } }),
+    });
+    const store = newStore();
+    const status = document.createElement("div");
+
+    await attemptSignUp(store, "Ada", "alice", "s3cretpw!", status);
 
     expect(store.isSignedIn).toBe(false);
-    expect(status.querySelector(".error")?.textContent).toContain("Sign-in failed");
+    expect(status.querySelector(".error")?.textContent).toContain("Sign-up failed");
   });
 });
 
 describe("buildLogin", () => {
-  test("renders a button per seeded user plus a reference field", () => {
+  test("renders a login form and a sign-up form", () => {
     const login = buildLogin(newStore());
-    const seeded = login.querySelectorAll("button.seeded");
-    expect(seeded.length).toBe(SEEDED_USERS.length);
-    expect(login.querySelector('input[type="text"]')).not.toBeNull();
+    const headings = [...login.querySelectorAll("h2")].map((h) => h.textContent);
+    expect(headings).toContain("Log in");
+    expect(headings).toContain("Sign up");
+    expect(login.querySelectorAll('input[type="password"]').length).toBe(2);
   });
 
-  test("clicking a seeded button signs in", async () => {
-    const user: CurrentUserResponse = { id: "u", name: "Alice Chen", auth_reference: "alice" };
-    stubMe({ alice: user });
+  test("clicking Log in signs in", async () => {
+    stubRoutes({
+      "POST /api/sessions": () => ({
+        status: 200,
+        body: { access_token: "jwt", token_type: "bearer", user: USER },
+      }),
+    });
     const store = newStore();
     const login = buildLogin(store);
 
-    const aliceButton = [...login.querySelectorAll("button.seeded")].find((b) =>
-      b.textContent?.startsWith("Alice"),
+    const section = [...login.querySelectorAll("section")].find(
+      (s) => s.querySelector("h2")?.textContent === "Log in",
     );
-    aliceButton?.dispatchEvent(new Event("click"));
+    const inputs = section?.querySelectorAll("input") ?? [];
+    (inputs[0] as HTMLInputElement).value = "alice";
+    (inputs[1] as HTMLInputElement).value = "paperstein";
+    section?.querySelector("button")?.dispatchEvent(new Event("click"));
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(store.currentUser).toEqual(user);
+    expect(store.isSignedIn).toBe(true);
   });
 
-  test("clicking Sign in with the typed reference signs in", async () => {
-    const user: CurrentUserResponse = { id: "u", name: "Carol", auth_reference: "carol" };
-    stubMe({ carol: user });
+  test("clicking Sign up creates and logs in", async () => {
+    stubRoutes({
+      "POST /api/users": () => ({ status: 201, body: USER }),
+      "POST /api/sessions": () => ({
+        status: 200,
+        body: { access_token: "jwt", token_type: "bearer", user: USER },
+      }),
+    });
     const store = newStore();
     const login = buildLogin(store);
 
-    const input = login.querySelector('input[type="text"]') as HTMLInputElement;
-    input.value = "carol";
-    const signIn = [...login.querySelectorAll("button")].find((b) => b.textContent === "Sign in");
-    signIn?.dispatchEvent(new Event("click"));
+    const section = [...login.querySelectorAll("section")].find(
+      (s) => s.querySelector("h2")?.textContent === "Sign up",
+    );
+    const inputs = section?.querySelectorAll("input") ?? [];
+    (inputs[0] as HTMLInputElement).value = "Ada";
+    (inputs[1] as HTMLInputElement).value = "ada";
+    (inputs[2] as HTMLInputElement).value = "s3cretpw!";
+    section?.querySelector("button")?.dispatchEvent(new Event("click"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(store.currentUser).toEqual(user);
+    expect(store.isSignedIn).toBe(true);
   });
 });

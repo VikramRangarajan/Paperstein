@@ -40,7 +40,7 @@ function buildHeader(session: SessionStore, user: CurrentUserResponse): HTMLElem
   });
   return el("header", { class: "identity" }, [
     el("strong", {}, ["Paperstein dev console"]),
-    el("span", { class: "current" }, [`Signed in as ${user.name} (${user.auth_reference})`]),
+    el("span", { class: "current" }, [`Signed in as ${user.name} (${user.username})`]),
     signOut,
   ]);
 }
@@ -52,7 +52,7 @@ function buildHeader(session: SessionStore, user: CurrentUserResponse): HTMLElem
  * called after creating a team so the new team appears and is auto-selected.
  */
 function buildTeamSection(
-  reference: string,
+  token: string,
   selection: SelectionStore,
 ): { root: HTMLElement; refreshTeams: (selectId?: string) => Promise<void> } {
   const picker = el("div", { class: "picker" }, []);
@@ -62,7 +62,7 @@ function buildTeamSection(
     clear(picker);
     clear(status);
     try {
-      const teams = await api.myTeams(reference);
+      const teams = await api.myTeams(token);
       const options: Option[] = teams.map((team) => ({
         value: team.team_id,
         label: `${team.team_name} — ${team.role}`,
@@ -87,7 +87,7 @@ function buildTeamSection(
   const createButton = el("button", { type: "button" }, ["Create team"]);
   createButton.addEventListener("click", () => {
     void runAction(createOutput, async () => {
-      const created = await api.createTeam(reference, { name: name.input.value });
+      const created = await api.createTeam(token, { name: name.input.value });
       await refreshTeams(created.id);
       return created;
     });
@@ -111,7 +111,7 @@ function buildTeamSection(
  * The dropdown reloads whenever the selected team changes and after a project
  * is submitted. Get-project reads the currently selected project id.
  */
-function buildProjectSection(reference: string, selection: SelectionStore): HTMLElement {
+function buildProjectSection(token: string, selection: SelectionStore): HTMLElement {
   const picker = el("div", { class: "picker" }, []);
   const pickerStatus = el("span", { class: "status" }, []);
 
@@ -123,10 +123,10 @@ function buildProjectSection(reference: string, selection: SelectionStore): HTML
       return;
     }
     try {
-      const projects = await api.listTeamProjects(reference, selection.teamIdValue);
+      const projects = await api.listTeamProjects(token, selection.teamIdValue);
       const options: Option[] = projects.map((project) => ({
         value: project.id,
-        label: `${project.status} — ${project.id}`,
+        label: `${project.name} (${project.status})`,
       }));
       const dropdown = select(options, "Choose a project…");
       dropdown.addEventListener("change", () => selection.setProject(dropdown.value));
@@ -150,6 +150,7 @@ function buildProjectSection(reference: string, selection: SelectionStore): HTML
   });
   void refreshProjects();
 
+  const projectName = field("Project name", "My Reproduction");
   const sourceRef = field("Source ref", "https://arxiv.org/abs/1706.03762");
   const repoUrl = field("Repository URL", "https://github.com/owner/name");
   const submitOutput = el("div", { class: "output" });
@@ -157,7 +158,8 @@ function buildProjectSection(reference: string, selection: SelectionStore): HTML
   submitButton.addEventListener("click", () => {
     void runAction(submitOutput, async () => {
       const teamId = requireTeam(selection);
-      const created = await api.submitProject(reference, teamId, {
+      const created = await api.submitProject(token, teamId, {
+        name: projectName.input.value,
         source_ref: optionalText(sourceRef.input),
         repository_url: optionalText(repoUrl.input),
       });
@@ -167,7 +169,7 @@ function buildProjectSection(reference: string, selection: SelectionStore): HTML
   });
 
   const getPanel = buildPanel("Get selected project", [], "Get project", () =>
-    api.getProject(reference, requireProject(selection)),
+    api.getProject(token, requireProject(selection)),
   );
 
   return el("section", { class: "panel" }, [
@@ -176,6 +178,7 @@ function buildProjectSection(reference: string, selection: SelectionStore): HTML
     pickerStatus,
     el("hr", {}, []),
     el("h3", {}, ["Submit a project to the selected team"]),
+    projectName.row,
     sourceRef.row,
     repoUrl.row,
     submitButton,
@@ -186,8 +189,8 @@ function buildProjectSection(reference: string, selection: SelectionStore): HTML
 }
 
 /** Feed panel: public projects across all teams. */
-function buildFeedPanel(reference: string): HTMLElement {
-  return buildPanel("Public feed", [], "Load feed", () => api.getFeed(reference)).root;
+function buildFeedPanel(token: string): HTMLElement {
+  return buildPanel("Public feed", [], "Load feed", () => api.getFeed(token)).root;
 }
 
 /** Health panel: no auth needed. */
@@ -196,10 +199,10 @@ function buildHealthPanel(): HTMLElement {
 }
 
 /** Session panel: fetch an agent session by id (no list endpoint exists). */
-function buildSessionPanel(reference: string): HTMLElement {
+function buildSessionPanel(token: string): HTMLElement {
   const sessionId = field("Session id");
   return buildPanel("Get agent session", [sessionId.row], "Get session", () =>
-    api.getSession(reference, sessionId.input.value),
+    api.getSession(token, sessionId.input.value),
   ).root;
 }
 
@@ -211,17 +214,17 @@ function buildSessionPanel(reference: string): HTMLElement {
  * picker that fills in.
  */
 export function buildConsole(session: SessionStore, user: CurrentUserResponse): HTMLElement {
-  const reference = user.auth_reference;
+  const token = session.accessToken;
   const selection = new SelectionStore();
-  const team = buildTeamSection(reference, selection);
+  const team = buildTeamSection(token, selection);
   void team.refreshTeams();
 
   return el("main", { class: "app" }, [
     buildHeader(session, user),
     buildHealthPanel(),
-    buildFeedPanel(reference),
+    buildFeedPanel(token),
     team.root,
-    buildProjectSection(reference, selection),
-    buildSessionPanel(reference),
+    buildProjectSection(token, selection),
+    buildSessionPanel(token),
   ]);
 }

@@ -2,11 +2,13 @@
  * Top-level view: swap between the login screen and the signed-in console.
  *
  * The {@link SessionStore} is the single source of truth for who is signed in.
- * {@link mountApp} renders the right view for the current state and re-renders
- * whenever sign-in/out happens, so logging in replaces the login screen with
- * the console and logging out does the reverse.
+ * {@link mountApp} renders the right view for the current state, re-renders on
+ * sign-in/out, and — when a token was persisted from a previous visit —
+ * validates it against `GET /api/me` so a reload lands straight in the console
+ * (or back on login if the token has expired).
  */
 
+import { api } from "../api/client.ts";
 import { buildConsole } from "./console.ts";
 import { clear } from "./dom.ts";
 import { buildLogin } from "./login.ts";
@@ -20,19 +22,42 @@ export function render(root: HTMLElement, session: SessionStore): void {
 }
 
 /**
+ * Validate a persisted token and sign the session in if it still resolves.
+ *
+ * Called once at mount when a token was restored from storage but no user is
+ * resolved yet. A valid token signs the session in (which triggers a re-render
+ * to the console); an expired/invalid one is cleared so the login screen shows.
+ * Exported so tests can drive the restore path.
+ */
+export async function restoreSession(session: SessionStore): Promise<void> {
+  const token = session.accessToken;
+  if (!token || session.isSignedIn) {
+    return;
+  }
+  try {
+    const user = await api.me(token);
+    session.signIn(token, user);
+  } catch {
+    session.signOut();
+  }
+}
+
+/**
  * Mount the app into `root` and keep it in sync with the session.
  *
- * No-op when `root` is missing. Subscribes to the session so a sign-in or
- * sign-out re-renders the whole view; returns nothing (the subscription lives
- * for the page's lifetime, which is the intended behavior for the SPA root).
+ * No-op when `root` is missing. Renders the current state, subscribes so a
+ * sign-in/out re-renders the whole view, and kicks off a token restore when one
+ * was persisted. Returns the restore promise so tests can await it; in the
+ * browser it runs in the background.
  */
 export function mountApp(
   root: HTMLElement | null,
   session: SessionStore = new SessionStore(),
-): void {
+): Promise<void> {
   if (!root) {
-    return;
+    return Promise.resolve();
   }
   render(root, session);
   session.subscribe(() => render(root, session));
+  return restoreSession(session);
 }

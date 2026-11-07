@@ -1,9 +1,9 @@
 /**
  * The single place the frontend talks to the backend `/api/*` surface.
  *
- * All requests go through {@link request}, which attaches the demo auth header
- * (`X-Auth-Reference`) when a reference is set, parses the JSON body, and turns
- * a non-OK response into an {@link ApiError} carrying the status and the
+ * All requests go through {@link request}, which attaches the bearer token
+ * (`Authorization: Bearer <token>`) when one is set, parses the JSON body, and
+ * turns a non-OK response into an {@link ApiError} carrying the status and the
  * backend's `detail`. Views never call `fetch` directly, so error handling and
  * the auth contract live in one place.
  */
@@ -11,21 +11,18 @@
 import type {
   AgentSessionResponse,
   CurrentUserResponse,
-  ExperimentSubmissionRequest,
-  ExperimentSubmissionResponse,
   FeedItemResponse,
   HealthResponse,
-  KnowledgePaperAddRequest,
-  KnowledgePaperAddResponse,
-  KnowledgeSearchRequest,
-  KnowledgeSearchResultResponse,
+  LoginRequest,
   MembershipResponse,
   ProjectDetailResponse,
   ProjectSubmissionRequest,
   ProjectSubmissionResponse,
   ProjectSummaryResponse,
+  SignUpRequest,
   TeamCreationRequest,
   TeamCreationResponse,
+  TokenResponse,
   UUID,
 } from "./types.ts";
 
@@ -66,28 +63,27 @@ export function describeDetail(detail: unknown): string {
   return JSON.stringify(detail);
 }
 
-/** Options for a single API call: the auth reference and request body. */
+/** Options for a single API call: the bearer token and request body. */
 export interface RequestOptions {
   method?: string;
-  authReference?: string | null;
+  token?: string | null;
   body?: unknown;
-  headers?: Record<string, string>;
 }
 
 /**
  * Perform one API request and return the parsed JSON body typed as `T`.
  *
- * Attaches `X-Auth-Reference` when `authReference` is a non-empty string, sends
- * `body` as JSON, and throws {@link ApiError} on a non-OK status. A `204` (or
- * any empty body) resolves to `undefined` cast to `T`.
+ * Attaches `Authorization: Bearer <token>` when `token` is a non-empty string,
+ * sends `body` as JSON, and throws {@link ApiError} on a non-OK status. A `204`
+ * (or any empty body) resolves to `undefined` cast to `T`.
  */
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const headers: Record<string, string> = { ...options.headers };
+  const headers: Record<string, string> = {};
   if (options.body !== undefined) {
     headers["Content-Type"] = "application/json";
   }
-  if (options.authReference) {
-    headers["X-Auth-Reference"] = options.authReference;
+  if (options.token) {
+    headers.Authorization = `Bearer ${options.token}`;
   }
 
   const response = await fetch(`/api${path}`, {
@@ -116,88 +112,51 @@ export const api = {
     return request<HealthResponse>("/health");
   },
 
-  me(authReference: string): Promise<CurrentUserResponse> {
-    return request<CurrentUserResponse>("/me", { authReference });
+  signUp(body: SignUpRequest): Promise<CurrentUserResponse> {
+    return request<CurrentUserResponse>("/users", { method: "POST", body });
   },
 
-  myTeams(authReference: string): Promise<MembershipResponse[]> {
-    return request<MembershipResponse[]>("/me/teams", { authReference });
+  login(body: LoginRequest): Promise<TokenResponse> {
+    return request<TokenResponse>("/sessions", { method: "POST", body });
   },
 
-  createTeam(authReference: string, body: TeamCreationRequest): Promise<TeamCreationResponse> {
-    return request<TeamCreationResponse>("/teams", {
-      method: "POST",
-      authReference,
-      body,
-    });
+  me(token: string): Promise<CurrentUserResponse> {
+    return request<CurrentUserResponse>("/me", { token });
+  },
+
+  myTeams(token: string): Promise<MembershipResponse[]> {
+    return request<MembershipResponse[]>("/me/teams", { token });
+  },
+
+  createTeam(token: string, body: TeamCreationRequest): Promise<TeamCreationResponse> {
+    return request<TeamCreationResponse>("/teams", { method: "POST", token, body });
   },
 
   submitProject(
-    authReference: string,
+    token: string,
     teamId: UUID,
     body: ProjectSubmissionRequest,
   ): Promise<ProjectSubmissionResponse> {
     return request<ProjectSubmissionResponse>(`/teams/${teamId}/projects`, {
       method: "POST",
-      authReference,
+      token,
       body,
     });
   },
 
-  listTeamProjects(authReference: string, teamId: UUID): Promise<ProjectSummaryResponse[]> {
-    return request<ProjectSummaryResponse[]>(`/teams/${teamId}/projects`, {
-      authReference,
-    });
+  listTeamProjects(token: string, teamId: UUID): Promise<ProjectSummaryResponse[]> {
+    return request<ProjectSummaryResponse[]>(`/teams/${teamId}/projects`, { token });
   },
 
-  getProject(authReference: string, projectId: string): Promise<ProjectDetailResponse> {
-    return request<ProjectDetailResponse>(`/projects/${projectId}`, {
-      authReference,
-    });
+  getProject(token: string, projectId: string): Promise<ProjectDetailResponse> {
+    return request<ProjectDetailResponse>(`/projects/${projectId}`, { token });
   },
 
-  getFeed(authReference: string): Promise<FeedItemResponse[]> {
-    return request<FeedItemResponse[]>("/feed", { authReference });
+  getFeed(token: string): Promise<FeedItemResponse[]> {
+    return request<FeedItemResponse[]>("/feed", { token });
   },
 
-  getSession(authReference: string, sessionId: string): Promise<AgentSessionResponse> {
-    return request<AgentSessionResponse>(`/sessions/${sessionId}`, {
-      authReference,
-    });
-  },
-
-  addKnowledgePaper(
-    authReference: string,
-    teamId: UUID,
-    body: KnowledgePaperAddRequest,
-  ): Promise<KnowledgePaperAddResponse> {
-    return request<KnowledgePaperAddResponse>(`/teams/${teamId}/knowledge/papers`, {
-      method: "POST",
-      authReference,
-      body,
-    });
-  },
-
-  searchKnowledge(
-    authReference: string,
-    teamId: UUID,
-    body: KnowledgeSearchRequest,
-  ): Promise<KnowledgeSearchResultResponse[]> {
-    return request<KnowledgeSearchResultResponse[]>(`/teams/${teamId}/knowledge/search`, {
-      method: "POST",
-      authReference,
-      body,
-    });
-  },
-
-  submitExperiment(
-    agentToken: string,
-    body: ExperimentSubmissionRequest,
-  ): Promise<ExperimentSubmissionResponse> {
-    return request<ExperimentSubmissionResponse>("/internal/experiments", {
-      method: "POST",
-      body,
-      headers: { "X-Agent-Token": agentToken },
-    });
+  getSession(token: string, sessionId: string): Promise<AgentSessionResponse> {
+    return request<AgentSessionResponse>(`/sessions/${sessionId}`, { token });
   },
 };
