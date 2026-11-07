@@ -73,7 +73,8 @@ async def get_feed(
     final deterministic tiebreaker. An empty list is returned when no Project is
     public (Req 20.5).
     """
-    kb_add_count = func.count(func.distinct(Knowledge_Base.team_id))
+    # Labelled so each result row exposes it as ``row.kb_add_count``.
+    kb_add_count = func.count(func.distinct(Knowledge_Base.team_id)).label("kb_add_count")
     statement = (
         select(Project.id, Project.status, kb_add_count)
         .outerjoin(KB_Node, col(KB_Node.paper_id) == Project.paper_id)

@@ -152,6 +152,26 @@ async def test_feed_tiebreaks_equal_counts_by_recency() -> None:
 
 
 @pytest.mark.anyio
+async def test_feed_query_names_the_count_column() -> None:
+    # Regression: the count column was unlabelled, so real Postgres rows had no
+    # ``kb_add_count`` attribute and the route raised AttributeError (500). The
+    # fake rows above carry the attribute, so the query's column names are
+    # checked here.
+    session = _FakeSession([])
+    app.dependency_overrides[get_session] = _override_session(session)
+    app.dependency_overrides[deps.get_current_user] = _override_current_user()
+    try:
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
+            await client.get("/api/feed")
+    finally:
+        app.dependency_overrides.clear()
+
+    (statement,) = session.statements
+    assert list(statement.selected_columns.keys()) == ["id", "status", "kb_add_count"]
+
+
+@pytest.mark.anyio
 async def test_feed_empty_when_no_public_projects() -> None:
     response = await _get_feed([])
 
