@@ -29,6 +29,38 @@ export function clear(node: HTMLElement): void {
   node.replaceChildren();
 }
 
+/** An option for a {@link select} dropdown: a value and its visible label. */
+export interface Option {
+  value: string;
+  label: string;
+}
+
+/**
+ * Build a `<select>` from options, with an optional leading placeholder.
+ *
+ * The placeholder is a disabled, selected, empty-value option (e.g. "Choose a
+ * team…") so a dropdown can start unselected. Returns the element; read
+ * `select.value` to get the current choice.
+ */
+export function select(options: Option[], placeholder?: string): HTMLSelectElement {
+  const node = document.createElement("select");
+  if (placeholder !== undefined) {
+    const head = document.createElement("option");
+    head.value = "";
+    head.textContent = placeholder;
+    head.disabled = true;
+    head.selected = true;
+    node.append(head);
+  }
+  for (const option of options) {
+    const opt = document.createElement("option");
+    opt.value = option.value;
+    opt.textContent = option.label;
+    node.append(opt);
+  }
+  return node;
+}
+
 /**
  * Render a value as formatted JSON inside a `<pre>` for quick inspection.
  *

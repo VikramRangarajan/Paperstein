@@ -185,4 +185,18 @@ describe("api wrappers", () => {
     expect(result.status).toBe("ok");
     expect(calls[0][0]).toBe("/api/health");
   });
+
+  test("me GETs /me with the auth header", async () => {
+    const { calls } = stubFetch(200, { id: "u", name: "Ada", auth_reference: "alice" });
+    const result = await api.me("alice");
+    expect(result.name).toBe("Ada");
+    expect(calls[0][0]).toBe("/api/me");
+    expect((calls[0][1].headers as Record<string, string>)["X-Auth-Reference"]).toBe("alice");
+  });
+
+  test("myTeams GETs /me/teams", async () => {
+    const { calls } = stubFetch(200, []);
+    await api.myTeams("alice");
+    expect(calls[0][0]).toBe("/api/me/teams");
+  });
 });

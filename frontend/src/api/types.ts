@@ -145,3 +145,17 @@ export interface ExperimentSubmissionResponse {
 export interface HealthResponse {
   status: string;
 }
+
+// GET /api/me
+export interface CurrentUserResponse {
+  id: UUID;
+  name: string;
+  auth_reference: string;
+}
+
+// GET /api/me/teams
+export interface MembershipResponse {
+  team_id: UUID;
+  team_name: string;
+  role: Role;
+}

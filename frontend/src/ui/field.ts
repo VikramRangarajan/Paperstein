@@ -22,16 +22,6 @@ export function field(label: string, placeholder = "", value = ""): Field {
   return { row, input };
 }
 
-/** Parse an input's value as an integer, or `undefined` when blank/invalid. */
-export function optionalInt(input: HTMLInputElement): number | undefined {
-  const trimmed = input.value.trim();
-  if (trimmed.length === 0) {
-    return undefined;
-  }
-  const parsed = Number.parseInt(trimmed, 10);
-  return Number.isNaN(parsed) ? undefined : parsed;
-}
-
 /** Return the trimmed value, or `undefined` when the input is blank. */
 export function optionalText(input: HTMLInputElement): string | undefined {
   const trimmed = input.value.trim();

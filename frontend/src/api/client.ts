@@ -10,6 +10,7 @@
 
 import type {
   AgentSessionResponse,
+  CurrentUserResponse,
   ExperimentSubmissionRequest,
   ExperimentSubmissionResponse,
   FeedItemResponse,
@@ -18,6 +19,7 @@ import type {
   KnowledgePaperAddResponse,
   KnowledgeSearchRequest,
   KnowledgeSearchResultResponse,
+  MembershipResponse,
   ProjectDetailResponse,
   ProjectSubmissionRequest,
   ProjectSubmissionResponse,
@@ -112,6 +114,14 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 export const api = {
   health(): Promise<HealthResponse> {
     return request<HealthResponse>("/health");
+  },
+
+  me(authReference: string): Promise<CurrentUserResponse> {
+    return request<CurrentUserResponse>("/me", { authReference });
+  },
+
+  myTeams(authReference: string): Promise<MembershipResponse[]> {
+    return request<MembershipResponse[]>("/me/teams", { authReference });
   },
 
   createTeam(authReference: string, body: TeamCreationRequest): Promise<TeamCreationResponse> {

@@ -61,3 +61,31 @@ body {
 .status {
   color: #555;
 }
+
+.seeded-users {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.5rem;
+}
+
+.picker select,
+.panel select {
+  min-width: 24rem;
+  max-width: 100%;
+}
+
+.panel h3 {
+  margin: 0.5rem 0 0.3rem;
+  font-size: 1rem;
+}
+
+hr {
+  border: none;
+  border-top: 1px solid #ddd;
+  margin: 0.6rem 0;
+}
+
+.current {
+  color: #333;
+}
