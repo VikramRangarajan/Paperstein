@@ -18,8 +18,10 @@ retrieve round trip runs in CI against Postgres.
 from datetime import UTC, datetime
 from uuid import UUID
 
+import pytest
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import String, Table, UniqueConstraint
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import SQLModel
 from sqlmodel.sql.sqltypes import AutoString
@@ -691,3 +693,26 @@ def test_kb_edge_table_columns_and_foreign_keys() -> None:
     assert not table.c.dst_node_id.nullable
     # weight is an optional numeric edge weight.
     assert table.c.weight.nullable
+
+
+# Each (child model, attribute, foreign-key column) is a parent link that some
+# route inserts in the same transaction as its parent. SQLAlchemy only orders a
+# flush parent-first when a relationship covers the FK; without one it may
+# insert the child first and Postgres rejects it (seen on POST /api/teams).
+_PARENT_LINKS: list[tuple[type, str, str]] = [
+    (models.Membership, "team", "team_id"),
+    (models.Knowledge_Base, "team", "team_id"),
+    (models.Paper, "repository_reference", "repository_reference_id"),
+    (models.Project, "paper", "paper_id"),
+    (models.KB_Node, "knowledge_base", "knowledge_base_id"),
+    (models.KB_Node, "paper", "paper_id"),
+    (models.KB_Edge, "src_node", "src_node_id"),
+    (models.KB_Edge, "dst_node", "dst_node_id"),
+]
+
+
+@pytest.mark.parametrize(("model", "attr", "fk_column"), _PARENT_LINKS)
+def test_parent_link_orders_inserts(model: type, attr: str, fk_column: str) -> None:
+    relationship = sa_inspect(model).relationships[attr]
+    assert relationship.direction.name == "MANYTOONE"
+    assert [column.name for column in relationship.local_columns] == [fk_column]
