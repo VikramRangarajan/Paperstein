@@ -215,6 +215,25 @@ class FakeSession:
             # another's committed state with a stale instance.
             self._pending.add(key)
 
+    async def delete(self, obj: object) -> None:
+        # Remove a keyed row from both the identity map and the backing store so
+        # a committed delete is visible to later queries. List-only entities are
+        # removed from their Store list. Mirrors ``session.delete`` + flush.
+        if isinstance(obj, (Analysis_Result, Fix_Record, AgentSession)):
+            lists: dict[type, list[object]] = {
+                Analysis_Result: self._store.analyses,  # type: ignore[dict-item]
+                Fix_Record: self._store.fix_records,  # type: ignore[dict-item]
+                AgentSession: self._store.agent_sessions,  # type: ignore[dict-item]
+            }
+            backing_list = lists[type(obj)]
+            if obj in backing_list:
+                backing_list.remove(obj)
+            return
+        key = (type(obj), obj.id)  # type: ignore[attr-defined]
+        self._identity.pop(key, None)
+        self._pending.discard(key)
+        self._store.table(type(obj)).pop(obj.id, None)  # type: ignore[attr-defined]
+
     async def commit(self) -> None:
         # Flush only the instances added/modified since the last commit onto
         # their distinct backing rows, then clear the dirty set.
