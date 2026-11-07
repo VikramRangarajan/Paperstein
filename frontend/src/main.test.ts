@@ -1,19 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { greeting } from "./greeting.ts";
-import { mount } from "./main.ts";
+import { mountApp } from "./ui/app.ts";
 
-describe("mount", () => {
-  test("appends the greeting banner when the root element exists", () => {
+describe("mountApp (bootstrap)", () => {
+  test("mounts the console into a root element", () => {
     const root = document.createElement("div");
-
-    mount(root);
-
-    const banner = root.querySelector("h1");
-    expect(banner).not.toBeNull();
-    expect(banner?.textContent).toBe(greeting(""));
+    mountApp(root);
+    expect(root.querySelector("main.app")).not.toBeNull();
   });
 
   test("is a no-op when the root element is null", () => {
-    expect(() => mount(null)).not.toThrow();
+    expect(() => mountApp(null)).not.toThrow();
   });
 });
