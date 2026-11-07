@@ -7,6 +7,7 @@ const FULL: ProjectDetailResponse = {
   id: "p1",
   name: "Attention",
   status: "completed",
+  visibility: "public",
   repository_reference: { id: "r", host_url: "https://github.com/a/b", owner: "a", name: "b" },
   repo_url: "https://github.com/bot/b",
   fix_records: [{ id: "f", category: "dependencies", summary: "pinned deps" }],
@@ -61,6 +62,24 @@ describe("project detail page", () => {
     const text = page.textContent ?? "";
     expect(text).toContain("install failed");
     expect(text).toContain("needs a GPU");
+  });
+
+  test("visibility dropdown defaults to the project's stored visibility", async () => {
+    stub({ ...FULL, visibility: "public" });
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {});
+    await settle();
+    const manage = [...page.querySelectorAll("section.card")].find((c) =>
+      c.querySelector("h2")?.textContent?.startsWith("Manage"),
+    ) as HTMLElement;
+    expect((manage.querySelector("select") as HTMLSelectElement).value).toBe("public");
+    // And it reflects a private project rather than always the first option.
+    stub({ ...FULL, visibility: "private" });
+    const privatePage = buildProjectDetailPage(signedInStore(), "p1", () => {});
+    await settle();
+    const privateManage = [...privatePage.querySelectorAll("section.card")].find((c) =>
+      c.querySelector("h2")?.textContent?.startsWith("Manage"),
+    ) as HTMLElement;
+    expect((privateManage.querySelector("select") as HTMLSelectElement).value).toBe("private");
   });
 
   test("saving changes PATCHes name and visibility", async () => {

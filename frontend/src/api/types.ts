@@ -75,6 +75,7 @@ export interface ProjectDetailResponse {
   id: UUID;
   name: string;
   status: ProjectStatus;
+  visibility: Visibility;
   repository_reference: RepositoryReferenceResponse | null;
   repo_url: string | null;
   fix_records: FixRecordResponse[] | null;

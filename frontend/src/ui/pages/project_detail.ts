@@ -24,6 +24,7 @@ function renderFacts(project: ProjectDetailResponse): HTMLElement {
   const rows: HTMLElement[] = [
     detailRow("Name", project.name),
     detailRow("Status", project.status),
+    detailRow("Visibility", project.visibility),
     detailRow("Repo URL", project.repo_url ?? "—"),
   ];
   if (project.repository_reference !== null) {
@@ -69,6 +70,9 @@ function buildManage(
     { value: "public", label: "public" },
   ];
   const visibility = select(visibilityOptions);
+  // Default the dropdown to the project's current visibility, not the first
+  // option, so loading the page reflects the real stored value.
+  visibility.value = project.visibility;
   const visibilityRow = el("label", { class: "field" }, [
     el("span", {}, ["Visibility"]),
     visibility,

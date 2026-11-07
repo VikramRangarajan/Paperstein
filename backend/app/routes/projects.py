@@ -266,6 +266,9 @@ class ReportResponse(BaseModel):
 class ProjectDetailResponse(BaseModel):
     """Full retrieval payload for a single Project (Req 5.1–5.5, 16.4).
 
+    ``visibility`` is the Project's current ``public``/``private`` setting, so a
+    client (e.g. the edit form) can reflect the stored value without guessing.
+    It is discovery-safe: the feed already reveals which Projects are public.
     ``repository_reference`` is the Repository_Reference associated with the
     Project's Paper, or ``None`` when the Paper links no repository. ``repo_url``
     is the acquired repository URL, included when present (Req 5.2).
@@ -279,6 +282,7 @@ class ProjectDetailResponse(BaseModel):
     id: UUID
     name: str
     status: ProjectStatus
+    visibility: Visibility
     repository_reference: RepositoryReferenceResponse | None
     repo_url: str | None
     fix_records: list[FixRecordResponse] | None
@@ -430,6 +434,7 @@ async def get_project(
             id=project.id,
             name=project.name,
             status=project.status,
+            visibility=project.visibility,
             repository_reference=repository_reference,
             repo_url=project.repo_url,
             fix_records=None,
@@ -449,6 +454,7 @@ async def get_project(
         id=project.id,
         name=project.name,
         status=project.status,
+        visibility=project.visibility,
         repository_reference=repository_reference,
         repo_url=project.repo_url,
         fix_records=fix_records,
