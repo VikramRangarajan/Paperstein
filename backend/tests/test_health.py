@@ -17,7 +17,9 @@ from fastapi import FastAPI
 
 from app import main as main_module
 from app.db import get_session
+from app.embeddings import HashingEmbeddingService, SemanticEdgeBuilder
 from app.main import app, create_app, lifespan
+from app.pipeline import providers
 
 
 @pytest.fixture
@@ -122,6 +124,14 @@ async def test_lifespan_validates_database_url(monkeypatch: pytest.MonkeyPatch) 
     built = create_app()
     async with lifespan(built):
         assert calls == ["create_tables"]
+        # The default KB seams are registered for the app's lifetime.
+        assert isinstance(providers.get_embedding_service(), HashingEmbeddingService)
+        assert isinstance(providers.get_edge_builder(), SemanticEdgeBuilder)
+    # ...and cleared again on shutdown.
+    with pytest.raises(LookupError):
+        providers.get_embedding_service()
+    with pytest.raises(LookupError):
+        providers.get_edge_builder()
 
 
 @pytest.mark.anyio

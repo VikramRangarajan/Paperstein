@@ -14,7 +14,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.db import create_tables, get_database_url
-from app.pipeline.providers import use_experiment_queue
+from app.embeddings import HashingEmbeddingService, SemanticEdgeBuilder
+from app.pipeline.providers import use_edge_builder, use_embedding_service, use_experiment_queue
 from app.pipeline.queue import ExperimentQueue
 from app.routes import feed, health, internal, knowledge, projects, sessions, teams
 
@@ -30,19 +31,27 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     startup the in-process :class:`~app.pipeline.queue.ExperimentQueue` is
     constructed, its single consumer task started, and the queue registered
     through the provider seam so the internal route can enqueue onto it (Req
-    13.1). On shutdown the queue drains in-flight work and stops cleanly, and the
-    provider registration is restored.
+    13.1). The default Knowledge Base seams (the network-free hashing embedder
+    and semantic edge builder) are registered too, since every project
+    submission and KB add goes through them. On shutdown the queue drains
+    in-flight work and stops cleanly, and every provider registration is
+    restored.
     """
     get_database_url()
     await create_tables()
     queue = ExperimentQueue()
     queue.start()
-    restore = use_experiment_queue(queue)
+    restores = [
+        use_experiment_queue(queue),
+        use_embedding_service(HashingEmbeddingService()),
+        use_edge_builder(SemanticEdgeBuilder()),
+    ]
     try:
         yield
     finally:
         await queue.stop()
-        restore()
+        for restore in reversed(restores):
+            restore()
 
 
 def create_app() -> FastAPI:
