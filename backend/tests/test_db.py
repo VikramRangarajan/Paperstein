@@ -8,6 +8,8 @@ constructs the engine lazily, and the connection-dependent paths (the pgvector
 fakes/monkeypatching so the suite reaches 100% coverage without a database.
 """
 
+from uuid import UUID
+
 import pytest
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -225,3 +227,20 @@ def test_metadata_registers_every_table() -> None:
         "kb_edge",
     }
     assert expected <= set(db.SQLModel.metadata.tables)
+
+
+def test_engine_json_serializer_writes_uuids_as_strings(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Regression: Report.reproduced is list[UUID] in a JSONB column, and the
+    # default json.dumps raised TypeError, so a completed run's Report failed.
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost:5432/db")
+    engine = db.create_engine()
+    assert engine.sync_engine.dialect._json_serializer is db._json_serializer
+    run_id = UUID("12345678-1234-5678-1234-567812345678")
+    assert db._json_serializer({"reproduced": [run_id], "n": 1}) == (
+        '{"reproduced": ["12345678-1234-5678-1234-567812345678"], "n": 1}'
+    )
+
+
+def test_json_serializer_still_rejects_unknown_types() -> None:
+    with pytest.raises(TypeError, match="Object of type object is not JSON serializable"):
+        db._json_serializer({"bad": object()})
