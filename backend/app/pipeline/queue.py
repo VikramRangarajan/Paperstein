@@ -259,21 +259,21 @@ class ExperimentQueue:
         """Move the Project owning ``run`` to ``rejected`` with ``reason`` (Req 15.2).
 
         Resolves the run's Experiment and its owning Project and records the
-        ``rejection_reason`` describing the breach. The ``rejected`` status is a
-        legal successor only of ``analyzing`` and ``fixing`` (see
-        :data:`app.pipeline.status.LEGAL_TRANSITIONS`); a cap/timeout breach can
-        also occur while the Project is in ``verifying`` (a ``fixed``-variant run)
-        or after it has already reached a terminal state (a run finishing late).
-        Calling :func:`advance_status` from those states would raise ``ValueError``
-        and kill the consumer, so the transition is **guarded** by
-        :func:`is_legal_transition`: only transition to ``rejected`` when it is a
-        legal successor of the Project's current status. When it is not, the
-        breach is still recorded by persisting ``rejection_reason`` and
-        committing without changing the status — never an illegal transition and
-        never a mutated-but-uncommitted object. (Routing a verifying-phase breach
-        to ``failed`` is deliberately out of scope here; Task 15 owns verify-loop
-        semantics.) A run whose Experiment or Project can no longer be resolved
-        is skipped.
+        ``rejection_reason`` describing the breach. Under the collapsed status
+        model (``submitted → running → completed | failed | rejected``) a cap/
+        timeout breach happens while the agent-driven Project is ``running``, and
+        ``running → rejected`` is a legal transition — so the normal path drives
+        the Project to the ``rejected`` terminal and persists its one Report. But
+        the transition stays **guarded** by :func:`is_legal_transition` for the
+        late-breach case: a run can finish *after* the Project has already reached
+        a terminal state (e.g. the agent wrote its report, or an earlier run
+        already rejected it), and ``rejected`` is not a legal successor of an
+        absorbing terminal. Calling :func:`advance_status` from a terminal state
+        would raise ``ValueError`` and kill the consumer, so the guard records the
+        breach reason and commits *without* changing the status rather than
+        attempting an illegal transition — never an illegal transition and never a
+        mutated-but-uncommitted object. A run whose Experiment or Project can no
+        longer be resolved is skipped.
 
         When the legal transition fires, the Project has reached the ``rejected``
         terminal, so the one Report for it is persisted here
@@ -299,8 +299,8 @@ class ExperimentQueue:
             # reach a terminal state here, so no Report is persisted on this path.
             await persist_report(project, session)
         else:
-            # Transition is illegal from the current status (e.g. ``verifying``
-            # or an already-terminal state). Record the breach reason without an
-            # illegal transition, committing so the outcome stays consistent.
+            # Transition is illegal from the current status (an already-terminal
+            # state from a late-finishing run). Record the breach reason without
+            # an illegal transition, committing so the outcome stays consistent.
             session.add(project)
             await session.commit()

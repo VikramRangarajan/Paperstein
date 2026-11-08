@@ -78,14 +78,14 @@ async def test_projects_cover_each_kind_of_outcome() -> None:
         "completed": 2,
         "rejected": 1,
         "failed": 1,
-        "fixing": 1,
+        "running": 1,
         "submitted": 1,
     }
     assert {p.visibility for p in projects} == {"public", "private"}
     by_status = {p.status: p for p in projects}
     assert by_status["failed"].error_message
     assert by_status["rejected"].rejection_reason
-    assert by_status["fixing"].project_metadata["agent_token"] == "dev-agent-token-bert"
+    assert by_status["running"].project_metadata["agent_token"] == "dev-agent-token-bert"
 
 
 @pytest.mark.anyio

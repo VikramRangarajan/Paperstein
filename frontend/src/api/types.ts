@@ -12,15 +12,7 @@ export type UUID = string;
 // Literal value sets from app/models.py.
 export type Role = "leader" | "member";
 export type Visibility = "public" | "private";
-export type ProjectStatus =
-  | "submitted"
-  | "analyzing"
-  | "forking"
-  | "fixing"
-  | "verifying"
-  | "completed"
-  | "failed"
-  | "rejected";
+export type ProjectStatus = "submitted" | "running" | "completed" | "failed" | "rejected";
 export type FixCategory =
   | "dependencies"
   | "structure"

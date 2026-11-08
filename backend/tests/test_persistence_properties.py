@@ -179,10 +179,7 @@ def _projects(draw: st.DrawFn) -> Project:
             st.sampled_from(
                 (
                     "submitted",
-                    "analyzing",
-                    "forking",
-                    "fixing",
-                    "verifying",
+                    "running",
                     "completed",
                     "failed",
                     "rejected",

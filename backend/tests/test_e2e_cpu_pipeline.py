@@ -1,33 +1,34 @@
-"""End-to-end CPU pipeline test: real orchestrator + queue + real subprocess worker.
+"""End-to-end CPU pipeline test: agent drives MCP + real queue + real subprocess worker.
 
 This is the companion to :mod:`tests.test_e2e_pipeline`, but it swaps the canned
 :class:`~tests.fakes.FakeWorkerPool` for the **real**
 :class:`~app.pipeline.cpu_worker.SubprocessWorkerPool` running a **real** CPU
-experiment. It proves the whole reproduce-and-verify loop runs on actual
-executed code, not canned metrics: a submission flows through the real
-orchestrator DAG, the real serialized :class:`~app.pipeline.queue.ExperimentQueue`,
-and the real subprocess worker.
+experiment. It proves the whole agent-driven reproduce loop runs on actual
+executed code, not canned metrics: a submission launches the shrunk orchestrator,
+which launches the fake agent; the agent drives the real MCP tools — declare the
+experiment, submit a baseline then a fixed run through the real serialized
+:class:`~app.pipeline.queue.ExperimentQueue` and the real subprocess worker, read
+their results, and write the report — exactly as the real headless Kiro agent
+would, with only the agent's judgement faked.
 
-Crucially, it drives the worker through the **run-spec contract** rather than the
-default argv contract: every enqueued run carries a :class:`~app.models.RunSpec`
-whose ``setup`` + ``run`` shell lines prepare the environment and run a tiny
-numerical experiment (the Basel sum ``sum 1/n^2 -> pi^2/6``) that writes its
-``abs_error`` to the spec's ``metrics_path``. The orchestrator's enqueue seam is
-wrapped (via ``monkeypatch``) so each baseline/fixed run is created with that
-RunSpec, so the real worker genuinely executes ``setup`` then ``run`` as shell
-commands and reproduces over the resulting metrics. Both the ``baseline`` and
-``fixed`` variants compute the same stable value, so the ``fixed`` run reproduces
-the ``baseline`` within tolerance and the Project reaches ``completed`` with the
-experiment reproduced — and each run carries a per-run log FILE reference.
+Crucially, the agent submits each run through the **run-spec contract** rather
+than the default argv contract: the :class:`~tests.fakes.MCPDrivingAgentRunner`
+is given a ``run_spec_factory`` producing a :class:`~app.models.RunSpec` whose
+``setup`` + ``run`` shell lines prepare the environment and run a tiny numerical
+experiment (the Basel sum ``sum 1/n^2 -> pi^2/6``) that writes its ``abs_error``
+to the spec's ``metrics_path``. So the real worker genuinely executes ``setup``
+then ``run`` as shell commands and the agent reproduces over the resulting
+metrics. Both the ``baseline`` and ``fixed`` variants compute the same stable
+value, so the agent reads matching metrics and writes a ``completed`` report with
+the experiment reproduced — and each run carries a per-run log FILE reference.
 
-Only the coding agent (:class:`~tests.fakes.FakeAgentRunner`) and the database
-(:mod:`tests.e2e_support`) are faked; the worker pool, queue, orchestrator,
-status machine, verify gate, and report persistence are the real code under
-test. The fake agent declares one ``config_found`` experiment so the real
-baseline/fixed runs are enqueued and executed by the real worker. The queue's
-fixed repo-mount path (:data:`app.pipeline.queue._REPO_MOUNT`) is pointed at a
-temp fixture directory holding the experiment script, exercising the real
-queue→pool ``repo_dir`` plumbing against runnable code.
+Only the coding agent's decisions (:class:`~tests.fakes.MCPDrivingAgentRunner`)
+and the database (:mod:`tests.e2e_support`) are faked; the worker pool, queue,
+MCP tools, status machine, verify helper, and report persistence are the real
+code under test. The queue's fixed repo-mount path
+(:data:`app.pipeline.queue._REPO_MOUNT`) is pointed at a temp fixture directory
+holding the experiment script, exercising the real queue→pool ``repo_dir``
+plumbing against runnable code.
 """
 
 from __future__ import annotations
@@ -39,21 +40,19 @@ from uuid import UUID
 
 import httpx2
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import db
 from app.db import get_session
 from app.main import app
-from app.models import ExperimentRun, Knowledge_Base, Membership, RunSpec, RunVariant, Team
-from app.pipeline import launch, orchestrator, providers
+from app.models import Knowledge_Base, Membership, RunSpec, Team
+from app.pipeline import launch, providers
 from app.pipeline import queue as queue_module
 from app.pipeline.cpu_worker import SubprocessWorkerPool
-from app.pipeline.enqueue import enqueue_experiment_run
 from app.pipeline.queue import ExperimentQueue
 from app.security import create_access_token
 from tests.auth_helpers import bearer, make_user
 from tests.e2e_support import FakeSession, FakeSessionFactory, Store
-from tests.fakes import FakeAgentRunner, FakeEdgeBuilder, FakeEmbeddingService
+from tests.fakes import FakeEdgeBuilder, FakeEmbeddingService, MCPDrivingAgentRunner
 
 _USERNAME = "cpu-e2e-member"
 _REPO_URL = "https://github.com/acme/demo"
@@ -106,28 +105,6 @@ def _seed_member(store: Store) -> tuple[UUID, UUID]:
     store.memberships[membership.id] = membership
     store.knowledge_bases[knowledge_base.id] = knowledge_base
     return team.id, user.id
-
-
-@pytest.fixture
-def run_spec_enqueue(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Wrap the orchestrator's enqueue seam so every run carries the Basel RunSpec.
-
-    The orchestrator enqueues baseline and fixed runs through
-    :func:`app.pipeline.enqueue.enqueue_experiment_run`; wrapping that call to
-    pass ``run_spec=_basel_run_spec()`` makes the real worker execute the
-    run-spec (``setup`` + ``run`` shell) contract for every run end to end,
-    without changing production code. The real enqueue is still used — only the
-    ``run_spec`` argument is injected.
-    """
-
-    async def _with_run_spec(
-        experiment_id: UUID, variant: RunVariant, session: AsyncSession
-    ) -> ExperimentRun:
-        return await enqueue_experiment_run(
-            experiment_id, variant, session, run_spec=_basel_run_spec()
-        )
-
-    monkeypatch.setattr(orchestrator, "enqueue_experiment_run", _with_run_spec)
 
 
 @pytest.fixture
@@ -201,23 +178,25 @@ async def _drain_pipeline(queue: ExperimentQueue) -> None:
 
 @pytest.mark.anyio
 async def test_cpu_experiment_runs_for_real_and_reproduces(
-    store: Store, queue: ExperimentQueue, fixture_repo: Path, run_spec_enqueue: None
+    store: Store, queue: ExperimentQueue, fixture_repo: Path
 ) -> None:
     """A submission reproduces end to end over metrics from a real run-spec subprocess.
 
-    Black-box: POST a submission, let the real pipeline run the real
-    SubprocessWorkerPool against the fixture repo via the run-spec (setup + run
-    shell) contract, then GET the project. The baseline and fixed runs both run
-    the RunSpec's ``setup`` (``echo`` + ``mkdir``) then ``run`` (``python
-    basel.py``) lines, writing a real ``abs_error`` metric to the spec's
-    ``metrics_path``; the fixed run reproduces the baseline within tolerance, so
-    the Project reaches ``completed`` with the experiment reproduced and a single
-    Report. Asserts the runs carry the worker's real computed metrics (a small,
-    equal ``abs_error``) and a per-run log FILE reference, proving genuine
-    run-spec execution rather than canned values.
+    Black-box: POST a submission, let the fake agent drive the real MCP tools
+    against the real SubprocessWorkerPool and the fixture repo via the run-spec
+    (setup + run shell) contract, then GET the project. The baseline and fixed
+    runs both run the RunSpec's ``setup`` (``echo`` + ``mkdir``) then ``run``
+    (``python basel.py``) lines, writing a real ``abs_error`` metric to the
+    spec's ``metrics_path``; the fixed run matches the baseline within tolerance,
+    so the agent reads reproducing metrics and writes a ``completed`` report with
+    the experiment reproduced. Asserts the runs carry the worker's real computed
+    metrics (a small, equal ``abs_error``) and a per-run log FILE reference,
+    proving genuine run-spec execution rather than canned values.
     """
     team_id, user_id = _seed_member(store)
-    providers.use_agent_runner(FakeAgentRunner())
+    # The fake agent submits every run with the Basel RunSpec, so the real worker
+    # executes the setup+run shell contract end to end.
+    providers.use_agent_runner(MCPDrivingAgentRunner(run_spec_factory=_basel_run_spec))
 
     headers = bearer(create_access_token(user_id))
     async with _client() as client:
@@ -278,7 +257,7 @@ async def test_cpu_experiment_runs_for_real_and_reproduces(
 
 @pytest.mark.anyio
 async def test_cpu_experiment_crash_is_an_ordinary_failure_not_a_rejection(
-    store: Store, queue: ExperimentQueue, run_spec_enqueue: None, monkeypatch: pytest.MonkeyPatch
+    store: Store, queue: ExperimentQueue, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A baseline run whose experiment crashes is an ordinary failure, not a rejection.
 
@@ -288,11 +267,14 @@ async def test_cpu_experiment_crash_is_an_ordinary_failure_not_a_rejection(
     not a resource rejection). The baseline run is persisted ``failed`` with empty
     metrics and the Project still completes (Req 14.4) — crucially **never**
     ``rejected``, since a crash is a failure, not a capability gap. (An empty
-    baseline metric map is vacuously reproduced by ``verify.reproduced``, which is
-    an orthogonal edge case this test does not assert on.)
+    baseline metric map is vacuously reproduced by ``verify.reproduced``, so the
+    agent's comparison records the experiment as reproduced and writes a
+    ``completed`` report — an orthogonal edge case this test does not assert on
+    beyond the status; the point here is that a crash is never a resource
+    rejection.)
     """
     team_id, user_id = _seed_member(store)
-    providers.use_agent_runner(FakeAgentRunner())
+    providers.use_agent_runner(MCPDrivingAgentRunner(run_spec_factory=_basel_run_spec))
 
     # A directory with no basel.py: the run-spec's run line fails to exec it.
     with tempfile.TemporaryDirectory() as empty:
@@ -322,9 +304,9 @@ async def test_cpu_experiment_crash_is_an_ordinary_failure_not_a_rejection(
     # A crash is an ordinary failure, not a capability rejection: the Project is
     # not ``rejected``. The baseline run failed with empty metrics; per
     # ``verify.reproduced`` an empty baseline map is vacuously reproduced, so the
-    # gate records the experiment as reproduced and the Project still completes
-    # (Req 14.4). The point of this test is the status, not that split: a crash
-    # must never be a resource rejection.
+    # agent records the experiment as reproduced and writes a ``completed``
+    # report. The point of this test is the status: a crash must never be a
+    # resource rejection.
     assert payload["status"] == "completed"
     assert len(store.experiments) == 1
     report = payload["report"]
@@ -333,7 +315,7 @@ async def test_cpu_experiment_crash_is_an_ordinary_failure_not_a_rejection(
     assert report["rejection_reason"] is None
 
     # The real worker ran a baseline run that failed with empty metrics (the
-    # subprocess could not exec a missing experiment.py).
+    # subprocess could not exec a missing basel.py).
     baseline_runs = [run for run in store.runs.values() if run.variant == "baseline"]
     assert len(baseline_runs) == 1
     assert baseline_runs[0].status == "failed"

@@ -23,11 +23,14 @@ so each opens its own :class:`~sqlalchemy.ext.asyncio.AsyncSession` through the
 :func:`app.db.get_session_factory` seam — exactly like the orchestrator and the
 experiment queue — rather than the request-scoped ``get_session`` dependency.
 Each tool persists immediately and independently, so a Project fills in
-progressively as the agent calls them. This PR does **not** change the status
-model or tear down the orchestrator's verify/retry/report loop (that is PR C);
-:func:`write_report` reuses the existing :func:`app.pipeline.report.persist_report`
-and :func:`app.pipeline.status.advance_status`, and raises a clear error rather
-than forcing an illegal status transition.
+progressively as the agent calls them. The agent is the pipeline: the status
+model collapses to ``submitted → running → completed | failed | rejected`` and
+the Project is already ``running`` when the agent calls the tools, so
+:func:`write_report` advances ``running → completed | failed | rejected`` (all
+legal) through :func:`app.pipeline.status.advance_status`, reusing
+:func:`app.pipeline.report.persist_report`, and raises a clear error rather than
+forcing an illegal transition. :func:`set_activity` lets the agent post a short
+free-text progress line onto the Project for the live UI.
 """
 
 from pathlib import Path
@@ -258,30 +261,26 @@ async def write_report(
     """Persist the Project's one :class:`~app.models.Report` and drive it terminal.
 
     Gated by ``agent_token`` for ``project_id`` and scoped to that Project. This
-    is the agent's verdict. The ``reproduced`` / ``not_reproduced`` Experiment id
-    lists and ``summary`` describe the reproduction outcome.
+    is the agent's final verdict. The ``reproduced`` / ``not_reproduced``
+    Experiment id lists and ``summary`` describe the reproduction outcome.
 
-    Because this PR keeps the existing status model unchanged
-    (``submitted → ... → verifying → completed`` with
-    :func:`app.pipeline.status.advance_status` as the gate), the tool expects the
-    Project to already be in a state from which the terminal transition is legal:
+    The status model is ``submitted → running → completed | failed | rejected``,
+    so when the agent calls this the Project is in ``running`` and all three
+    terminal transitions are legal:
 
     * **Completed verdict** (default, ``rejected_for_resources`` False): the
-      Project must be in ``verifying`` so ``verifying → completed`` is legal. The
-      Report is persisted via :func:`app.pipeline.report.persist_report` with the
-      agent's verdict threaded in as a :class:`~app.pipeline.report.ReportVerdict`,
-      then the Project is advanced to ``completed``.
+      Project advances ``running → completed`` and the Report is persisted via
+      :func:`app.pipeline.report.persist_report` with the agent's verdict
+      threaded in as a :class:`~app.pipeline.report.ReportVerdict`.
     * **Rejected verdict** (``rejected_for_resources`` True): the
-      ``rejection_reason`` is recorded on the Project and it is advanced to
-      ``rejected`` (legal only from ``analyzing`` / ``fixing``); the Report is
-      then persisted recording ``rejected_for_resources`` + the reason.
+      ``rejection_reason`` is recorded on the Project, it advances
+      ``running → rejected``, and the Report is persisted recording
+      ``rejected_for_resources`` + the reason.
 
     When the terminal transition is **not** legal from the Project's current
-    status, a tool error is raised and no state is corrupted — the full
-    status-model collapse that would let a freshly-submitted Project be driven
-    straight to a terminal state is deferred to PR C. ``persist_report`` is the
-    single Report writer, so calling it more than once never creates a second
-    Report.
+    status (e.g. the Project already reached a terminal state), a tool error is
+    raised and no state is corrupted. ``persist_report`` is the single Report
+    writer, so calling it more than once never creates a second Report.
 
     Raises:
         ToolError: when the Project is unknown, the token does not match it, or
@@ -307,6 +306,30 @@ async def write_report(
                 session,
                 verdict=ReportVerdict(reproduced=reproduced, not_reproduced=not_reproduced),
             )
+
+
+@mcp.tool
+async def set_activity(agent_token: str, project_id: UUID, activity: str) -> None:
+    """Update the Project's short free-text "current activity" line (progress UI).
+
+    Gated by ``agent_token`` for ``project_id`` and scoped to that Project.
+    ``activity`` is a short human-readable line (e.g. "analyzing paper", "running
+    experiment 2") the agent posts as it moves between phases, so the frontend
+    can show live progress. Advisory only: it is persisted on the Project's
+    ``activity`` field and never drives the status machine. An empty/whitespace
+    line is a clean tool error so the UI never shows a blank activity.
+
+    Raises:
+        ToolError: when the Project is unknown, the token does not match it, or
+            the activity is empty.
+    """
+    if not activity.strip():
+        raise ToolError("Activity must be a non-empty string")
+    async with db.get_session_factory()() as session:
+        project = await _authenticate(project_id, agent_token, session)
+        project.activity = activity
+        session.add(project)
+        await session.commit()
 
 
 def _read_log_tail(log_path: str | None, *, max_lines: int = 20) -> str | None:

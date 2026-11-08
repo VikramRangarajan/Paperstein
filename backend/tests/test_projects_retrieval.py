@@ -214,7 +214,7 @@ async def test_get_project_rejected_includes_rejection_reason() -> None:
 @pytest.mark.anyio
 async def test_get_project_includes_repository_reference() -> None:
     repo_id = uuid4()
-    project = _project(status="forking")
+    project = _project(status="running")
     paper = Paper(id=_PAPER_ID, source_ref="arxiv:1", repository_reference_id=repo_id)
     repository = Repository_Reference(
         id=repo_id,
@@ -243,7 +243,7 @@ async def test_get_project_includes_repository_reference() -> None:
 @pytest.mark.anyio
 async def test_get_project_repository_reference_missing_row() -> None:
     # The Paper links a repository id, but the referenced row is absent.
-    project = _project(status="forking")
+    project = _project(status="running")
     paper = Paper(id=_PAPER_ID, source_ref="arxiv:1", repository_reference_id=uuid4())
     response = await _get_project(
         {Project: [project], Paper: [paper], Repository_Reference: [], Report: []}
@@ -255,7 +255,7 @@ async def test_get_project_repository_reference_missing_row() -> None:
 
 @pytest.mark.anyio
 async def test_get_project_missing_paper_has_no_repository_reference() -> None:
-    project = _project(status="forking")
+    project = _project(status="running")
     response = await _get_project({Project: [project], Paper: [], Report: []})
 
     assert response.status_code == 200
@@ -324,7 +324,7 @@ async def test_get_private_project_non_member_returns_403() -> None:
 
 @pytest.mark.anyio
 async def test_get_private_project_member_allowed() -> None:
-    project = _project(visibility="private", status="analyzing")
+    project = _project(visibility="private", status="running")
     paper = Paper(id=_PAPER_ID, source_ref="arxiv:1", repository_reference_id=None)
     membership = Membership(id=uuid4(), user_id=_USER_ID, team_id=_TEAM_ID, role="member")
     response = await _get_project(
@@ -332,7 +332,7 @@ async def test_get_private_project_member_allowed() -> None:
     )
 
     assert response.status_code == 200
-    assert response.json()["status"] == "analyzing"
+    assert response.json()["status"] == "running"
     assert response.json()["visibility"] == "private"
 
 

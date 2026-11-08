@@ -43,6 +43,7 @@ from app.mcp_server import (
     declare_experiment,
     get_experiment_result,
     record_fix,
+    set_activity,
     submit_experiment,
     write_analysis,
     write_report,
@@ -483,8 +484,8 @@ async def test_record_fix_wrong_token_raises(store: Store) -> None:
 
 
 @pytest.mark.anyio
-async def test_write_report_completed_from_verifying(store: Store) -> None:
-    project = _seed_project(store, status="verifying")
+async def test_write_report_completed_from_running(store: Store) -> None:
+    project = _seed_project(store, status="running")
     project.repo_url = "https://github.com/acme/demo"
     experiment = Experiment(project_id=project.id, name="e", number=1)
     store.experiments[experiment.id] = experiment
@@ -508,8 +509,8 @@ async def test_write_report_completed_from_verifying(store: Store) -> None:
 
 
 @pytest.mark.anyio
-async def test_write_report_rejected_from_fixing(store: Store) -> None:
-    project = _seed_project(store, status="fixing")
+async def test_write_report_rejected_from_running(store: Store) -> None:
+    project = _seed_project(store, status="running")
     reason = "Experiments require a GPU; too heavy for the CPU-only demo."
 
     await write_report(
@@ -531,8 +532,8 @@ async def test_write_report_rejected_from_fixing(store: Store) -> None:
 
 @pytest.mark.anyio
 async def test_write_report_illegal_transition_raises_and_preserves_state(store: Store) -> None:
-    # A freshly-submitted project cannot legally reach ``completed``; the tool
-    # must raise and leave the status untouched (no corrupted state).
+    # A freshly-submitted project cannot legally reach ``completed`` directly;
+    # the tool must raise and leave the status untouched (no corrupted state).
     project = _seed_project(store, status="submitted")
     with pytest.raises(ToolError, match="illegal status transition"):
         await write_report(
@@ -547,20 +548,21 @@ async def test_write_report_illegal_transition_raises_and_preserves_state(store:
 
 
 @pytest.mark.anyio
-async def test_write_report_illegal_rejected_transition_raises(store: Store) -> None:
-    # ``rejected`` is not a legal successor of ``verifying``; the tool must raise.
-    project = _seed_project(store, status="verifying")
+async def test_write_report_illegal_from_terminal_raises(store: Store) -> None:
+    # Once terminal (``completed``), no further transition is legal; the tool
+    # must raise rather than attempt an illegal transition out of a terminal.
+    project = _seed_project(store, status="completed")
     with pytest.raises(ToolError, match="illegal status transition"):
         await write_report(
             agent_token=_TOKEN,
             project_id=project.id,
             reproduced=[],
             not_reproduced=[],
-            summary="cannot reject from verifying",
+            summary="already done",
             rejected_for_resources=True,
             rejection_reason="nope",
         )
-    assert store.projects[project.id].status == "verifying"
+    assert store.projects[project.id].status == "completed"
     assert store.reports == {}
 
 
@@ -575,6 +577,34 @@ async def test_write_report_unknown_project_raises(store: Store) -> None:
             summary="x",
         )
     assert store.reports == {}
+
+
+# --------------------------------------------------------------------------- #
+# set_activity                                                                #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.anyio
+async def test_set_activity_updates_the_project(store: Store) -> None:
+    project = _seed_project(store, status="running")
+    await set_activity(agent_token=_TOKEN, project_id=project.id, activity="running experiment 2")
+    assert store.projects[project.id].activity == "running experiment 2"
+
+
+@pytest.mark.anyio
+async def test_set_activity_empty_raises(store: Store) -> None:
+    project = _seed_project(store, status="running")
+    with pytest.raises(ToolError, match="non-empty"):
+        await set_activity(agent_token=_TOKEN, project_id=project.id, activity="   ")
+    assert store.projects[project.id].activity is None
+
+
+@pytest.mark.anyio
+async def test_set_activity_wrong_token_raises(store: Store) -> None:
+    project = _seed_project(store, status="running")
+    with pytest.raises(ToolError, match="Agent token does not match the project"):
+        await set_activity(agent_token="wrong", project_id=project.id, activity="x")
+    assert store.projects[project.id].activity is None
 
 
 # --------------------------------------------------------------------------- #

@@ -10,14 +10,20 @@ Engine construction stays lazy, so startup validation never opens a connection.
 
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
+from pathlib import Path
+from uuid import UUID
 
 from fastapi import FastAPI
 
+from app import db
 from app.db import create_tables, get_database_url
 from app.embeddings import HashingEmbeddingService, SemanticEdgeBuilder
 from app.mcp_server import mcp
+from app.models import Project
+from app.pipeline.agent_runner import KiroCliAgentRunner
 from app.pipeline.cpu_worker import SubprocessWorkerPool
 from app.pipeline.providers import (
+    use_agent_runner,
     use_edge_builder,
     use_embedding_service,
     use_experiment_queue,
@@ -37,6 +43,25 @@ must run ``_mcp_app.lifespan`` in addition to our startup, or tool calls over
 the transport fail because the session manager never started."""
 
 
+async def _record_transcript_path(project_id: UUID, transcript_path: Path) -> None:
+    """Persist ``transcript_path`` on the Project (the real runner's callback).
+
+    Opens its own session through the :func:`app.db.get_session_factory` seam
+    (the runner runs outside any request) and stores the per-run transcript file
+    path on the Project's ``transcript_path`` column, so the frontend can surface
+    a live, watchable transcript. A ``project_id`` that no longer resolves is a
+    no-op. This keeps the :class:`~app.pipeline.agent_runner.KiroCliAgentRunner`
+    free of ORM/session concerns — it only calls this injected callback.
+    """
+    async with db.get_session_factory()() as session:
+        project = await session.get(Project, project_id)
+        if project is None:
+            return
+        project.transcript_path = str(transcript_path)
+        session.add(project)
+        await session.commit()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     """Validate ``DATABASE_URL``, start the experiment queue, then run the app.
@@ -53,9 +78,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     submission and KB add goes through them. The default
     :class:`~app.pipeline.cpu_worker.SubprocessWorkerPool` is registered as the
     :class:`~app.pipeline.containers.WorkerPool` seam, so each experiment run
-    executes as a bounded local CPU subprocess. The in-process MCP app's own
-    lifespan is composed in alongside this startup (via an
-    :class:`~contextlib.AsyncExitStack`), because FastMCP's streamable-HTTP
+    executes as a bounded local CPU subprocess. The real
+    :class:`~app.pipeline.agent_runner.KiroCliAgentRunner` is registered as the
+    :class:`~app.pipeline.agent.AgentRunner` seam (wired to the transcript-path
+    callback), so a submission launches the real headless Kiro CLI agent. The
+    in-process MCP app's own lifespan is composed in alongside this startup (via
+    an :class:`~contextlib.AsyncExitStack`), because FastMCP's streamable-HTTP
     transport starts its session manager in that lifespan; without entering it
     the mounted ``/mcp`` tools would have no running session manager to serve
     them. On shutdown the queue drains in-flight work and stops cleanly, every
@@ -71,6 +99,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         use_embedding_service(HashingEmbeddingService()),
         use_edge_builder(SemanticEdgeBuilder()),
         use_worker_pool(SubprocessWorkerPool()),
+        use_agent_runner(KiroCliAgentRunner(_record_transcript_path)),
     ]
     try:
         async with AsyncExitStack() as stack:

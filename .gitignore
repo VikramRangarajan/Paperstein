@@ -6,6 +6,12 @@ __pycache__/
 .coverage.*
 htmlcov/
 .pytest_cache/
+.ruff_cache/
+.hypothesis/
+.uvcache/
+
+# Agent run transcripts (per-project live markdown, written at runtime)
+transcripts/
 
 # Node / TypeScript / frontend
 node_modules/
@@ -16,3 +22,6 @@ dist/
 
 # OS / editor
 .DS_Store
+
+# External agent tooling scratch
+.agents/

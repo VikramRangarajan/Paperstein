@@ -145,7 +145,7 @@ def _factory_seam(store: _Store):
     return seam
 
 
-def _seed_run(store: _Store, *, status: str = "fixing") -> ExperimentRun:
+def _seed_run(store: _Store, *, status: str = "running") -> ExperimentRun:
     """Create a Project/Experiment/ExperimentRun chain in the store and return the run."""
     project = Project(
         name="demo",
@@ -258,7 +258,7 @@ async def test_happy_path_captures_metrics_status_and_artifact() -> None:
     assert pool.runs == [run]
     # The owning Project was not rejected on a clean run.
     experiment = store.experiments[run.experiment_id]
-    assert store.projects[experiment.project_id].status == "fixing"
+    assert store.projects[experiment.project_id].status == "running"
 
 
 @pytest.mark.anyio
@@ -295,15 +295,19 @@ async def test_cap_exceeded_outcome_rejects_the_project() -> None:
 
 
 @pytest.mark.anyio
-async def test_cap_breach_in_verifying_persists_no_report() -> None:
-    """A cap breach that cannot legally transition persists no Report.
+async def test_cap_breach_after_terminal_persists_no_report() -> None:
+    """A cap breach that cannot legally transition (already terminal) persists no Report.
 
-    A ``verifying`` Project has no legal ``rejected`` successor, so the guard
-    skips the transition: the Project does not reach a terminal state on this
-    path, so no Report is persisted here (the orchestrator finalizes it instead).
+    Under the collapsed status model ``running → rejected`` is legal, so a normal
+    cap breach rejects the Project. But a run can finish *late*, after the Project
+    already reached a terminal state (e.g. the agent wrote its report, or an
+    earlier run already rejected it); ``rejected`` is not a legal successor of an
+    absorbing terminal, so the guard skips the transition — the Project stays in
+    its terminal state, the breach reason is recorded, and no second Report is
+    persisted here.
     """
     store = _Store()
-    run = _seed_run(store, status="verifying")
+    run = _seed_run(store, status="completed")
     queue = _make_queue(store, FakeWorkerPool(cap_exceeded=True))
 
     queue.start()
@@ -312,8 +316,8 @@ async def test_cap_breach_in_verifying_persists_no_report() -> None:
     await queue.stop()
 
     project = store.projects[store.experiments[run.experiment_id].project_id]
-    # Illegal transition skipped: still verifying, reason recorded, no Report.
-    assert project.status == "verifying"
+    # Illegal transition skipped: still completed, reason recorded, no Report.
+    assert project.status == "completed"
     assert project.rejection_reason is not None
     assert store.reports == {}
 
@@ -343,20 +347,20 @@ async def test_wallclock_timeout_rejects_the_project() -> None:
 
 
 @pytest.mark.anyio
-async def test_cap_breach_in_verifying_does_not_crash_and_records_reason() -> None:
-    """A cap breach while the Project is ``verifying`` must not crash the consumer.
+async def test_cap_breach_after_terminal_does_not_crash_and_records_reason() -> None:
+    """A late cap breach on an already-terminal Project must not crash the consumer.
 
-    ``verifying`` has no legal ``rejected`` successor, so the guard must skip the
-    transition (leaving the status unchanged) while still recording the
-    rejection_reason, and a subsequently enqueued run must still process —
-    proving the single consumer survived the illegal-transition path.
+    A terminal (``completed``) Project has no legal ``rejected`` successor, so the
+    guard must skip the transition (leaving the status unchanged) while still
+    recording the rejection_reason, and a subsequently enqueued run must still
+    process — proving the single consumer survived the illegal-transition path.
     """
     store = _Store()
-    breached = _seed_run(store, status="verifying")
-    follow_up = _seed_run(store, status="fixing")
+    breached = _seed_run(store, status="completed")
+    follow_up = _seed_run(store, status="running")
 
     class _CapThenCleanPool:
-        """Caps the first run (the verifying breach), succeeds afterwards."""
+        """Caps the first run (the late breach), succeeds afterwards."""
 
         def __init__(self) -> None:
             self.calls = 0
@@ -378,11 +382,11 @@ async def test_cap_breach_in_verifying_does_not_crash_and_records_reason() -> No
     await queue.stop()
 
     # The breached run is still stamped terminal, but the Project was NOT
-    # illegally transitioned — it stays ``verifying`` — yet the breach reason is
+    # illegally transitioned — it stays ``completed`` — yet the breach reason is
     # recorded and committed.
     assert breached.status == "failed"
     breached_project = store.projects[store.experiments[breached.experiment_id].project_id]
-    assert breached_project.status == "verifying"
+    assert breached_project.status == "completed"
     assert breached_project.rejection_reason is not None
     assert "resource cap" in breached_project.rejection_reason
 
@@ -481,12 +485,13 @@ async def test_session_commit_raising_does_not_crash_the_consumer() -> None:
 async def test_timeout_stamps_the_run_terminal_in_addition_to_rejecting() -> None:
     """A wall-clock timeout stamps the run terminal (failed + finished_at).
 
-    The Project is in ``fixing`` so the transition to ``rejected`` is legal and
+    The Project is in ``running`` so the transition to ``rejected`` is legal and
     still happens; additionally the timed-out run must not be left in
-    ``running`` — it is stamped ``failed`` with ``finished_at`` set.
+    ``running`` (its run status) — it is stamped ``failed`` with ``finished_at``
+    set.
     """
     store = _Store()
-    run = _seed_run(store, status="fixing")
+    run = _seed_run(store, status="running")
 
     class _HangingPool:
         async def run_experiment(self, run: ExperimentRun, repo_dir: Path) -> ExperimentOutcome:
@@ -503,7 +508,7 @@ async def test_timeout_stamps_the_run_terminal_in_addition_to_rejecting() -> Non
     # The timed-out run is stamped terminal, not left stuck in ``running``.
     assert run.status == "failed"
     assert run.finished_at is not None
-    # And the ``fixing`` Project still legally reached ``rejected`` (existing behavior).
+    # And the ``running`` Project still legally reached ``rejected``.
     project = store.projects[store.experiments[run.experiment_id].project_id]
     assert project.status == "rejected"
     assert project.rejection_reason is not None
