@@ -14,9 +14,11 @@ The per-project token mint happens at container launch in a later task
 dedicated token column on the data model yet. For verification now, the expected
 token is held on the Project's free-form ``project_metadata`` JSONB under the
 ``agent_token`` key, resolved through the small, substitutable
-:func:`_resolve_project_token` seam. When the real launch minting lands it can
-write that same slot (or this one function can be repointed at a dedicated
-store) without touching the route's gate logic.
+:func:`app.agent_auth.resolve_project_token` seam. That gate — load the Project,
+resolve its expected token, constant-time compare the presented one, fail closed
+on any gap — is shared with the in-process MCP tools (:mod:`app.mcp_server`)
+through :func:`app.agent_auth.authenticate_agent`, so the security logic lives
+in one place rather than being duplicated across the two agent-facing surfaces.
 
 Gate behaviour (Req 17.3, 17.4):
 
@@ -29,7 +31,6 @@ Gate behaviour (Req 17.3, 17.4):
   returned with the enqueued run's id.
 """
 
-import hmac
 from typing import Annotated
 from uuid import UUID
 
@@ -38,8 +39,9 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
+from app.agent_auth import AgentAuthError, authenticate_agent
 from app.db import get_session
-from app.models import Experiment, Project, RunVariant
+from app.models import Experiment, RunVariant
 from app.pipeline.enqueue import enqueue_experiment_run
 
 router = APIRouter(tags=["internal"])
@@ -74,26 +76,6 @@ class ExperimentSubmissionResponse(BaseModel):
     run_id: UUID
 
 
-def _resolve_project_token(project: Project) -> str | None:
-    """Return the per-project agent token expected for ``project``, or ``None``.
-
-    The token is minted at the Project's agent-container launch (Req 17.2); that
-    minting lands in a later task (Task 20) and there is no dedicated token
-    column yet, so for now the expected value is read from the Project's
-    free-form ``project_metadata`` JSONB under the ``agent_token`` key. A Project
-    with no minted token returns ``None`` and therefore matches no presented
-    token. An empty or whitespace-only minted token is likewise treated as
-    absent (``None``) so the gate stays fully fail-closed: a blank expected token
-    can never authorize a request, regardless of what the future minting code
-    writes. This single lookup is the substitutable seam the real launch minting
-    can repoint without changing the route's gate.
-    """
-    token = project.project_metadata.get("agent_token")
-    if not isinstance(token, str) or not token.strip():
-        return None
-    return token
-
-
 @router.post(
     "/internal/experiments",
     status_code=status.HTTP_202_ACCEPTED,
@@ -107,12 +89,12 @@ async def submit_experiment(
 
     The request is gated by the per-project agent token presented in the
     ``X-Agent-Token`` header rather than by a User (Req 17.2). The referenced
-    Project is loaded first: an unknown ``project_id`` yields ``404``. The
-    presented token is then compared against the Project's expected token
-    (resolved through :func:`_resolve_project_token`) using a constant-time
-    comparison (:func:`hmac.compare_digest`) to avoid a timing side-channel; a
-    mismatch yields ``403`` (Req 17.4). Only an Experiment already declared for
-    **that specific** Project may be enqueued, so the ``experiment_id`` is
+    Project is loaded and the presented token validated against it through the
+    shared :func:`app.agent_auth.authenticate_agent` gate: an unknown
+    ``project_id`` yields ``404`` and a token that does not match the Project
+    yields ``403`` (Req 17.4), using a constant-time comparison to avoid a
+    timing side-channel. Only an Experiment already declared for **that specific**
+    Project may be enqueued, so the ``experiment_id`` is
     looked up scoped to the
     Project's id; an experiment that is not declared for the Project yields
     ``403`` (Req 17.3, 17.4). On a match a ``queued`` ExperimentRun is created
@@ -123,22 +105,15 @@ async def submit_experiment(
         HTTPException: ``404`` on an unknown Project, or ``403`` when the token
             does not match the Project or the Experiment is not declared for it.
     """
-    project_result = await session.execute(select(Project).where(Project.id == payload.project_id))
-    project = project_result.scalars().first()
-    if project is None:
+    try:
+        project = await authenticate_agent(payload.project_id, agent_token, session)
+    except AgentAuthError as error:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found",
-        )
-
-    expected_token = _resolve_project_token(project)
-    if expected_token is None or not hmac.compare_digest(
-        agent_token.encode(), expected_token.encode()
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Agent token does not match the project",
-        )
+            status_code=(
+                status.HTTP_404_NOT_FOUND if error.not_found else status.HTTP_403_FORBIDDEN
+            ),
+            detail=error.detail,
+        ) from error
 
     experiment_result = await session.execute(
         select(Experiment).where(
