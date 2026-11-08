@@ -15,8 +15,8 @@ them and substitute them through :mod:`app.pipeline.providers`.
   orchestrator's end-to-end wall-clock timeout without real sleeping (Req 2.4).
 * :class:`FakeContainerService` returns canned container results, including a
   cap-exceeded worker outcome (Req 8.5).
-* :class:`FakeWorkerPool` returns canned :class:`ExperimentOutcome`\\ s,
-  including a cap-exceeded one (Req 8.6, 13.4, 15.2).
+* :class:`FakeWorkerPool` returns canned :class:`ExperimentOutcome`\\ s (with a
+  short ``log_tail``), including a cap-exceeded one (Req 8.6, 13.4, 15.2).
 * :class:`FakeEmbeddingService` returns a deterministic fixed-width vector
   derived from the text, so semantic-search tests need no model provider and no
   pgvector (Req 8.3, 8.7, 14.5).
@@ -164,7 +164,10 @@ class FakeContainerService:
         if self.cap_exceeded:
             return ExperimentOutcome(status="failed", cap_exceeded=True)
         return ExperimentOutcome(
-            metrics={"accuracy": 0.91}, status="succeeded", artifact_ref="artifacts/run.log"
+            metrics={"accuracy": 0.91},
+            status="succeeded",
+            artifact_ref="artifacts/run.log",
+            log_tail="run complete\n",
         )
 
     async def teardown(self, container_id: str) -> None:
@@ -258,7 +261,10 @@ class FakeWorkerPool:
         if self.cap_exceeded:
             return ExperimentOutcome(status="failed", cap_exceeded=True)
         return ExperimentOutcome(
-            metrics=self._metrics_for(run), status="succeeded", artifact_ref="artifacts/exp.log"
+            metrics=self._metrics_for(run),
+            status="succeeded",
+            artifact_ref="artifacts/exp.log",
+            log_tail="run complete\n",
         )
 
 

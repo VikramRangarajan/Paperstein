@@ -471,6 +471,8 @@ def test_experiment_run_defaults_fire_on_construction() -> None:
     assert run.status == "queued"
     assert run.metrics == {}
     assert run.artifact_ref is None
+    # No run-spec by default: the run uses the default experiment contract.
+    assert run.run_spec is None
     assert run.created_at.tzinfo is not None
     assert run.created_at.microsecond == 0
     # The run has not finished, so finished_at is None.
@@ -485,13 +487,36 @@ def test_experiment_run_accepts_overrides() -> None:
         status="succeeded",
         metrics={"accuracy": 0.95},
         artifact_ref="s3://bucket/run.log",
+        run_spec={"setup": ["pip install ."], "run": ["python main.py"], "metrics_path": "m.json"},
         finished_at=finished,
     )
     assert run.variant == "fixed"
     assert run.status == "succeeded"
     assert run.metrics == {"accuracy": 0.95}
     assert run.artifact_ref == "s3://bucket/run.log"
+    assert run.run_spec == {
+        "setup": ["pip install ."],
+        "run": ["python main.py"],
+        "metrics_path": "m.json",
+    }
     assert run.finished_at == finished
+
+
+def test_run_spec_defaults_and_fields() -> None:
+    # A RunSpec carries only the agent-owned workload; setup defaults to empty.
+    spec = models.RunSpec(run=["python main.py"], metrics_path="out/metrics.json")
+    assert spec.setup == []
+    assert spec.run == ["python main.py"]
+    assert spec.metrics_path == "out/metrics.json"
+
+    full = models.RunSpec(
+        setup=["pip install -r requirements.txt", "python prepare.py"],
+        run=["python experiment.py", "python collect.py"],
+        metrics_path="results/metrics.json",
+    )
+    assert full.setup == ["pip install -r requirements.txt", "python prepare.py"]
+    assert full.run == ["python experiment.py", "python collect.py"]
+    assert full.metrics_path == "results/metrics.json"
 
 
 def test_experiment_run_table_columns_and_foreign_keys() -> None:
@@ -504,6 +529,7 @@ def test_experiment_run_table_columns_and_foreign_keys() -> None:
         "status",
         "metrics",
         "artifact_ref",
+        "run_spec",
         "created_at",
         "finished_at",
     }
@@ -514,6 +540,9 @@ def test_experiment_run_table_columns_and_foreign_keys() -> None:
     # metrics is a non-null JSONB column.
     assert isinstance(table.c.metrics.type, JSONB)
     assert not table.c.metrics.nullable
+    # run_spec is a nullable JSONB column (None => default experiment contract).
+    assert isinstance(table.c.run_spec.type, JSONB)
+    assert table.c.run_spec.nullable
     experiment_fks = {fk.target_fullname for fk in table.c.experiment_id.foreign_keys}
     assert experiment_fks == {"experiment.id"}
     assert not table.c.experiment_id.nullable

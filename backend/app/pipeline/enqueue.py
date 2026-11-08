@@ -22,12 +22,16 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import ExperimentRun, RunVariant
+from app.models import ExperimentRun, RunSpec, RunVariant
 from app.pipeline.providers import get_experiment_queue
 
 
 async def enqueue_experiment_run(
-    experiment_id: UUID, variant: RunVariant, session: AsyncSession
+    experiment_id: UUID,
+    variant: RunVariant,
+    session: AsyncSession,
+    *,
+    run_spec: RunSpec | None = None,
 ) -> ExperimentRun:
     """Create a ``queued`` ExperimentRun and enqueue it for serialized execution.
 
@@ -39,8 +43,19 @@ async def enqueue_experiment_run(
     referenced Experiment has been confirmed to belong to the token-matched
     Project, so ``experiment_id`` always refers to an Experiment declared for
     that Project (Req 17.3). Returns the created run.
+
+    When ``run_spec`` is given it is serialized (``model_dump``) onto the run's
+    nullable ``run_spec`` JSONB column so the worker runs the agent-owned
+    ``setup``/``run`` shell contract; the default ``None`` leaves the run on the
+    default experiment contract (``python experiment.py ...`` writing
+    ``metrics.json``).
     """
-    run = ExperimentRun(experiment_id=experiment_id, variant=variant, status="queued")
+    run = ExperimentRun(
+        experiment_id=experiment_id,
+        variant=variant,
+        status="queued",
+        run_spec=run_spec.model_dump() if run_spec is not None else None,
+    )
     session.add(run)
     await session.commit()
     await session.refresh(run)

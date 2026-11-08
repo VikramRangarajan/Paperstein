@@ -241,10 +241,12 @@ class ExperimentQueue:
     ) -> None:
         """Persist the worker ``outcome`` onto ``run`` (Req 13.2).
 
-        Captures the metrics map, terminal status, and artifact/stdout reference
+        Captures the metrics map, terminal status, and log/artifact reference
         from the :class:`~app.pipeline.containers.ExperimentOutcome` onto the
         ExperimentRun and stamps ``finished_at``, regardless of whether the
-        outcome was a success or a cap breach.
+        outcome was a success or a cap breach. ``artifact_ref`` is the per-run
+        log FILE path the worker wrote (the full log stays on disk for the agent
+        to grep later); no DB column holds the full log text.
         """
         run.metrics = outcome.metrics
         run.status = outcome.status

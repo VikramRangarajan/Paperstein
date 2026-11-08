@@ -17,6 +17,7 @@ from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from pgvector.sqlalchemy import Vector
+from pydantic import BaseModel
 from sqlalchemy import Column, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel, UniqueConstraint
@@ -65,6 +66,36 @@ def utc_now() -> datetime:
     sub-second resolution.
     """
     return datetime.now(UTC).replace(microsecond=0)
+
+
+class RunSpec(BaseModel):
+    """The agent-owned workload for one :class:`ExperimentRun` — *only* the workload.
+
+    A RunSpec describes **what** to run, never **how much compute** it may use.
+    The agent (a later, trusted PR that fills this via MCP) supplies exactly
+    three things and nothing about resources:
+
+    * ``setup`` — shell command lines run first, in order, to prepare the
+      environment (install dependencies, download data, ...). Defaults to an
+      empty list when no preparation is needed.
+    * ``run`` — shell command lines that run the experiment, executed in order
+      after ``setup`` succeeds.
+    * ``metrics_path`` — the path, relative to the run's ``repo_dir``, where the
+      experiment writes its ``{"name": number}`` metrics JSON (the same
+      ``name -> number`` contract the default ``metrics.json`` follows).
+
+    Compute policy — CPU/memory/wall-clock — is Paperstein's and lives in the
+    server-owned ``ResourceEnvelope`` (see :mod:`app.pipeline.cpu_worker`); a
+    RunSpec never carries it. The commands are intentionally *shell* lines, so
+    the worker runs them through a shell in the repo working directory under the
+    server's wall-clock and memory bounds, never as root. This is a plain
+    Pydantic model (not a table); it is serialized onto
+    :attr:`ExperimentRun.run_spec` as a JSONB document.
+    """
+
+    setup: list[str] = Field(default_factory=list)
+    run: list[str]
+    metrics_path: str
 
 
 class User(SQLModel, table=True):
@@ -302,8 +333,16 @@ class ExperimentRun(SQLModel, table=True):
     and ``status``, both typed as their :data:`RunVariant`/:data:`RunStatus`
     aliases for narrowing but persisted as plain ``str`` columns. ``metrics`` is
     a JSONB map of named metrics to float values, ``artifact_ref`` is an
-    optional stdout/artifact pointer, ``created_at`` is set on creation and
-    ``finished_at`` once the run completes (``None`` until then).
+    optional stdout/artifact pointer (the per-run log FILE path the worker
+    writes), ``created_at`` is set on creation and ``finished_at`` once the run
+    completes (``None`` until then).
+
+    ``run_spec`` is an optional serialized :class:`RunSpec` (a nullable JSONB
+    document) carrying the agent-owned workload — ``setup``/``run`` shell command
+    lines and the ``metrics_path``. The agent sets it (via MCP) in a later PR;
+    ``None`` means the run uses the default experiment contract
+    (``python experiment.py --experiment-id <id> --variant <variant>`` writing
+    ``metrics.json``) rather than a custom run-spec.
 
     SQLModel derives the ``experimentrun`` table name from the class name.
     """
@@ -316,6 +355,9 @@ class ExperimentRun(SQLModel, table=True):
     status: RunStatus = Field(default="queued", sa_type=String)
     metrics: dict[str, float] = Field(default_factory=dict, sa_column=Column(JSONB, nullable=False))
     artifact_ref: str | None = None
+    # The serialized agent-owned RunSpec, or None for the default experiment
+    # contract. Nullable JSONB, mirroring the file's other JSONB columns.
+    run_spec: dict[str, Any] | None = Field(default=None, sa_column=Column(JSONB, nullable=True))
     created_at: datetime = Field(default_factory=utc_now)
     finished_at: datetime | None = None
 
