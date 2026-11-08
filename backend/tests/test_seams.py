@@ -221,6 +221,7 @@ async def test_fake_container_service_operations() -> None:
     assert outcome.cap_exceeded is False
     assert outcome.metrics == {"accuracy": 0.91}
     assert outcome.artifact_ref == "artifacts/run.log"
+    assert outcome.log_tail == "run complete\n"
 
     await service.teardown("container-xyz")
     assert service.torn_down == ["container-xyz"]
@@ -258,6 +259,7 @@ async def test_fake_worker_pool_success() -> None:
     assert outcome.cap_exceeded is False
     assert outcome.metrics == {"accuracy": 0.90}
     assert outcome.artifact_ref == "artifacts/exp.log"
+    assert outcome.log_tail == "run complete\n"
 
 
 @pytest.mark.anyio
@@ -276,6 +278,7 @@ def test_experiment_outcome_defaults() -> None:
     outcome = ExperimentOutcome(status="succeeded")
     assert outcome.metrics == {}
     assert outcome.artifact_ref is None
+    assert outcome.log_tail is None
     assert outcome.cap_exceeded is False
 
 

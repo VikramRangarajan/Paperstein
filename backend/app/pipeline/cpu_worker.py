@@ -10,18 +10,41 @@ pool, a later PR) implements the *same* :class:`~app.pipeline.containers.WorkerP
 seam, so the orchestrator, queue, verify gate, and report layer are unchanged by
 the choice of executor.
 
-The experiment contract (the convention a repository must follow so this pool
-can run it) is deliberately minimal and shell-free:
+Two execution contracts. The pool supports two ways a run's workload is
+described, chosen per run by whether the :class:`~app.models.ExperimentRun`
+carries a :class:`~app.models.RunSpec` (its ``run_spec`` column):
 
-* The pool runs a **command** in the run's ``repo_dir`` — by default
-  ``python experiment.py --experiment-id <experiment_id> --variant <baseline|fixed>``.
-  The argv is built from validated values and passed to the subprocess without a
-  shell, so a repository or experiment id can never inject a command.
-* The experiment writes its results as a JSON object of ``name -> number`` to a
-  **metrics file** in ``repo_dir`` (default ``metrics.json``). The pool reads
-  that file after a clean exit and returns it as the
-  :class:`~app.pipeline.containers.ExperimentOutcome`'s ``metrics`` — the exact
-  map :func:`app.pipeline.verify.reproduced` compares baseline against fixed.
+* **Default contract (no run-spec).** When ``run.run_spec`` is ``None`` the pool
+  runs the fixed command
+  ``python experiment.py --experiment-id <experiment_id> --variant <baseline|fixed>``
+  in the run's ``repo_dir``. The argv is built from validated values and passed
+  to the subprocess **without a shell**, so a repository or experiment id can
+  never inject a command, and the experiment writes its ``name -> number``
+  metrics JSON to ``metrics.json`` (default). This path is unchanged from the
+  pool's original behaviour.
+* **Run-spec contract.** When ``run.run_spec`` is set, the agent (a later,
+  *trusted* PR) has supplied a :class:`~app.models.RunSpec` carrying ``setup``
+  and ``run`` **shell command lines** plus a ``metrics_path``. The pool runs each
+  ``setup`` line then each ``run`` line, in order, in ``repo_dir`` **through a
+  shell** (``asyncio.create_subprocess_shell``) so the intended shell semantics
+  (pipes, redirects, ``&&``) are honoured, then reads the metrics from
+  ``metrics_path``.
+
+Trust boundary. The run-spec ``setup``/``run`` lines are shell commands from a
+later-trusted agent, executed in the repository working directory under the same
+wall-clock and memory bounds as the default path, and **never as root**. They
+are an intentional shell surface owned by the trusted agent, not untrusted user
+input; the default (no-run-spec) path stays argv/no-shell with no injection
+surface at all. Resources are the *server's* policy, never the agent's: the pool
+derives its bounds from a server-owned :class:`ResourceEnvelope`, and a RunSpec
+carries only the workload.
+
+Per-run logs are files. Every run writes its subprocess stdout **and** stderr to
+a single per-run log file under ``repo_dir`` (``DEFAULT_LOG_FILENAME``); the
+returned :class:`~app.pipeline.containers.ExperimentOutcome` carries that file's
+path as ``artifact_ref`` and a short last-``LOG_TAIL_LINES``-lines ``log_tail``
+convenience string. Full logs are always files an operator or the agent can grep
+later — never inlined into the outcome or a database column.
 
 Resource bounds. The pool enforces a per-run **memory ceiling** on Linux via
 ``resource.setrlimit(RLIMIT_AS, ...)`` applied in the child before it execs, so
@@ -38,9 +61,10 @@ wall-clock so it is safe to drive directly, and a self-timeout is likewise a
 resource rejection.
 
 Every other non-zero exit (a crash, a missing/malformed metrics file, a
-non-numeric metric) is an ordinary run **failure** (``status="failed"``,
-``cap_exceeded=False``), never a resource rejection — only the memory ceiling and
-the wall-clock cap map to ``cap_exceeded``.
+non-numeric metric, a failing ``setup``/``run`` line) is an ordinary run
+**failure** (``status="failed"``, ``cap_exceeded=False``), never a resource
+rejection — only the memory ceiling and the wall-clock cap map to
+``cap_exceeded``.
 """
 
 from __future__ import annotations
@@ -50,13 +74,22 @@ import json
 import resource
 import signal
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
-from app.models import ExperimentRun, RunVariant
+from pydantic import BaseModel
+
+from app.models import ExperimentRun, RunSpec, RunVariant
 from app.pipeline.containers import ExperimentOutcome
 
 DEFAULT_METRICS_FILENAME = "metrics.json"
 """The file an experiment writes its ``name -> number`` metrics JSON into."""
+
+DEFAULT_LOG_FILENAME = "run.log"
+"""The per-run log file (stdout + stderr) the pool writes under ``repo_dir``."""
+
+LOG_TAIL_LINES: int = 50
+"""How many trailing lines of the per-run log file to carry inline as ``log_tail``."""
 
 DEFAULT_WALLCLOCK_SECONDS: float = 3600.0
 """The pool's own per-run wall-clock self-bound (seconds).
@@ -67,6 +100,29 @@ resource rejection (``cap_exceeded``), mirroring the queue's timeout handling.""
 
 DEFAULT_MEMORY_MB: int = 4096
 """The per-run address-space ceiling (megabytes) applied to the child on POSIX."""
+
+DEFAULT_CPUS: int = 1
+"""The CPU-dev default CPU count carried on a :class:`ResourceEnvelope`."""
+
+
+class ResourceEnvelope(BaseModel):
+    """The **server-owned** compute policy for one experiment run.
+
+    Resources are Paperstein's to decide, never the agent's: the agent supplies
+    only the workload (a :class:`~app.models.RunSpec`), and this envelope carries
+    the compute the server grants it — ``cpus``, a ``memory_mb`` address-space
+    ceiling, and a ``wallclock_seconds`` cap. The defaults are the small CPU-dev
+    policy used locally and in CI (1 CPU, 4096 MB, 1 hour); for the local
+    :class:`SubprocessWorkerPool` they reduce to exactly the existing wall-clock
+    and memory bounds. The larger GPU values (e.g. an A30 for four hours) become
+    real only in the later SkyPilot-backed pool, which reads the same envelope.
+    A :class:`~app.models.RunSpec` never sets any of these fields.
+    """
+
+    cpus: int = DEFAULT_CPUS
+    memory_mb: int = DEFAULT_MEMORY_MB
+    wallclock_seconds: float = DEFAULT_WALLCLOCK_SECONDS
+
 
 # Default argv template. Placeholders are substituted per run with validated
 # values; the list form means no shell is ever involved (no injection surface).
@@ -116,11 +172,17 @@ class SubprocessWorkerPool:
     only records configuration and opens no process until :meth:`run_experiment`
     is called.
 
-    ``command`` is the argv template run in each run's ``repo_dir``; its
-    ``{experiment_id}`` and ``{variant}`` placeholders are substituted per run.
-    ``metrics_filename`` is the file the experiment writes its metrics JSON into.
-    ``wallclock_seconds`` and ``memory_mb`` are the pool's self-enforced resource
-    bounds (the memory ceiling is POSIX-only and applied in the child).
+    ``command`` is the argv template run in each run's ``repo_dir`` by the
+    default (no-run-spec) contract; its ``{experiment_id}`` and ``{variant}``
+    placeholders are substituted per run. ``metrics_filename`` is the file the
+    default contract reads metrics from, and ``log_filename`` is the per-run
+    stdout/stderr log file written under ``repo_dir``.
+
+    The pool's resource bounds come from a server-owned
+    :class:`ResourceEnvelope`. ``envelope`` sets them directly; the legacy
+    ``wallclock_seconds`` / ``memory_mb`` keyword arguments remain supported and,
+    when given, override the corresponding envelope fields so existing callers
+    keep working. The memory ceiling is POSIX-only and applied in the child.
     """
 
     def __init__(
@@ -128,13 +190,38 @@ class SubprocessWorkerPool:
         *,
         command: tuple[str, ...] = _DEFAULT_COMMAND,
         metrics_filename: str = DEFAULT_METRICS_FILENAME,
-        wallclock_seconds: float = DEFAULT_WALLCLOCK_SECONDS,
-        memory_mb: int = DEFAULT_MEMORY_MB,
+        log_filename: str = DEFAULT_LOG_FILENAME,
+        envelope: ResourceEnvelope | None = None,
+        wallclock_seconds: float | None = None,
+        memory_mb: int | None = None,
     ) -> None:
         self.command = command
         self.metrics_filename = metrics_filename
-        self.wallclock_seconds = wallclock_seconds
-        self.memory_mb = memory_mb
+        self.log_filename = log_filename
+        # The server-owned compute policy. A default envelope is the CPU-dev
+        # policy; the legacy wallclock_seconds=/memory_mb= kwargs override the
+        # matching envelope fields so callers that pass them keep working.
+        base = envelope or ResourceEnvelope()
+        self.envelope = base.model_copy(
+            update={
+                key: value
+                for key, value in (
+                    ("wallclock_seconds", wallclock_seconds),
+                    ("memory_mb", memory_mb),
+                )
+                if value is not None
+            }
+        )
+
+    @property
+    def wallclock_seconds(self) -> float:
+        """The per-run wall-clock self-bound (seconds), from the envelope."""
+        return self.envelope.wallclock_seconds
+
+    @property
+    def memory_mb(self) -> int:
+        """The per-run address-space ceiling (megabytes), from the envelope."""
+        return self.envelope.memory_mb
 
     def _argv(self, experiment_id: str, variant: RunVariant) -> list[str]:
         """Build the concrete argv for a run from the command template.
@@ -147,26 +234,27 @@ class SubprocessWorkerPool:
             token.format(experiment_id=experiment_id, variant=variant) for token in self.command
         ]
 
-    def _read_metrics(self, repo_dir: Path) -> dict[str, float]:
+    def _read_metrics(self, repo_dir: Path, metrics_filename: str) -> dict[str, float]:
         """Read and validate the experiment's metrics file under ``repo_dir``.
 
-        Returns the parsed ``name -> number`` map. Raises ``ValueError`` when the
-        file is missing, is not a JSON object, or holds a non-numeric value, so
-        the caller records an ordinary run failure (never a resource rejection).
+        Reads ``metrics_filename`` (relative to ``repo_dir``) and returns the
+        parsed ``name -> number`` map. Raises ``ValueError`` when the file is
+        missing, is not a JSON object, or holds a non-numeric value, so the
+        caller records an ordinary run failure (never a resource rejection).
         Booleans are rejected even though they are ``int`` in Python, since a
         metric is a measured number.
         """
-        path = repo_dir / self.metrics_filename
+        path = repo_dir / metrics_filename
         try:
             raw = path.read_text(encoding="utf-8")
         except OSError as exc:
-            raise ValueError(f"metrics file {self.metrics_filename!r} was not written") from exc
+            raise ValueError(f"metrics file {metrics_filename!r} was not written") from exc
         try:
             parsed = json.loads(raw)
         except json.JSONDecodeError as exc:
-            raise ValueError(f"metrics file {self.metrics_filename!r} is not valid JSON") from exc
+            raise ValueError(f"metrics file {metrics_filename!r} is not valid JSON") from exc
         if not isinstance(parsed, dict):
-            raise ValueError(f"metrics file {self.metrics_filename!r} must be a JSON object")
+            raise ValueError(f"metrics file {metrics_filename!r} must be a JSON object")
         metrics: dict[str, float] = {}
         for name, value in parsed.items():
             if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -174,48 +262,172 @@ class SubprocessWorkerPool:
             metrics[name] = float(value)
         return metrics
 
+    def _preexec_fn(self) -> Callable[[], None] | None:
+        """Return the child ``preexec_fn`` that applies the memory ceiling, if any.
+
+        ``None`` on Windows (no ``fork``/``preexec_fn`` there); elsewhere a
+        callable that sets the address-space ceiling in the child before exec.
+        """
+        if sys.platform == "win32":  # pragma: no cover - CI/dev run on POSIX
+            return None
+        return lambda: _limit_memory(self.memory_mb)
+
+    @staticmethod
+    def _log_tail(log_path: Path) -> str | None:
+        """Return the last :data:`LOG_TAIL_LINES` lines of ``log_path`` as a string.
+
+        A short convenience tail carried inline on the outcome; the full log
+        stays on disk at ``log_path`` for the agent to grep later. Returns
+        ``None`` when the log file could not be read (it is only a convenience).
+        """
+        try:
+            text = log_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:  # pragma: no cover - the log file is always written first
+            return None
+        lines = text.splitlines()
+        return "\n".join(lines[-LOG_TAIL_LINES:])
+
+    def _classify(
+        self,
+        returncode: int,
+        timed_out: bool,
+        repo_dir: Path,
+        metrics_filename: str,
+        log_path: Path,
+    ) -> ExperimentOutcome:
+        """Turn a finished subprocess into an :class:`ExperimentOutcome`.
+
+        Shared by both contracts: a wall-clock timeout or an OS kill
+        (SIGKILL/SIGSEGV) is a resource rejection (``cap_exceeded=True``); a
+        clean exit reads and returns the metrics (a missing/malformed file is an
+        ordinary failure); any other non-zero exit is an ordinary failure. Every
+        outcome carries the per-run log file path as ``artifact_ref`` and a short
+        ``log_tail``.
+        """
+        log_ref = str(log_path)
+        tail = self._log_tail(log_path)
+        if timed_out:
+            return ExperimentOutcome(
+                status="failed", artifact_ref=log_ref, log_tail=tail, cap_exceeded=True
+            )
+        if returncode == 0:
+            try:
+                metrics = self._read_metrics(repo_dir, metrics_filename)
+            except ValueError:
+                return ExperimentOutcome(
+                    status="failed", artifact_ref=log_ref, log_tail=tail, cap_exceeded=False
+                )
+            return ExperimentOutcome(
+                metrics=metrics, status="succeeded", artifact_ref=log_ref, log_tail=tail
+            )
+        # A child killed by SIGKILL/SIGSEGV after breaching the address-space
+        # ceiling is a resource rejection; any other non-zero exit is an ordinary
+        # failure. On POSIX a signal death is reported as a negative return code.
+        cap_exceeded = returncode in (-signal.SIGKILL, -signal.SIGSEGV)
+        return ExperimentOutcome(
+            status="failed", artifact_ref=log_ref, log_tail=tail, cap_exceeded=cap_exceeded
+        )
+
     async def run_experiment(self, run: ExperimentRun, repo_dir: Path) -> ExperimentOutcome:
         """Execute ``run`` as a bounded subprocess in ``repo_dir``.
 
-        Launches the configured command in ``repo_dir`` with the memory ceiling
-        applied in the child (POSIX), bounded by the pool's wall-clock. On a
-        clean (exit 0) run the metrics file is read and returned as a
-        ``succeeded`` outcome. A wall-clock self-timeout or a child killed by the
-        OS for breaching the memory ceiling is a resource rejection
-        (``cap_exceeded=True``). Any other non-zero exit, or a missing/malformed
-        metrics file, is an ordinary ``failed`` outcome (``cap_exceeded=False``).
+        Picks the contract per run: when ``run.run_spec`` is set the
+        :class:`~app.models.RunSpec` ``setup``/``run`` shell lines are executed
+        in order; otherwise the fixed default argv
+        (``python experiment.py --experiment-id ... --variant ...``) runs with no
+        shell. Either way the memory ceiling is applied in the child (POSIX), the
+        run is bounded by the pool's wall-clock, and all stdout+stderr is written
+        to a per-run log file under ``repo_dir``. On a clean exit the metrics file
+        is read and returned as a ``succeeded`` outcome; a wall-clock self-timeout
+        or a child killed by the OS (memory ceiling breach) is a resource
+        rejection (``cap_exceeded=True``); any other non-zero exit, or a
+        missing/malformed metrics file, is an ordinary ``failed`` outcome
+        (``cap_exceeded=False``). The returned outcome carries the log file path
+        as ``artifact_ref`` plus a short ``log_tail``.
+        """
+        if run.run_spec is not None:
+            return await self._run_with_spec(RunSpec.model_validate(run.run_spec), repo_dir)
+        return await self._run_default(run, repo_dir)
+
+    async def _run_default(self, run: ExperimentRun, repo_dir: Path) -> ExperimentOutcome:
+        """Run the fixed default argv contract (no shell) and classify the outcome.
+
+        Unchanged in behaviour from the pool's original contract: builds
+        ``python experiment.py --experiment-id <id> --variant <variant>`` from
+        validated values, runs it with :func:`asyncio.create_subprocess_exec`
+        (no shell, no injection surface), captures stdout+stderr into the per-run
+        log file, and reads metrics from ``metrics_filename``.
         """
         argv = self._argv(str(run.experiment_id), run.variant)
-        preexec = None if sys.platform == "win32" else lambda: _limit_memory(self.memory_mb)
-        process = await asyncio.create_subprocess_exec(
-            *argv,
-            cwd=str(repo_dir),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            preexec_fn=preexec,  # noqa: PLW1509 - bounded, trusted argv; sets child rlimits
-        )
+        log_path = repo_dir / self.log_filename
+        with log_path.open("w", encoding="utf-8") as log:
+            process = await asyncio.create_subprocess_exec(
+                *argv,
+                cwd=str(repo_dir),
+                stdout=log,
+                stderr=asyncio.subprocess.STDOUT,
+                preexec_fn=self._preexec_fn(),  # noqa: PLW1509 - bounded, trusted argv; child rlimits
+            )
+            timed_out = await self._await_bounded(process)
+        returncode = -1 if process.returncode is None else process.returncode
+        return self._classify(returncode, timed_out, repo_dir, self.metrics_filename, log_path)
+
+    async def _run_with_spec(self, spec: RunSpec, repo_dir: Path) -> ExperimentOutcome:
+        """Run the agent-owned :class:`~app.models.RunSpec` contract and classify it.
+
+        Runs each ``setup`` line then each ``run`` line, in order, in ``repo_dir``
+        through a shell (:func:`asyncio.create_subprocess_shell`, never as root),
+        appending every command's stdout+stderr to the single per-run log file so
+        the log accumulates the whole session. The first command to exit non-zero
+        stops the sequence and is classified like any other non-zero exit (an
+        ordinary failure, unless it was a timeout or OS kill which stay
+        ``cap_exceeded``); when all commands succeed the metrics are read from
+        ``spec.metrics_path``. The remaining wall-clock budget is shared across
+        the commands so the whole session stays within the pool's bound.
+        """
+        log_path = repo_dir / self.log_filename
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.wallclock_seconds
+        # Open in write mode once so each run starts with a fresh log, then every
+        # command appends to the same handle.
+        with log_path.open("w", encoding="utf-8") as log:
+            for command in (*spec.setup, *spec.run):
+                remaining = deadline - loop.time()
+                process = await asyncio.create_subprocess_shell(
+                    command,
+                    cwd=str(repo_dir),
+                    stdout=log,
+                    stderr=asyncio.subprocess.STDOUT,
+                    preexec_fn=self._preexec_fn(),  # noqa: PLW1509 - trusted agent shell line; child rlimits
+                )
+                timed_out = await self._await_bounded(process, timeout=max(remaining, 0.0))
+                returncode = -1 if process.returncode is None else process.returncode
+                if timed_out or returncode != 0:
+                    return self._classify(
+                        returncode, timed_out, repo_dir, spec.metrics_path, log_path
+                    )
+        # Every setup+run command exited cleanly: classify the clean exit (0),
+        # which reads and validates the metrics from the spec's metrics_path.
+        return self._classify(0, False, repo_dir, spec.metrics_path, log_path)
+
+    async def _await_bounded(
+        self, process: asyncio.subprocess.Process, *, timeout: float | None = None
+    ) -> bool:
+        """Wait for ``process`` under the wall-clock bound; return whether it timed out.
+
+        Waits up to ``timeout`` (defaulting to the pool's full wall-clock), and on
+        a breach kills the process and reaps it so no child is left running.
+        Returns ``True`` when the wall-clock fired, ``False`` on a normal exit.
+        """
         try:
-            stdout, _ = await asyncio.wait_for(
-                process.communicate(), timeout=self.wallclock_seconds
+            await asyncio.wait_for(
+                process.wait(), timeout=self.wallclock_seconds if timeout is None else timeout
             )
         except TimeoutError:
             process.kill()
             await process.wait()
-            return ExperimentOutcome(status="failed", cap_exceeded=True)
-
-        if process.returncode == 0:
-            try:
-                metrics = self._read_metrics(repo_dir)
-            except ValueError:
-                return ExperimentOutcome(status="failed", cap_exceeded=False)
-            return ExperimentOutcome(metrics=metrics, status="succeeded")
-
-        # A child killed by SIGKILL/SIGSEGV after breaching the address-space
-        # ceiling is a resource rejection; any other non-zero exit is an ordinary
-        # failure. On POSIX a signal death is reported as a negative return code.
-        if process.returncode in (-signal.SIGKILL, -signal.SIGSEGV):
-            return ExperimentOutcome(status="failed", cap_exceeded=True)
-        return ExperimentOutcome(status="failed", cap_exceeded=False)
+            return True
+        return False
 
 
-__all__ = ["SubprocessWorkerPool"]
+__all__ = ["ResourceEnvelope", "SubprocessWorkerPool"]
