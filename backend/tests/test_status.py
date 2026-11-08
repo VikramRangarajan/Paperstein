@@ -29,10 +29,7 @@ from app.pipeline.status import (
 TERMINAL_STATES: tuple[ProjectStatus, ...] = ("completed", "failed", "rejected")
 ALL_STATES: tuple[ProjectStatus, ...] = (
     "submitted",
-    "analyzing",
-    "forking",
-    "fixing",
-    "verifying",
+    "running",
     "completed",
     "failed",
     "rejected",
@@ -89,17 +86,10 @@ def test_terminal_states_are_absorbing() -> None:
 @pytest.mark.parametrize(
     ("current", "target"),
     [
-        ("submitted", "analyzing"),
-        ("analyzing", "forking"),
-        ("analyzing", "failed"),
-        ("analyzing", "rejected"),
-        ("forking", "fixing"),
-        ("forking", "failed"),
-        ("fixing", "verifying"),
-        ("fixing", "failed"),
-        ("fixing", "rejected"),
-        ("verifying", "completed"),
-        ("verifying", "failed"),
+        ("submitted", "running"),
+        ("running", "completed"),
+        ("running", "failed"),
+        ("running", "rejected"),
     ],
 )
 def test_is_legal_transition_accepts_legal_edges(
@@ -111,10 +101,10 @@ def test_is_legal_transition_accepts_legal_edges(
 @pytest.mark.parametrize(
     ("current", "target"),
     [
-        ("submitted", "forking"),
-        ("analyzing", "completed"),
-        ("forking", "rejected"),
-        ("verifying", "rejected"),
+        ("submitted", "completed"),
+        ("submitted", "failed"),
+        ("submitted", "rejected"),
+        ("running", "submitted"),
         ("submitted", "submitted"),
     ],
 )

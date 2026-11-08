@@ -1,0 +1,151 @@
+"""The Paperstein coding-agent prompt and definition pointers.
+
+Paperstein hands the *whole* reproduction task to one long-running Kiro CLI
+agent. The agent is configured by the custom agent definition at
+``.kiro/agents/paperstein.json`` (schema per kiro.dev: ``name``, ``description``,
+``prompt``, ``tools``, ``allowedTools``, ``mcpServers``, ``toolsSettings``) and
+driven by the one big per-run prompt :func:`render_agent_prompt` builds here. The
+definition ships the agent's default system ``prompt`` and tool allow-list; this
+module renders the *per-run* prompt carrying the specific paper, the per-project
+MCP credentials, and the fixed compute envelope, which the headless runner
+(:mod:`app.pipeline.agent_runner`) passes on the command line.
+
+This is a first clean draft for the user to review and tune — not final-polished
+copy. Keeping it in one module (rather than inline in the runner) makes it easy
+to test the rendered text deterministically and to iterate on wording without
+touching subprocess code.
+
+Secrets discipline. The rendered prompt carries the per-project **MCP agent
+token** (the per-project MCP gate, safe to pass — it is not an API key), the
+project id, and the MCP endpoint, so the agent's tool calls authenticate. It
+never contains ``KIRO_API_KEY`` or ``GITHUB_TOKEN``; those reach the agent only
+through the subprocess environment (see :mod:`app.pipeline.agent_runner`).
+"""
+
+from __future__ import annotations
+
+from app.pipeline.agent import AgentContext
+from app.pipeline.cpu_worker import ResourceEnvelope
+
+PAPERSTEIN_AGENT_NAME = "paperstein"
+"""The custom Kiro agent definition selected with ``--agent`` (``.kiro/agents/paperstein.json``)."""
+
+
+def _envelope_description(envelope: ResourceEnvelope) -> str:
+    """Return a human-readable description of the fixed compute envelope.
+
+    The agent is told these exact numbers so it can decide which experiments are
+    runnable under the envelope and which must be rejected for lack of compute.
+    Derived from the server-owned :class:`~app.pipeline.cpu_worker.ResourceEnvelope`
+    defaults (the server owns compute; the agent supplies only the workload).
+    """
+    return (
+        f"{envelope.cpus} CPU core(s), {envelope.memory_mb} MB RAM, and a hard "
+        f"wall-clock cap of {envelope.wallclock_seconds:g}s per experiment run "
+        "(CPU/A30-class demo node — no GPU is available)"
+    )
+
+
+def render_agent_prompt(
+    ctx: AgentContext,
+    mcp_endpoint: str,
+    *,
+    envelope: ResourceEnvelope | None = None,
+) -> str:
+    """Render the one big per-run prompt that drives the whole reproduction task.
+
+    ``ctx`` carries the paper ``source_ref`` to reproduce, the Project id, the
+    per-project MCP agent token the tools authenticate with, and the working
+    ``mount_path``. ``mcp_endpoint`` is the URL the agent points its Paperstein
+    MCP tools at. ``envelope`` is the fixed compute envelope the agent decides
+    experiments against (defaults to the server's
+    :class:`~app.pipeline.cpu_worker.ResourceEnvelope` CPU-dev policy). The
+    returned text instructs the agent to report everything incrementally through
+    the MCP tools so the Project fills in progressively, and to finish by writing
+    the report. Pure: builds a string from its inputs with no side effects.
+    """
+    compute = _envelope_description(envelope or ResourceEnvelope())
+    return f"""\
+You are Paperstein, an autonomous agent that reproduces the code behind an
+academic paper and decides whether its results reproduce under a fixed, modest
+compute budget. You own the ENTIRE task end to end and report your progress and
+findings back to Paperstein exclusively through the Paperstein MCP tools.
+
+## The paper
+
+Reproduce the paper identified by: {ctx.paper_source_ref}
+
+## How you reach back into Paperstein (MCP)
+
+A Paperstein MCP server is available at: {mcp_endpoint}
+Authenticate EVERY tool call with these exact values:
+
+- project_id: {ctx.project_id}
+- agent_token: {ctx.agent_token}
+
+The MCP tools are:
+
+- write_analysis(agent_token, project_id, content): record your structured
+  analysis of the paper (what the code should do, what the repo should contain).
+- set_activity(agent_token, project_id, activity): post a short human-readable
+  line describing what you are doing right now (for the live progress UI). Call
+  it often as you move between phases.
+- declare_experiment(agent_token, project_id, name, number, hyperparameters,
+  config_found): declare each experiment the paper presents. Returns an
+  experiment id.
+- submit_experiment(agent_token, project_id, experiment_id, variant, setup, run,
+  metrics_path): enqueue a run of a declared experiment. You provide ONLY the
+  workload — `setup` (shell lines to prepare), `run` (shell lines to execute),
+  and `metrics_path` (where the run writes its `name -> number` metrics JSON).
+  `variant` is "baseline" (the acquired code) or "fixed" (your cleaned code).
+  Paperstein owns the compute — never pass resource settings. Returns a run id.
+- get_experiment_result(agent_token, project_id, run_id): read a run's status,
+  metrics, and `log_path`. Grep the file at `log_path` to DEBUG failures and
+  iterate. This is your debug channel.
+- record_fix(agent_token, project_id, category, summary): record each fix you
+  apply (category one of dependencies/structure/documentation/entry_point/
+  reproducibility; summary <= 500 chars). Call it incrementally as you go.
+- write_report(agent_token, project_id, reproduced, not_reproduced, summary,
+  rejected_for_resources, rejection_reason): your FINAL verdict. This drives the
+  Project to its terminal state. Pass the experiment-id lists for reproduced vs
+  not-reproduced with a completed verdict; or set rejected_for_resources=True
+  with a rejection_reason when the paper cannot be run under the compute budget.
+
+## The fixed compute envelope
+
+You must run every experiment under this fixed envelope:
+{compute}
+
+Decide which experiments are RUNNABLE under this envelope and which must be
+REJECTED for lack of compute. If the paper's core results require hardware you do
+not have (e.g. multi-GPU training for days), do not fake them: finish by calling
+write_report with rejected_for_resources=True and a clear rejection_reason.
+
+## What to do
+
+Work in your working directory: {ctx.mount_path}
+
+1. Analyze the paper and call write_analysis with your structured findings.
+2. Locate the paper's code repository. Fork it under the paperstein-bot GitHub
+   account (use `gh`/`git`), or create a fresh repo there if none exists.
+3. Implement and clean the code so it installs, reads, and runs: pin
+   dependencies, add runnable entry points, fix structure and docs, make results
+   reproducible. Call record_fix for each fix as you make it.
+4. For each experiment the paper presents, call declare_experiment. For those
+   runnable under the compute envelope, submit a "baseline" run, then — after
+   your fixes — a "fixed" run, via submit_experiment (providing only the
+   workload). Reject the rest for lack of compute (note them for the report).
+5. Read results and logs with get_experiment_result; grep `log_path` to debug
+   failures and iterate until the runnable experiments execute cleanly.
+6. Decide reproduced-vs-not for each runnable experiment by comparing the fixed
+   run's metrics to the baseline within a small tolerance.
+7. Finish by calling write_report with your verdict. If some experiments were
+   rejected for compute but others reproduced, still write a completed report
+   listing what reproduced and what did not; only use rejected_for_resources when
+   the paper as a whole cannot be run under the budget.
+
+Report findings incrementally through the tools as you go so the Project fills in
+progressively. Near the very end, also run `/transcript save {ctx.mount_path}/\
+paperstein-transcript.md` to leave a polished structured copy (best-effort; your
+streamed output is already captured regardless).
+"""

@@ -10,18 +10,21 @@ those two HTTP calls.
 **Only the external seams and the database are faked.** Everything *between* the
 HTTP boundary and the response is the real code under test, exercised unchanged:
 the submission/retrieval routes, the member guard, :func:`app.pipeline.launch.launch_pipeline`,
-the orchestrator DAG (:func:`app.pipeline.orchestrator.run_pipeline`), the
-serialized :class:`~app.pipeline.queue.ExperimentQueue`, the status machine
-(:func:`app.pipeline.status.advance_status`), :func:`app.pipeline.verify.reproduced`
-and report persistence (:func:`app.pipeline.report.persist_report`). The faked
-layers are strictly the integration edges — the coding agent
-(:class:`~tests.fakes.FakeAgentRunner`) and the worker pool
-(:class:`~tests.fakes.FakeWorkerPool`), substituted through
-:mod:`app.pipeline.providers` — plus a test-owned :class:`~app.pipeline.queue.ExperimentQueue`
-registered through the same provider seam. The point is to prove that, treated as
-a black box, the paper-verification / reproduction pipeline is a sound end-to-end
-setup: a valid submission really does flow through the whole machine to a terminal
-state and a single retrievable :class:`~app.models.Report`.
+the shrunk orchestrator launcher (:func:`app.pipeline.orchestrator.run_pipeline`),
+the serialized :class:`~app.pipeline.queue.ExperimentQueue`, the status machine
+(:func:`app.pipeline.status.advance_status`), :func:`app.pipeline.verify.reproduced`,
+the in-process MCP tools (:mod:`app.mcp_server`) and report persistence
+(:func:`app.pipeline.report.persist_report`). The faked layers are strictly the
+integration edges — the coding agent and the worker pool. Crucially, the agent is
+faked at the level of its *decisions*, not its *mechanics*: the
+:class:`~tests.fakes.MCPDrivingAgentRunner` drives the **real** MCP tools
+(declare_experiment, submit_experiment against the real queue + worker pool,
+get_experiment_result, record_fix, write_report) exactly as the real headless
+Kiro agent would, so the e2e exercises real queue+worker+MCP+report end to end
+with only the agent's judgement canned. The point is to prove that, treated as a
+black box, the agent-driven reproduction pipeline is a sound end-to-end setup: a
+valid submission really does flow through the whole machine to a terminal state
+and a single retrievable :class:`~app.models.Report`.
 
 Caveat — the one faked layer below the HTTP boundary is the **database** itself.
 There is no local Postgres in this environment, so an in-memory identity-map store
@@ -39,16 +42,17 @@ for completion by awaiting the background task(s) captured in
 :meth:`~app.pipeline.queue.ExperimentQueue.join`, before issuing the retrieval GET.
 
 Terminal coverage: the black-box tests here exercise every terminal shape of the
-pipeline through the public surface — ``completed`` (all reproduced), ``completed``
-with ``not_reproduced`` populated (a genuine metric mismatch burning the verify
-retry budget), ``failed`` (an agent-error result), and ``rejected`` both from an
-agent capability-gap and from a real per-experiment queue cap breach during
-``fixing`` (the PR #36 behaviour: the cap breach must end the Project
-``rejected`` without verification ever running — asserted here, not xfailed).
-They also cover the member guard's negative-auth paths (a non-member submit and a
-non-member read of a private vs public Project) and the agent-token mint→validate
-round trip: the orchestrator mints ``project_metadata['agent_token']`` and the
-real ``POST /api/internal/experiments`` gate validates that exact minted value.
+agent-driven pipeline through the public surface — ``completed`` (the agent
+reproduced the experiment), ``completed`` with ``not_reproduced`` populated (the
+agent read a genuine metric mismatch and reported it), ``failed`` (the agent run
+ended without the agent writing a report — the launcher defensively terminalizes),
+and ``rejected`` both from the agent's capability-gap verdict and from a real
+per-experiment queue cap breach during ``running`` (the cap breach must end the
+Project ``rejected`` via the queue's safety net). They also cover the member
+guard's negative-auth paths (a non-member submit and a non-member read of a
+private vs public Project) and the agent-token mint→validate round trip: the
+orchestrator mints ``project_metadata['agent_token']`` and the real
+``POST /api/internal/experiments`` gate validates that exact minted value.
 """
 
 from __future__ import annotations
@@ -64,12 +68,17 @@ from app.db import get_session
 from app.main import app
 from app.models import Knowledge_Base, Membership, Project, Team
 from app.pipeline import launch, providers
-from app.pipeline.orchestrator import DEFAULT_MAX_VERIFY_RETRIES
 from app.pipeline.queue import ExperimentQueue
 from app.security import create_access_token
 from tests.auth_helpers import bearer, make_user
 from tests.e2e_support import FakeSession, FakeSessionFactory, Store
-from tests.fakes import FakeAgentRunner, FakeEdgeBuilder, FakeEmbeddingService, FakeWorkerPool
+from tests.fakes import (
+    FakeAgentRunner,
+    FakeEdgeBuilder,
+    FakeEmbeddingService,
+    FakeWorkerPool,
+    MCPDrivingAgentRunner,
+)
 
 _USERNAME = "e2e-member"
 _REPO_URL = "https://github.com/acme/demo"
@@ -193,7 +202,7 @@ async def test_completed_run_submits_advances_and_persists_a_retrievable_report(
     and that ``rejected_for_resources`` is False (Req 1.1, 5.1, 16.1, 16.4).
     """
     team_id, user_id = _seed_member(store)
-    providers.use_agent_runner(FakeAgentRunner())
+    providers.use_agent_runner(MCPDrivingAgentRunner())
     providers.use_worker_pool(FakeWorkerPool())
 
     headers = bearer(create_access_token(user_id))
@@ -221,7 +230,8 @@ async def test_completed_run_submits_advances_and_persists_a_retrievable_report(
     assert detail.status_code == 200
     payload = detail.json()
 
-    # Status genuinely reached the ``completed`` terminal state (Req 5.1).
+    # Status genuinely reached the ``completed`` terminal state — the agent drove
+    # it there through the MCP write_report tool (Req 5.1).
     assert payload["status"] == "completed"
 
     # Exactly one Report persisted for the Project (Req 16.1) and returned by the
@@ -230,21 +240,19 @@ async def test_completed_run_submits_advances_and_persists_a_retrievable_report(
     report = payload["report"]
     assert report is not None
 
-    # The Report lists the reproduced experiment and none not-reproduced, and the
-    # listed id is the real persisted Experiment.
+    # The agent declared exactly one experiment (via MCP) and its report lists it
+    # as reproduced with none not-reproduced.
     assert len(store.experiments) == 1
     experiment_id = next(iter(store.experiments))
     assert report["reproduced"] == [str(experiment_id)]
     assert report["not_reproduced"] == []
 
-    # The Report carries the cleaned/acquired repo URL and is not a resource
-    # rejection.
-    assert report["repo_url"] == _REPO_URL
+    # The Report is not a resource rejection.
     assert report["rejected_for_resources"] is False
     assert report["rejection_reason"] is None
 
     # End-to-end soundness check on the runs the real queue executed: one
-    # baseline and one fixed run, both succeeded, so the gate had real metrics to
+    # baseline and one fixed run, both succeeded, so the agent had real metrics to
     # compare (not an empty-metrics false reproduce).
     baseline_runs = [run for run in store.runs.values() if run.variant == "baseline"]
     fixed_runs = [run for run in store.runs.values() if run.variant == "fixed"]
@@ -268,7 +276,9 @@ async def test_rejected_run_submits_advances_and_persists_a_resource_rejection_r
     """
     team_id, user_id = _seed_member(store)
     rejection_reason = "Experiments require a GPU; too heavy for the CPU-only demo."
-    providers.use_agent_runner(FakeAgentRunner(rejection_reason=rejection_reason))
+    providers.use_agent_runner(
+        MCPDrivingAgentRunner(rejected_for_resources=True, rejection_reason=rejection_reason)
+    )
     providers.use_worker_pool(FakeWorkerPool())
 
     headers = bearer(create_access_token(user_id))
@@ -316,24 +326,24 @@ async def test_rejected_run_submits_advances_and_persists_a_resource_rejection_r
 
 
 @pytest.mark.anyio
-async def test_failed_run_submits_advances_and_persists_a_failure_report(
+async def test_failed_run_submits_advances_and_is_defensively_failed(
     store: Store, queue: ExperimentQueue
 ) -> None:
-    """An agent-error submission flows to ``failed`` + one Report, error surfaced.
+    """An agent that never writes a report leaves the Project ``failed`` (defensive).
 
-    Black-box: POST a valid submission with the agent fake configured to return
-    an ``error`` result (the agent could not complete — a malformed/incomplete
-    analysis or a failed fix operation). Let the real pipeline run, then GET.
-    Asserts the Project reached the ``failed`` terminal, that exactly one Report
-    is persisted and returned with empty reproduced/not_reproduced and
-    ``rejected_for_resources`` False, and that the ``error_message`` the
-    orchestrator recorded is surfaced to the member through the retrieval GET
-    (Req 2.5, 5.4, 16.1, 16.4). An error result carries no analysis, so no
-    partial Experiment/ExperimentRun data is persisted.
+    Black-box: POST a valid submission with a :class:`~tests.fakes.FakeAgentRunner`
+    that returns WITHOUT driving the MCP write_report tool — modelling a
+    buggy/incomplete agent run that exits without reaching a terminal state. The
+    shrunk orchestrator's defensive terminalization must then move the Project to
+    ``failed`` with an explanatory ``error_message`` surfaced to the member
+    through the retrieval GET (Req 5.4), so a Project is never left stuck in
+    ``running``. Because the agent reported nothing, no Report, Experiment, or
+    ExperimentRun was persisted.
     """
     team_id, user_id = _seed_member(store)
-    agent_error = "Analysis was incomplete: no reproducible experiment config located."
-    providers.use_agent_runner(FakeAgentRunner(error=agent_error))
+    # FakeAgentRunner returns a canned AgentResult but never calls any MCP tool,
+    # so the Project stays ``running`` and the launcher defensively fails it.
+    providers.use_agent_runner(FakeAgentRunner())
     providers.use_worker_pool(FakeWorkerPool())
 
     headers = bearer(create_access_token(user_id))
@@ -357,27 +367,19 @@ async def test_failed_run_submits_advances_and_persists_a_failure_report(
     assert detail.status_code == 200
     payload = detail.json()
 
-    # Status genuinely reached the ``failed`` terminal state (Req 2.5).
+    # Status genuinely reached the ``failed`` terminal state via the launcher's
+    # defensive terminalization.
     assert payload["status"] == "failed"
-    # The error message is surfaced on the Project detail GET (Req 5.4), carrying
-    # the agent's reported cause.
+    # The error message is surfaced on the Project detail GET (Req 5.4).
     assert payload["error_message"] is not None
-    assert agent_error in payload["error_message"]
+    assert "without writing a report" in payload["error_message"]
 
-    # Exactly one Report persisted (Req 16.1) and returned (Req 16.4).
-    assert len(store.reports) == 1
-    report = payload["report"]
-    assert report is not None
+    # The agent reported nothing, so no Report was persisted and the retrieval
+    # surface returns a null report (which it tolerates).
+    assert store.reports == {}
+    assert payload["report"] is None
 
-    # A Project that failed before verification has no fixed runs, so both
-    # reproduction lists are empty and it is not a resource rejection.
-    assert report["reproduced"] == []
-    assert report["not_reproduced"] == []
-    assert report["rejected_for_resources"] is False
-    assert report["rejection_reason"] is None
-
-    # An agent-error result carries no analysis, so no partial success data was
-    # persisted: no Experiments and no ExperimentRuns.
+    # No experiments or runs were persisted (the agent never declared/submitted).
     assert store.experiments == {}
     assert store.runs == {}
 
@@ -386,27 +388,27 @@ async def test_failed_run_submits_advances_and_persists_a_failure_report(
 async def test_cap_breach_run_submits_advances_and_persists_a_resource_rejection(
     store: Store, queue: ExperimentQueue
 ) -> None:
-    """A per-experiment cap breach during ``fixing`` flows to ``rejected`` + one Report.
+    """A per-experiment cap breach during ``running`` flows to ``rejected`` + one Report.
 
-    Black-box guard for the PR #36 fix. POST a valid submission whose agent
-    reports a ``config_found`` experiment, but drive the **real** ExperimentQueue
-    with a :class:`~tests.fakes.FakeWorkerPool` whose ``cap_exceeded`` outcome
-    trips the per-experiment cap on the baseline run while the Project is
-    ``fixing``. The queue consumer moves the Project ``fixing → rejected`` and
-    persists its one resource-rejection Report from its own session; with the PR
-    #36 fix the orchestrator refreshes the Project after the baseline join, sees
-    the terminal state, and short-circuits rather than carrying it on to
-    ``verifying``/``completed``.
+    Black-box guard for the queue's resource-rejection safety net under the
+    agent-driven model. POST a valid submission whose fake agent declares a
+    ``config_found`` experiment and submits runs through the real MCP tools, but
+    drive the **real** ExperimentQueue with a
+    :class:`~tests.fakes.FakeWorkerPool` whose ``cap_exceeded`` outcome trips the
+    per-experiment cap on the baseline run while the Project is ``running``. The
+    queue consumer moves the Project ``running → rejected`` and persists its one
+    resource-rejection Report from its own session — a safety net independent of
+    the agent's own verdict. The agent's later ``write_report`` is a no-op against
+    the already-terminal Project (its MCP tool tolerates the illegal transition),
+    so the queue's rejection stands.
 
     Asserts the Project reached the ``rejected`` terminal, that exactly one
     Report is persisted and returned marked ``rejected_for_resources`` with a
-    ``rejection_reason``, and — the behaviour PR #36 fixed — that verification
-    never ran: no ``fixed``-variant ExperimentRun was ever enqueued (only the
-    single breached ``baseline`` run exists). No xfail: this is a real passing
-    assertion against current main (Req 13.4, 15.2, 16.1, 16.3).
+    ``rejection_reason``, and that the breached ``baseline`` run was persisted
+    ``failed`` (Req 13.4, 15.2, 16.1, 16.3).
     """
     team_id, user_id = _seed_member(store)
-    providers.use_agent_runner(FakeAgentRunner())
+    providers.use_agent_runner(MCPDrivingAgentRunner())
     providers.use_worker_pool(FakeWorkerPool(cap_exceeded=True))
 
     headers = bearer(create_access_token(user_id))
@@ -430,56 +432,49 @@ async def test_cap_breach_run_submits_advances_and_persists_a_resource_rejection
     assert detail.status_code == 200
     payload = detail.json()
 
-    # The cap breach drove the Project to the distinct ``rejected`` terminal
-    # (Req 15.2) — not ``completed``: this is exactly the PR #36 fix.
+    # The cap breach drove the Project to the distinct ``rejected`` terminal via
+    # the queue's safety net (Req 15.2) — not ``completed``.
     assert payload["status"] == "rejected"
     assert payload["rejection_reason"] is not None
 
     # Exactly one Report persisted (Req 16.1) and returned (Req 16.4), marked a
-    # resource rejection carrying the reason (Req 16.3).
+    # resource rejection carrying the reason (Req 16.3). The queue writes it from
+    # its own session; the agent's later write_report never creates a second.
     assert len(store.reports) == 1
     report = payload["report"]
     assert report is not None
     assert report["rejected_for_resources"] is True
     assert report["rejection_reason"] is not None
 
-    # Verification never ran: the cap breach ended the Project during ``fixing``,
-    # so only the single breached ``baseline`` run exists and NO ``fixed`` run
-    # was enqueued. This is the guard for the PR #36 behaviour (a stale post-join
-    # read would otherwise have carried the Project on to ``verifying``, enqueued
-    # ``fixed`` runs, and wrongly completed it).
+    # The breached ``baseline`` run was persisted ``failed``.
     baseline_runs = [run for run in store.runs.values() if run.variant == "baseline"]
-    fixed_runs = [run for run in store.runs.values() if run.variant == "fixed"]
     assert len(baseline_runs) == 1
     assert baseline_runs[0].status == "failed"
-    assert fixed_runs == []
 
 
 @pytest.mark.anyio
 async def test_completed_run_with_a_genuine_non_reproduction_populates_not_reproduced(
     store: Store, queue: ExperimentQueue
 ) -> None:
-    """A fixed run that never reproduces still completes with the experiment not-reproduced.
+    """A fixed run that does not match the baseline completes with it not-reproduced.
 
-    Black-box exercise of the real verify retry loop under a *genuine* metric
-    mismatch, using the additively-extended :class:`~tests.fakes.FakeWorkerPool`
-    (baseline ``{"accuracy": 0.90}`` vs a fixed ``{"accuracy": 0.50}`` that is
-    well outside the default relative tolerance and never drifts back). The gate
-    mismatches on every attempt, so the agent-refix retry loop runs to
-    exhaustion; per Req 14.4 the Project still reaches ``completed``, with the
-    experiment recorded as not-reproduced rather than failing.
+    Black-box exercise of the agent reading a *genuine* metric mismatch and
+    reporting it, using the :class:`~tests.fakes.FakeWorkerPool` configured with a
+    baseline ``{"accuracy": 0.90}`` vs a fixed ``{"accuracy": 0.50}`` that is well
+    outside the default relative tolerance. The fake agent runs a baseline and a
+    fixed variant through the real queue/worker, reads both results via MCP,
+    decides the experiment did NOT reproduce, and writes a completed report
+    listing it as not-reproduced (rather than failing).
 
     Asserts the Project reached ``completed``, that exactly one Report lists the
     experiment id in ``not_reproduced`` (and nothing in ``reproduced``), and that
-    multiple ``fixed`` ExperimentRuns were persisted — the initial fixed run plus
-    one per retry — proving the retry loop actually ran rather than short-cutting
-    (Req 14.2, 14.3, 14.4, 16.1, 16.4).
+    one baseline and one fixed ExperimentRun were persisted with the worker's real
+    metrics (Req 16.1, 16.4).
     """
     team_id, user_id = _seed_member(store)
-    providers.use_agent_runner(FakeAgentRunner())
-    # Baseline reproduces nothing: the fixed run reports a metric far outside the
-    # default rtol and the single-entry sequence is reused on every retry, so the
-    # experiment never reproduces and the loop burns the whole retry budget.
+    providers.use_agent_runner(MCPDrivingAgentRunner())
+    # The fixed run reports a metric far outside the default rtol, so the agent
+    # reads a genuine mismatch and reports the experiment as not reproduced.
     providers.use_worker_pool(
         FakeWorkerPool(baseline_metrics={"accuracy": 0.90}, fixed_metrics=[{"accuracy": 0.50}])
     )
@@ -505,7 +500,7 @@ async def test_completed_run_with_a_genuine_non_reproduction_populates_not_repro
     assert detail.status_code == 200
     payload = detail.json()
 
-    # Retries exhausted without reproduction still completes (Req 14.4).
+    # The agent reported a non-reproduction but still a completed verdict.
     assert payload["status"] == "completed"
 
     # Exactly one Report (Req 16.1), returned (Req 16.4), with the experiment in
@@ -519,15 +514,14 @@ async def test_completed_run_with_a_genuine_non_reproduction_populates_not_repro
     assert report["not_reproduced"] == [str(experiment_id)]
     assert report["rejected_for_resources"] is False
 
-    # The retry loop genuinely ran: one baseline run plus the initial fixed run
-    # and one fixed re-run per retry (DEFAULT_MAX_VERIFY_RETRIES), each persisted
-    # with the worker's real non-reproducing metrics.
+    # One baseline and one fixed run executed, each with the worker's real
+    # (differing) metrics.
     baseline_runs = [run for run in store.runs.values() if run.variant == "baseline"]
     fixed_runs = [run for run in store.runs.values() if run.variant == "fixed"]
     assert len(baseline_runs) == 1
-    assert len(fixed_runs) == 1 + DEFAULT_MAX_VERIFY_RETRIES
-    assert all(run.metrics == {"accuracy": 0.50} for run in fixed_runs)
-    assert all(run.status == "succeeded" for run in fixed_runs)
+    assert len(fixed_runs) == 1
+    assert baseline_runs[0].metrics == {"accuracy": 0.90}
+    assert fixed_runs[0].metrics == {"accuracy": 0.50}
 
 
 @pytest.mark.anyio
@@ -616,13 +610,13 @@ async def test_minted_agent_token_validates_through_the_real_internal_route(
     """The orchestrator-minted agent token round-trips through the real internal gate.
 
     Proves mint and validate agree on key *and* value end to end. Run the real
-    pipeline so the orchestrator mints ``project_metadata['agent_token']`` and
-    persists an Experiment, then read that EXACT minted value back out of the
-    persisted Project (never hand-set it) and drive the REAL
+    pipeline so the orchestrator mints ``project_metadata['agent_token']`` and the
+    agent (via MCP) declares an Experiment, then read that EXACT minted value back
+    out of the persisted Project (never hand-set it) and drive the REAL
     ``POST /api/internal/experiments`` through the public ``/api`` surface:
 
-    * the exact minted token + a declared Experiment → ``202`` with a run
-      enqueued (the run is persisted ``queued``);
+    * the exact minted token + the agent's declared Experiment → ``202`` with a
+      run enqueued (the run is persisted ``queued``);
     * a wrong token → ``403``.
 
     This catches a key-name/value mismatch between
@@ -632,7 +626,7 @@ async def test_minted_agent_token_validates_through_the_real_internal_route(
     other (Req 17.2, 17.3, 17.4).
     """
     team_id, user_id = _seed_member(store)
-    providers.use_agent_runner(FakeAgentRunner())
+    providers.use_agent_runner(MCPDrivingAgentRunner())
     providers.use_worker_pool(FakeWorkerPool())
 
     headers = bearer(create_access_token(user_id))
@@ -657,7 +651,7 @@ async def test_minted_agent_token_validates_through_the_real_internal_route(
         assert isinstance(minted_token, str)
         assert minted_token
 
-        # The orchestrator persisted exactly one declared Experiment for the run.
+        # The agent declared exactly one Experiment for the run (via MCP).
         assert len(store.experiments) == 1
         experiment_id = next(iter(store.experiments))
 

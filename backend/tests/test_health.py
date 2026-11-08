@@ -19,7 +19,9 @@ from app import main as main_module
 from app.db import get_session
 from app.embeddings import HashingEmbeddingService, SemanticEdgeBuilder
 from app.main import app, create_app, lifespan
+from app.models import Project
 from app.pipeline import providers
+from app.pipeline.agent_runner import KiroCliAgentRunner
 from app.pipeline.cpu_worker import SubprocessWorkerPool
 
 
@@ -130,6 +132,8 @@ async def test_lifespan_validates_database_url(monkeypatch: pytest.MonkeyPatch) 
         assert isinstance(providers.get_edge_builder(), SemanticEdgeBuilder)
         # The default CPU worker pool is registered as the WorkerPool seam.
         assert isinstance(providers.get_worker_pool(), SubprocessWorkerPool)
+        # The real headless agent runner is registered as the AgentRunner seam.
+        assert isinstance(providers.get_agent_runner(), KiroCliAgentRunner)
     # ...and cleared again on shutdown.
     with pytest.raises(LookupError):
         providers.get_embedding_service()
@@ -137,6 +141,8 @@ async def test_lifespan_validates_database_url(monkeypatch: pytest.MonkeyPatch) 
         providers.get_edge_builder()
     with pytest.raises(LookupError):
         providers.get_worker_pool()
+    with pytest.raises(LookupError):
+        providers.get_agent_runner()
 
 
 @pytest.mark.anyio
@@ -151,3 +157,43 @@ async def test_lifespan_rejects_missing_database_url(monkeypatch: pytest.MonkeyP
     with pytest.raises(RuntimeError, match="DATABASE_URL required"):
         async with lifespan(built):
             pass
+
+
+@pytest.mark.anyio
+async def test_record_transcript_path_persists_on_the_project(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real runner's transcript-path callback stores the path on the Project."""
+    from uuid import uuid4
+
+    from tests.e2e_support import FakeSessionFactory, Store
+
+    store = Store()
+    project = Project(name="demo", team_id=uuid4(), paper_id=uuid4(), created_by_user_id=uuid4())
+    store.projects[project.id] = project
+    factory = FakeSessionFactory(store)
+    monkeypatch.setattr(main_module.db, "get_session_factory", lambda: factory)
+
+    from pathlib import Path
+
+    await main_module._record_transcript_path(project.id, Path("/data/transcripts/x.md"))
+    assert store.projects[project.id].transcript_path == "/data/transcripts/x.md"
+
+
+@pytest.mark.anyio
+async def test_record_transcript_path_is_a_noop_for_unknown_project(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transcript-path callback for a vanished Project is a safe no-op."""
+    from pathlib import Path
+    from uuid import uuid4
+
+    from tests.e2e_support import FakeSessionFactory, Store
+
+    store = Store()
+    factory = FakeSessionFactory(store)
+    monkeypatch.setattr(main_module.db, "get_session_factory", lambda: factory)
+
+    # No row for this id: the callback resolves nothing and returns without error.
+    await main_module._record_transcript_path(uuid4(), Path("/data/transcripts/x.md"))
+    assert store.projects == {}

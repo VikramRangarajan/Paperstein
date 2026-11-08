@@ -409,7 +409,8 @@ def _add_projects(tiers: _Tiers) -> None:
     _started(tiers, nerf, "alice", {"task": "view synthesis", "framework": "tensorflow"}, day=3)
     _report(tiers, nerf, [], "Project failed: 0 of 0 experiment(s) reproduced.")
 
-    # In progress: baselines ran, fixes are underway, nothing verified yet.
+    # In progress: the agent is running on it (the single active state), baselines
+    # have run and fixes are underway, nothing verified yet.
     # Its agent token lets you try POST /api/internal/experiments by hand.
     bert = _project(
         tiers,
@@ -419,11 +420,12 @@ def _add_projects(tiers: _Tiers) -> None:
         repo=("google-research", "bert"),
         team="nlp",
         user="alice",
-        status="fixing",
+        status="running",
         visibility="private",
         day=4,
         repo_url="https://github.com/paperstein-bot/bert",
         project_metadata={"agent_token": "dev-agent-token-bert"},
+        activity="running baseline for GLUE MRPC fine-tuning",
     )
     _started(
         tiers,

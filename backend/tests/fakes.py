@@ -26,8 +26,9 @@ them and substitute them through :mod:`app.pipeline.providers`.
 """
 
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 from app.models import ExperimentRun, KB_Edge, KB_Node
@@ -312,3 +313,171 @@ class FakeEdgeBuilder:
         """Record the call and return the preconfigured canned edges."""
         self.calls.append((node, existing))
         return list(self.edges)
+
+
+class MCPDrivingAgentRunner:
+    """A fake agent that drives the REAL MCP tools, as the real Kiro agent would.
+
+    Satisfies the :class:`~app.pipeline.agent.AgentRunner` Protocol structurally.
+    Where :class:`FakeAgentRunner` returns a canned :class:`AgentResult` that the
+    *old* orchestrator persisted, this runner fakes the agent's **decisions**
+    while exercising the agent's real **mechanics**: it calls the in-process MCP
+    tools (:mod:`app.mcp_server`) exactly as the headless agent does — report an
+    analysis, declare an experiment, submit a baseline and a fixed run against the
+    real :class:`~app.pipeline.queue.ExperimentQueue` + worker pool, read their
+    results back, record a fix, and finally write the report that drives the
+    Project terminal. So the e2e flow stays "submit → launcher launches the agent
+    → agent drives the pipeline via MCP → terminal + persisted Report", with only
+    the agent's judgement faked.
+
+    The runner is configured with the terminal verdict to report:
+
+    * default (no args): declare one ``config_found`` experiment, run a baseline
+      and a fixed variant, and write a **completed** report listing the
+      experiment as reproduced when the fixed run's metrics matched the baseline
+      (within the default tolerance), else as not-reproduced — exactly what the
+      real agent would decide from the metrics it read.
+    * ``rejected_for_resources`` / ``rejection_reason``: skip experiments and
+      write a **rejected** report (a capability gap decided up front).
+    * ``run_spec_factory``: when given, each submitted run carries the produced
+      :class:`~app.models.RunSpec` so the real worker executes an actual
+      ``setup``/``run`` shell workload (used by the CPU e2e); otherwise runs use
+      the default experiment contract.
+
+    Because ``submit_experiment`` enqueues onto the real queue and returns before
+    the run executes, the runner awaits the registered queue's
+    :meth:`~app.pipeline.queue.ExperimentQueue.join` before reading each run's
+    result, mirroring how the real agent polls ``get_experiment_result`` until a
+    run finishes. When a run tripped the per-experiment cap the queue itself may
+    have already driven the Project to ``rejected``; the runner's final
+    ``write_report`` tolerates that (it catches the illegal-transition tool error)
+    so the queue's safety-net terminalization wins, exactly as it would in
+    production.
+    """
+
+    def __init__(
+        self,
+        *,
+        rejected_for_resources: bool = False,
+        rejection_reason: str | None = None,
+        rtol: float = 0.02,
+        run_spec_factory: Callable[[], object] | None = None,
+    ) -> None:
+        self.rejected_for_resources = rejected_for_resources
+        self.rejection_reason = rejection_reason
+        self.rtol = rtol
+        self._run_spec_factory = run_spec_factory
+        self.contexts: list[AgentContext] = []
+
+    async def run(self, ctx: AgentContext) -> AgentResult:
+        """Drive the MCP tools for ``ctx`` and return a minimal result sentinel."""
+        # Imported lazily so the fakes module does not import app internals at
+        # module load (keeps it importable in isolation).
+        from app.mcp_server import (
+            declare_experiment,
+            get_experiment_result,
+            record_fix,
+            set_activity,
+            submit_experiment,
+            write_analysis,
+            write_report,
+        )
+        from app.pipeline.verify import reproduced
+
+        self.contexts.append(ctx)
+        token = ctx.agent_token
+        project_id = ctx.project_id
+
+        await set_activity(agent_token=token, project_id=project_id, activity="analyzing paper")
+        await write_analysis(
+            agent_token=token, project_id=project_id, content={"title": "Demo paper"}
+        )
+
+        if self.rejected_for_resources:
+            await write_report(
+                agent_token=token,
+                project_id=project_id,
+                reproduced=[],
+                not_reproduced=[],
+                summary="Rejected for lack of compute.",
+                rejected_for_resources=True,
+                rejection_reason=self.rejection_reason,
+            )
+            return _sentinel_result()
+
+        experiment_id = await declare_experiment(
+            agent_token=token,
+            project_id=project_id,
+            name="baseline-accuracy",
+            number=1,
+            hyperparameters={"lr": 0.01},
+            config_found=True,
+        )
+        await record_fix(
+            agent_token=token,
+            project_id=project_id,
+            category="dependencies",
+            summary="Pinned numpy to a working version.",
+        )
+
+        baseline = await self._run_variant(
+            submit_experiment, get_experiment_result, token, project_id, experiment_id, "baseline"
+        )
+        fixed = await self._run_variant(
+            submit_experiment, get_experiment_result, token, project_id, experiment_id, "fixed"
+        )
+
+        reproduced_now = reproduced(fixed["metrics"], baseline["metrics"], self.rtol)
+        try:
+            await write_report(
+                agent_token=token,
+                project_id=project_id,
+                reproduced=[experiment_id] if reproduced_now else [],
+                not_reproduced=[] if reproduced_now else [experiment_id],
+                summary="Reproduction run complete.",
+            )
+        except Exception:  # noqa: BLE001 - the queue may have already terminalized the Project
+            # A per-experiment cap breach drives the Project ``running → rejected``
+            # from the queue consumer before the agent reports; the agent's
+            # write_report then hits an illegal transition out of that terminal.
+            # Tolerate it so the queue's safety-net rejection stands.
+            pass
+        return _sentinel_result()
+
+    async def _run_variant(
+        self,
+        submit_experiment: object,
+        get_experiment_result: object,
+        token: str,
+        project_id: UUID,
+        experiment_id: UUID,
+        variant: str,
+    ) -> dict[str, Any]:
+        """Submit one run of ``variant``, wait for the queue, and read its result."""
+        from app.pipeline.providers import get_experiment_queue
+
+        kwargs: dict[str, object] = {
+            "agent_token": token,
+            "project_id": project_id,
+            "experiment_id": experiment_id,
+            "variant": variant,
+            "setup": [],
+            "run": ["python experiment.py"],
+            "metrics_path": "metrics.json",
+        }
+        if self._run_spec_factory is not None:
+            spec = self._run_spec_factory()
+            kwargs["setup"] = spec.setup  # type: ignore[attr-defined]
+            kwargs["run"] = spec.run  # type: ignore[attr-defined]
+            kwargs["metrics_path"] = spec.metrics_path  # type: ignore[attr-defined]
+        run_id = await submit_experiment(**kwargs)  # type: ignore[operator]
+        await get_experiment_queue().join()
+        result: dict[str, Any] = await get_experiment_result(  # type: ignore[operator]
+            agent_token=token, project_id=project_id, run_id=run_id
+        )
+        return result
+
+
+def _sentinel_result() -> AgentResult:
+    """A minimal valid :class:`AgentResult` the launcher ignores (agent drives MCP)."""
+    return AgentResult(analysis=AnalysisResultInput(content={}), repo_url="mcp://agent-reported")

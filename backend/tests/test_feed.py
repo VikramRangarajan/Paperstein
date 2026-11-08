@@ -118,7 +118,7 @@ async def test_feed_returns_public_projects_in_rank_order() -> None:
     # created_at desc: the two lower-count projects follow the popular one, and
     # among the equal-count pair the more recent id came first out of the SQL.
     popular = _FakeRow(uuid4(), "completed", 3)
-    recent_tie = _FakeRow(uuid4(), "analyzing", 1)
+    recent_tie = _FakeRow(uuid4(), "running", 1)
     older_tie = _FakeRow(uuid4(), "submitted", 1)
     response = await _get_feed([popular, recent_tie, older_tie])
 
@@ -130,7 +130,7 @@ async def test_feed_returns_public_projects_in_rank_order() -> None:
         str(older_tie.id),
     ]
     assert [item["kb_add_count"] for item in body] == [3, 1, 1]
-    assert [item["status"] for item in body] == ["completed", "analyzing", "submitted"]
+    assert [item["status"] for item in body] == ["completed", "running", "submitted"]
 
 
 @pytest.mark.anyio

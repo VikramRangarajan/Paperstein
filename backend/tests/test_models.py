@@ -280,6 +280,8 @@ def test_project_table_columns_and_foreign_keys() -> None:
         "repo_url",
         "error_message",
         "rejection_reason",
+        "activity",
+        "transcript_path",
         "metadata",
         "created_at",
     }

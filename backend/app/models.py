@@ -27,10 +27,7 @@ type Role = Literal["leader", "member"]
 type Visibility = Literal["public", "private"]
 type ProjectStatus = Literal[
     "submitted",
-    "analyzing",
-    "forking",
-    "fixing",
-    "verifying",
+    "running",
     "completed",
     "failed",
     "rejected",
@@ -206,14 +203,25 @@ class Project(SQLModel, table=True):
     the attribution required by Req 11.1). Its ``visibility`` defaults to
     ``private`` (Req 11.2) and its ``status`` tracks the reproduction pipeline;
     both are typed as their :data:`Visibility`/:data:`ProjectStatus` ``Literal``
-    aliases for precise narrowing but persisted as plain ``str`` columns.
+    aliases for precise narrowing but persisted as plain ``str`` columns. The
+    status collapses to ``submitted → running → completed | failed | rejected``:
+    ``running`` is the single active state the long-running coding agent drives
+    everything in, and ``completed``/``failed``/``rejected`` are the absorbing
+    terminals.
 
     ``repo_url`` holds the repository the agent acquires or creates;
     ``error_message`` is set when the Project ``failed`` and ``rejection_reason``
-    when it was ``rejected`` for a capability gap. Free-form ``metadata`` is a
-    JSONB document stored under the ``metadata`` column but exposed as the
-    ``project_metadata`` attribute, since SQLModel reserves the ``metadata``
-    name on model classes.
+    when it was ``rejected`` for a capability gap. ``activity`` is a short,
+    nullable free-text "current activity" line the agent/orchestrator updates as
+    the run progresses (e.g. "analyzing paper", "running experiment 2") so the UI
+    can surface live progress; it is advisory only and never drives the status
+    machine. ``transcript_path`` is the nullable filesystem path of the per-run
+    markdown transcript the orchestrator live-streams the agent's stdout/stderr
+    into (the same file-pointer pattern as an ExperimentRun's ``artifact_ref``),
+    so a run can be watched in near-real-time and a crash leaves a partial
+    transcript. Free-form ``metadata`` is a JSONB document stored under the
+    ``metadata`` column but exposed as the ``project_metadata`` attribute, since
+    SQLModel reserves the ``metadata`` name on model classes.
 
     SQLModel derives the ``project`` table name from the class name.
     """
@@ -230,6 +238,15 @@ class Project(SQLModel, table=True):
     repo_url: str | None = None
     error_message: str | None = None
     rejection_reason: str | None = None
+    # A short human-readable "current activity" line the agent/orchestrator
+    # updates as the run progresses, for the live-progress UI. Advisory only:
+    # nullable and never consulted by the status machine.
+    activity: str | None = None
+    # Filesystem path of the per-run markdown transcript the orchestrator
+    # live-streams the agent's stdout/stderr into (see app.pipeline.transcript).
+    # Nullable until a run starts; the same file-pointer pattern as an
+    # ExperimentRun's artifact_ref.
+    transcript_path: str | None = None
     # ``metadata`` is reserved by SQLModel, so the Python attribute is
     # ``project_metadata`` while the DB column keeps the ``metadata`` name.
     project_metadata: dict[str, Any] = Field(

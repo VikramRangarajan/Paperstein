@@ -179,12 +179,12 @@ async def _harness(store: Store) -> AsyncGenerator[ExperimentQueue]:
     async context manager so each Hypothesis example sets up and tears down its
     own real pipeline deterministically (Hypothesis drives the examples, not
     pytest fixtures). On enter it points both the request-path DB dependency and
-    the orchestrator/queue session factory at ``store``, registers the success
-    agent/worker fakes, supplies the two credentials the orchestrator's
-    preconditions require (so the pipeline advances through ``analyzing`` where
-    ``_record_agent_session`` runs, and past the ``forking`` GITHUB_TOKEN gate),
-    and starts a real serialized queue. On exit it always stops the queue, clears
-    every override, and restores the credentials even if an assertion raised.
+    the orchestrator/queue session factory at ``store``, registers the agent/
+    worker fakes, supplies the two credentials the orchestrator's preconditions
+    require (so the Project enters ``running`` where ``_record_agent_session``
+    runs, rather than failing at the credential gate), and starts a real
+    serialized queue. On exit it always stops the queue, clears every override,
+    and restores the credentials even if an assertion raised.
     """
     previous_env = {name: os.environ.get(name) for name in ("KIRO_API_KEY", "GITHUB_TOKEN")}
     os.environ["KIRO_API_KEY"] = "kiro-key"
@@ -279,9 +279,9 @@ def test_property7_attribution_is_always_set(
 
         # (b) AgentSession attribution: the real orchestrator recorded exactly
         # one AgentSession for this project, attributed to the same acting User,
-        # which is an existing User row. The success fake always reaches the
-        # analyzing stage where ``_record_agent_session`` runs, so a session is
-        # always recorded for a valid submission.
+        # which is an existing User row. The launcher records the session right
+        # after entering ``running`` (before invoking the agent), so a session is
+        # always recorded for a valid submission regardless of the agent outcome.
         sessions = [session for session in store.agent_sessions if session.project_id == project_id]
         assert len(sessions) == 1
         agent_session = sessions[0]

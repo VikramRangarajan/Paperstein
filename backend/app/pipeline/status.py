@@ -1,12 +1,18 @@
 """The pure :data:`~app.models.ProjectStatus` state machine.
 
-A Project advances through a flat lifecycle
-(``submitted → analyzing → forking → fixing → verifying → completed``) with two
-terminal escape hatches: ``failed`` (an error or the end-to-end agent-pipeline
-budget was exceeded) reachable from every working stage, and ``rejected`` (a
-capability gap for this demo deployment) reachable from ``analyzing`` and
-``fixing``. The three terminal states ``completed``, ``failed``, and ``rejected``
-are **absorbing**: no transition out of them is legal.
+A Project advances through a deliberately tiny lifecycle:
+``submitted → running → completed | failed | rejected``. ``running`` is the
+single active state — once a Project is submitted the orchestrator mints the
+agent token, records the AgentSession, moves it to ``running``, and launches the
+long-running coding agent, which does *everything* (analyze, fork/create the
+repo, implement and clean the code, declare/submit/debug experiments, decide
+reproduced-or-not) and reports its verdict back through the in-process MCP
+tools. The three terminal states ``completed`` (the agent wrote a
+reproduced/not-reproduced report), ``failed`` (an error or the end-to-end budget
+was exceeded), and ``rejected`` (a capability gap for this demo deployment, from
+the agent's verdict or a per-experiment resource cap breach) are **absorbing**:
+no transition out of them is legal. All three are legal successors of
+``running`` — the single active state can end any of the three ways.
 
 :data:`LEGAL_TRANSITIONS` encodes that graph as a pure mapping from each status
 to the set of statuses that may legally follow it. It is the single source of
@@ -22,11 +28,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import Project, ProjectStatus
 
 LEGAL_TRANSITIONS: dict[ProjectStatus, frozenset[ProjectStatus]] = {
-    "submitted": frozenset({"analyzing"}),
-    "analyzing": frozenset({"forking", "failed", "rejected"}),
-    "forking": frozenset({"fixing", "failed"}),
-    "fixing": frozenset({"verifying", "failed", "rejected"}),
-    "verifying": frozenset({"completed", "failed"}),
+    "submitted": frozenset({"running"}),
+    "running": frozenset({"completed", "failed", "rejected"}),
     "completed": frozenset(),
     "failed": frozenset(),
     "rejected": frozenset(),
