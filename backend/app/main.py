@@ -8,6 +8,7 @@ Backend fails fast when either is missing or malformed (Req 6.1, 6.2, 6.3).
 Engine construction stays lazy, so startup validation never opens a connection.
 """
 
+import os
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
@@ -21,6 +22,7 @@ from app.embeddings import HashingEmbeddingService, SemanticEdgeBuilder
 from app.mcp_server import mcp
 from app.models import Project
 from app.pipeline.agent_runner import KiroCliAgentRunner
+from app.pipeline.containers import WorkerPool
 from app.pipeline.cpu_worker import SubprocessWorkerPool
 from app.pipeline.providers import (
     use_agent_runner,
@@ -30,8 +32,38 @@ from app.pipeline.providers import (
     use_worker_pool,
 )
 from app.pipeline.queue import ExperimentQueue
+from app.pipeline.skypilot_worker import SkyPilotWorkerPool
 from app.routes import auth, feed, health, internal, knowledge, me, projects, sessions, teams
 from app.security import get_jwt_secret
+
+_WORKER_BACKEND_ENV = "WORKER_BACKEND"
+_DEFAULT_WORKER_BACKEND = "subprocess"
+
+
+def build_worker_pool() -> WorkerPool:
+    """Return the :class:`~app.pipeline.containers.WorkerPool` named by ``WORKER_BACKEND``.
+
+    The selector defaults to ``subprocess`` (the local, dependency-free
+    :class:`~app.pipeline.cpu_worker.SubprocessWorkerPool`), so CI and local CPU
+    development are completely unaffected and nothing changes unless a deployment
+    opts in. ``skypilot`` registers the remote
+    :class:`~app.pipeline.skypilot_worker.SkyPilotWorkerPool`, which reads its
+    cluster/accelerator target from the environment
+    (:meth:`~app.pipeline.skypilot_worker.SkyPilotConfig.from_env`). An unknown
+    value fails fast at startup with a clear :class:`RuntimeError`, consistent
+    with how :func:`app.db.get_database_url` and
+    :func:`app.security.get_jwt_secret` reject bad config, rather than silently
+    falling back to a pool the operator did not ask for.
+    """
+    backend = os.environ.get(_WORKER_BACKEND_ENV) or _DEFAULT_WORKER_BACKEND
+    if backend == "subprocess":
+        return SubprocessWorkerPool()
+    if backend == "skypilot":
+        return SkyPilotWorkerPool()
+    raise RuntimeError(
+        f"Unknown {_WORKER_BACKEND_ENV}={backend!r}; expected 'subprocess' or 'skypilot'"
+    )
+
 
 _mcp_app = mcp.http_app(path="/")
 """The mounted MCP ASGI sub-app (streamable-HTTP transport at ``/mcp``).
@@ -75,10 +107,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     through the provider seam so the internal route can enqueue onto it (Req
     13.1). The default Knowledge Base seams (the network-free hashing embedder
     and semantic edge builder) are registered too, since every project
-    submission and KB add goes through them. The default
-    :class:`~app.pipeline.cpu_worker.SubprocessWorkerPool` is registered as the
-    :class:`~app.pipeline.containers.WorkerPool` seam, so each experiment run
-    executes as a bounded local CPU subprocess. The real
+    submission and KB add goes through them. The
+    :class:`~app.pipeline.containers.WorkerPool` seam is registered from
+    :func:`build_worker_pool`, selected by the ``WORKER_BACKEND`` env var
+    (default ``subprocess`` — the bounded local CPU
+    :class:`~app.pipeline.cpu_worker.SubprocessWorkerPool`; ``skypilot`` opts in
+    to the remote :class:`~app.pipeline.skypilot_worker.SkyPilotWorkerPool`; an
+    unknown value fails startup fast), so each experiment run executes on the
+    chosen backend. The real
     :class:`~app.pipeline.agent_runner.KiroCliAgentRunner` is registered as the
     :class:`~app.pipeline.agent.AgentRunner` seam (wired to the transcript-path
     callback), so a submission launches the real headless Kiro CLI agent. The
@@ -98,7 +134,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         use_experiment_queue(queue),
         use_embedding_service(HashingEmbeddingService()),
         use_edge_builder(SemanticEdgeBuilder()),
-        use_worker_pool(SubprocessWorkerPool()),
+        use_worker_pool(build_worker_pool()),
         use_agent_runner(KiroCliAgentRunner(_record_transcript_path)),
     ]
     try:

@@ -70,7 +70,6 @@ rejection — only the memory ceiling and the wall-clock cap map to
 from __future__ import annotations
 
 import asyncio
-import json
 import resource
 import signal
 import sys
@@ -81,6 +80,7 @@ from pydantic import BaseModel
 
 from app.models import ExperimentRun, RunSpec, RunVariant
 from app.pipeline.containers import ExperimentOutcome
+from app.pipeline.metrics_io import DEFAULT_LOG_TAIL_LINES, log_tail, read_metrics
 
 DEFAULT_METRICS_FILENAME = "metrics.json"
 """The file an experiment writes its ``name -> number`` metrics JSON into."""
@@ -88,8 +88,11 @@ DEFAULT_METRICS_FILENAME = "metrics.json"
 DEFAULT_LOG_FILENAME = "run.log"
 """The per-run log file (stdout + stderr) the pool writes under ``repo_dir``."""
 
-LOG_TAIL_LINES: int = 50
-"""How many trailing lines of the per-run log file to carry inline as ``log_tail``."""
+LOG_TAIL_LINES: int = DEFAULT_LOG_TAIL_LINES
+"""How many trailing lines of the per-run log file to carry inline as ``log_tail``.
+
+Re-exported from :mod:`app.pipeline.metrics_io` so existing callers/tests that
+import it from this module keep working; the tail logic itself is shared."""
 
 DEFAULT_WALLCLOCK_SECONDS: float = 3600.0
 """The pool's own per-run wall-clock self-bound (seconds).
@@ -237,30 +240,14 @@ class SubprocessWorkerPool:
     def _read_metrics(self, repo_dir: Path, metrics_filename: str) -> dict[str, float]:
         """Read and validate the experiment's metrics file under ``repo_dir``.
 
-        Reads ``metrics_filename`` (relative to ``repo_dir``) and returns the
-        parsed ``name -> number`` map. Raises ``ValueError`` when the file is
-        missing, is not a JSON object, or holds a non-numeric value, so the
-        caller records an ordinary run failure (never a resource rejection).
-        Booleans are rejected even though they are ``int`` in Python, since a
-        metric is a measured number.
+        Delegates to the shared :func:`app.pipeline.metrics_io.read_metrics`
+        validator (the single source of truth for what counts as a valid
+        metric), resolving ``metrics_filename`` relative to ``repo_dir`` first.
+        Raises ``ValueError`` when the file is missing, is not a JSON object, or
+        holds a non-numeric value, so the caller records an ordinary run failure
+        (never a resource rejection).
         """
-        path = repo_dir / metrics_filename
-        try:
-            raw = path.read_text(encoding="utf-8")
-        except OSError as exc:
-            raise ValueError(f"metrics file {metrics_filename!r} was not written") from exc
-        try:
-            parsed = json.loads(raw)
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"metrics file {metrics_filename!r} is not valid JSON") from exc
-        if not isinstance(parsed, dict):
-            raise ValueError(f"metrics file {metrics_filename!r} must be a JSON object")
-        metrics: dict[str, float] = {}
-        for name, value in parsed.items():
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise ValueError(f"metric {name!r} is not a number")
-            metrics[name] = float(value)
-        return metrics
+        return read_metrics(repo_dir / metrics_filename)
 
     def _preexec_fn(self) -> Callable[[], None] | None:
         """Return the child ``preexec_fn`` that applies the memory ceiling, if any.
@@ -277,15 +264,11 @@ class SubprocessWorkerPool:
         """Return the last :data:`LOG_TAIL_LINES` lines of ``log_path`` as a string.
 
         A short convenience tail carried inline on the outcome; the full log
-        stays on disk at ``log_path`` for the agent to grep later. Returns
+        stays on disk at ``log_path`` for the agent to grep later. Delegates to
+        the shared :func:`app.pipeline.metrics_io.log_tail`, which returns
         ``None`` when the log file could not be read (it is only a convenience).
         """
-        try:
-            text = log_path.read_text(encoding="utf-8", errors="replace")
-        except OSError:  # pragma: no cover - the log file is always written first
-            return None
-        lines = text.splitlines()
-        return "\n".join(lines[-LOG_TAIL_LINES:])
+        return log_tail(log_path)
 
     def _classify(
         self,
