@@ -197,3 +197,38 @@ async def test_record_transcript_path_is_a_noop_for_unknown_project(
     # No row for this id: the callback resolves nothing and returns without error.
     await main_module._record_transcript_path(uuid4(), Path("/data/transcripts/x.md"))
     assert store.projects == {}
+
+
+# --- WORKER_BACKEND selector ------------------------------------------------
+
+
+def test_build_worker_pool_defaults_to_subprocess(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Unset WORKER_BACKEND selects the local CPU subprocess pool (the default,
+    # so CI and local CPU dev are unaffected).
+    monkeypatch.delenv("WORKER_BACKEND", raising=False)
+    assert isinstance(main_module.build_worker_pool(), SubprocessWorkerPool)
+
+
+def test_build_worker_pool_subprocess_explicit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("WORKER_BACKEND", "subprocess")
+    assert isinstance(main_module.build_worker_pool(), SubprocessWorkerPool)
+
+
+def test_build_worker_pool_skypilot(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Opting in selects the remote SkyPilot pool; it reads its target from env
+    # but touches no cluster at construction.
+    from app.pipeline.skypilot_worker import SkyPilotWorkerPool
+
+    monkeypatch.setenv("WORKER_BACKEND", "skypilot")
+    monkeypatch.setenv("SKYPILOT_CLUSTER_NAME", "slurm-login")
+    pool = main_module.build_worker_pool()
+    assert isinstance(pool, SkyPilotWorkerPool)
+    assert pool.config.cluster_name == "slurm-login"
+
+
+def test_build_worker_pool_unknown_value_fails_fast(monkeypatch: pytest.MonkeyPatch) -> None:
+    # An unknown WORKER_BACKEND fails fast with a clear error (consistent with
+    # get_database_url / get_jwt_secret), never a silent fallback.
+    monkeypatch.setenv("WORKER_BACKEND", "nonsense")
+    with pytest.raises(RuntimeError, match="Unknown WORKER_BACKEND='nonsense'"):
+        main_module.build_worker_pool()
