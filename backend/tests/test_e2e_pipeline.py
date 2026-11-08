@@ -627,7 +627,7 @@ async def test_minted_agent_token_validates_through_the_real_internal_route(
 
     This catches a key-name/value mismatch between
     :func:`app.pipeline.orchestrator._mint_agent_token` (writer) and
-    :func:`app.routes.internal._resolve_project_token` (reader), which each half
+    :func:`app.agent_auth.resolve_project_token` (reader), which each half
     of the existing unit coverage only tests against a canned stand-in of the
     other (Req 17.2, 17.3, 17.4).
     """

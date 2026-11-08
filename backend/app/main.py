@@ -9,12 +9,13 @@ Engine construction stays lazy, so startup validation never opens a connection.
 """
 
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import FastAPI
 
 from app.db import create_tables, get_database_url
 from app.embeddings import HashingEmbeddingService, SemanticEdgeBuilder
+from app.mcp_server import mcp
 from app.pipeline.cpu_worker import SubprocessWorkerPool
 from app.pipeline.providers import (
     use_edge_builder,
@@ -25,6 +26,15 @@ from app.pipeline.providers import (
 from app.pipeline.queue import ExperimentQueue
 from app.routes import auth, feed, health, internal, knowledge, me, projects, sessions, teams
 from app.security import get_jwt_secret
+
+_mcp_app = mcp.http_app(path="/")
+"""The mounted MCP ASGI sub-app (streamable-HTTP transport at ``/mcp``).
+
+Built once at import time so :func:`create_app` can mount it and
+:func:`lifespan` can compose its lifespan. FastMCP's streamable-HTTP transport
+starts a session manager in **its own** lifespan, so the composed app lifespan
+must run ``_mcp_app.lifespan`` in addition to our startup, or tool calls over
+the transport fail because the session manager never started."""
 
 
 @asynccontextmanager
@@ -43,9 +53,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     submission and KB add goes through them. The default
     :class:`~app.pipeline.cpu_worker.SubprocessWorkerPool` is registered as the
     :class:`~app.pipeline.containers.WorkerPool` seam, so each experiment run
-    executes as a bounded local CPU subprocess. On shutdown the queue drains
-    in-flight work and stops cleanly, and every provider registration is
-    restored.
+    executes as a bounded local CPU subprocess. The in-process MCP app's own
+    lifespan is composed in alongside this startup (via an
+    :class:`~contextlib.AsyncExitStack`), because FastMCP's streamable-HTTP
+    transport starts its session manager in that lifespan; without entering it
+    the mounted ``/mcp`` tools would have no running session manager to serve
+    them. On shutdown the queue drains in-flight work and stops cleanly, every
+    provider registration is restored, and the MCP app's lifespan is exited.
     """
     get_database_url()
     get_jwt_secret()
@@ -59,7 +73,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         use_worker_pool(SubprocessWorkerPool()),
     ]
     try:
-        yield
+        async with AsyncExitStack() as stack:
+            # Compose the MCP app's lifespan so its streamable-HTTP session
+            # manager starts and stops with ours (both must run).
+            await stack.enter_async_context(_mcp_app.lifespan(app))
+            yield
     finally:
         await queue.stop()
         for restore in reversed(restores):
@@ -78,6 +96,7 @@ def create_app() -> FastAPI:
     app.include_router(feed.router, prefix="/api")
     app.include_router(knowledge.router, prefix="/api")
     app.include_router(internal.router, prefix="/api")
+    app.mount("/mcp", _mcp_app)
     return app
 
 
