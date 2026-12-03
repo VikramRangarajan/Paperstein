@@ -35,6 +35,7 @@ from app.pipeline import orchestrator, providers
 from app.pipeline.agent import AgentContext, AgentResult, AnalysisResultInput
 from app.pipeline.agent_runner import mcp_endpoint
 from app.pipeline.orchestrator import DEFAULT_AGENT_PIPELINE_BUDGET_SECONDS, run_pipeline
+from app.pipeline.recovery import PIPELINE_STARTED_KEY
 from app.pipeline.workspace import workspace_path_for
 from tests.e2e_support import FakeSessionFactory, Store
 from tests.fakes import HangingAgentRunner
@@ -175,6 +176,8 @@ async def test_happy_path_launches_and_agent_terminalizes_to_completed(
     assert ctx.mount_path
     assert ctx.agent_token
     assert store.projects[project.id].project_metadata["agent_token"] == ctx.agent_token
+    # The launch is stamped so startup recovery can tell it from seeded rows.
+    assert PIPELINE_STARTED_KEY in store.projects[project.id].project_metadata
 
     # The AgentSession was recorded, attributed to the submitting User (Req 18.1).
     assert len(store.agent_sessions) == 1

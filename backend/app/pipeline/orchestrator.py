@@ -58,6 +58,7 @@ from app.models import AgentSession, Paper, Project, utc_now
 from app.pipeline.agent import AgentContext
 from app.pipeline.agent_runner import mcp_endpoint
 from app.pipeline.providers import get_agent_runner
+from app.pipeline.recovery import PIPELINE_STARTED_KEY
 from app.pipeline.status import advance_status, is_terminal
 from app.pipeline.workspace import AgentDefinitionError, provision_workspace
 
@@ -137,6 +138,10 @@ async def _launch(
     # ``submitted`` legally advances only to ``running``; a precondition failure
     # then takes the legal ``running → failed`` edge without minting a token or
     # launching the agent.
+    project.project_metadata = {
+        **project.project_metadata,
+        PIPELINE_STARTED_KEY: utc_now().isoformat(),
+    }
     await advance_status(project, "running", session)
 
     # --- credential preconditions (Req 2.6, 3.5) -----------------------------
