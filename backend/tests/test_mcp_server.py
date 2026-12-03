@@ -509,6 +509,39 @@ async def test_write_report_completed_from_running(store: Store) -> None:
 
 
 @pytest.mark.anyio
+async def test_write_report_records_the_pushed_repo_url(store: Store) -> None:
+    project = _seed_project(store, status="running")
+    url = "https://github.com/Paperstein/demo/tree/paperstein/abc"
+
+    await write_report(
+        agent_token=_TOKEN,
+        project_id=project.id,
+        reproduced=[],
+        not_reproduced=[],
+        summary="Done.",
+        repo_url=url,
+    )
+
+    assert store.projects[project.id].repo_url == url
+    assert next(iter(store.reports.values())).repo_url == url
+
+
+@pytest.mark.anyio
+async def test_write_report_rejects_a_non_github_repo_url(store: Store) -> None:
+    project = _seed_project(store, status="running")
+    with pytest.raises(ToolError, match="repo_url must start with"):
+        await write_report(
+            agent_token=_TOKEN,
+            project_id=project.id,
+            reproduced=[],
+            not_reproduced=[],
+            summary="Done.",
+            repo_url="file:///etc/passwd",
+        )
+    assert store.projects[project.id].status == "running"
+
+
+@pytest.mark.anyio
 async def test_write_report_rejected_from_running(store: Store) -> None:
     project = _seed_project(store, status="running")
     reason = "Experiments require a GPU; too heavy for the CPU-only demo."

@@ -321,8 +321,19 @@ def test_compute_target_from_env_skypilot_short_wallclock_kept(
 
 def test_render_agent_prompt_forks_into_the_github_org() -> None:
     prompt = render_agent_prompt(_ctx(), "http://host:9000/mcp", github_owner="SomeOrg")
-    assert "gh repo fork <owner>/<repo> --org SomeOrg --clone" in prompt
+    # The "--org ... --clone" form wraps across a line in the prompt; check its parts.
+    assert "gh repo fork <owner>/<repo> --org SomeOrg" in prompt
+    assert "gh repo clone SomeOrg/<repo>" in prompt
     assert "paperstein-bot" not in prompt
+
+
+def test_render_agent_prompt_uses_a_per_project_branch_and_reports_its_url() -> None:
+    prompt = render_agent_prompt(_ctx(), "http://host:9000/mcp", github_owner="SomeOrg")
+    branch = f"paperstein/{UUID(int=1)}"
+    assert f"git switch -c {branch}" in prompt
+    assert f"git push -u origin {branch}" in prompt
+    assert f'repo_url="https://github.com/SomeOrg/<repo>/tree/{branch}"' in prompt
+    assert "never commit to or push `main`" in prompt
 
 
 def test_github_owner_defaults_and_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:

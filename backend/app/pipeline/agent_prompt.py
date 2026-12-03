@@ -104,6 +104,7 @@ def render_agent_prompt(
     the report. Pure: builds a string from its inputs with no side effects.
     """
     compute_text = _compute_description(compute or ComputeTarget())
+    branch = f"paperstein/{ctx.project_id}"
     return f"""\
 You are Paperstein, an autonomous agent that reproduces the code behind an
 academic paper and decides whether its results reproduce under a fixed, modest
@@ -175,10 +176,14 @@ root. The `metrics_path` you pass is also relative to the workspace root (for
 example `<repo-subdir>/metrics.json`).
 
 1. Analyze the paper and call write_analysis with your structured findings.
-2. Locate the paper's code repository. Fork it into the `{github_owner}` GitHub
-   organization (`gh repo fork <owner>/<repo> --org {github_owner} --clone`) as a
-   subdirectory of the workspace, or create a fresh repo in that organization if
-   none exists. Never create repositories under a personal account.
+2. Locate the paper's code repository and get it into the `{github_owner}` GitHub
+   organization as a subdirectory of the workspace. Keep ONE fork per upstream
+   repository: if `{github_owner}/<repo>` already exists (`gh repo view
+   {github_owner}/<repo>`), clone it with `gh repo clone {github_owner}/<repo>`;
+   only otherwise fork it with `gh repo fork <owner>/<repo> --org {github_owner}
+   --clone`. If the paper has no repository, create one in that organization.
+   Never create repositories under a personal account. Do all your work on the
+   branch `{branch}` (`git switch -c {branch}`); never commit to or push `main`.
 3. Implement and clean the code so it installs, reads, and runs: pin
    dependencies, add runnable entry points, fix structure and docs, make results
    reproducible. Call record_fix for each fix as you make it.
@@ -190,7 +195,10 @@ example `<repo-subdir>/metrics.json`).
    failures and iterate until the runnable experiments execute cleanly.
 6. Decide reproduced-vs-not for each runnable experiment by comparing the fixed
    run's metrics to the baseline within a small tolerance.
-7. Finish by calling write_report with your verdict. If some experiments were
+7. Commit your work and push it: `git push -u origin {branch}`. Check that
+   `git status` is clean and `git log origin/{branch}..HEAD` is empty.
+   Finish by calling write_report with your verdict and
+   `repo_url="https://github.com/{github_owner}/<repo>/tree/{branch}"`. If some experiments were
    rejected for compute but others reproduced, still write a completed report
    listing what reproduced and what did not; only use rejected_for_resources when
    the paper as a whole cannot be run under the budget.

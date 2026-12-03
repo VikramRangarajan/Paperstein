@@ -248,6 +248,9 @@ async def record_fix(
         await session.commit()
 
 
+_GITHUB_URL_PREFIX = "https://github.com/"
+
+
 @mcp.tool
 async def write_report(
     agent_token: str,
@@ -257,12 +260,16 @@ async def write_report(
     summary: str,
     rejected_for_resources: bool = False,
     rejection_reason: str | None = None,
+    repo_url: str | None = None,
 ) -> None:
     """Persist the Project's one :class:`~app.models.Report` and drive it terminal.
 
     Gated by ``agent_token`` for ``project_id`` and scoped to that Project. This
     is the agent's final verdict. The ``reproduced`` / ``not_reproduced``
     Experiment id lists and ``summary`` describe the reproduction outcome.
+    ``repo_url`` is the GitHub URL of the pushed, cleaned code (the fork branch);
+    it is stored on the Project and carried into the Report. A value that is not
+    an ``https://github.com/`` URL is a tool error.
 
     The status model is ``submitted → running → completed | failed | rejected``,
     so when the agent calls this the Project is in ``running`` and all three
@@ -287,6 +294,8 @@ async def write_report(
             the requested terminal transition is illegal from the Project's
             current status.
     """
+    if repo_url is not None and not repo_url.startswith(_GITHUB_URL_PREFIX):
+        raise ToolError(f"repo_url must start with {_GITHUB_URL_PREFIX}")
     async with db.get_session_factory()() as session:
         project = await _authenticate(project_id, agent_token, session)
         target = "rejected" if rejected_for_resources else "completed"
@@ -295,6 +304,8 @@ async def write_report(
                 f"Cannot drive project from {project.status!r} to {target!r}: "
                 "illegal status transition"
             )
+        if repo_url is not None:
+            project.repo_url = repo_url
         if rejected_for_resources:
             project.rejection_reason = rejection_reason
             await advance_status(project, "rejected", session)
