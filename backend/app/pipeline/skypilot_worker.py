@@ -226,7 +226,8 @@ class _RealSkyClient:  # pragma: no cover - thin wiring to the real SkyPilot SDK
 
     Each method runs the blocking SkyPilot SDK call in a worker thread via
     :func:`asyncio.to_thread` and resolves the returned request id with
-    ``sky.get``, so the FastAPI event loop is never blocked. These are the only
+    ``sky.get`` (``download_logs`` resolves itself), so the FastAPI event loop is
+    never blocked. These are the only
     genuinely-unreachable lines in this module: they need a reachable SkyPilot
     cluster (SLURM/k8s), which CI does not have. Everything that builds the task,
     maps resources, classifies states, parses metrics, and coordinates the
@@ -251,9 +252,10 @@ class _RealSkyClient:  # pragma: no cover - thin wiring to the real SkyPilot SDK
     async def download_logs(self, cluster_name: str, job_id: int) -> str:
         import sky
 
-        request_id = await asyncio.to_thread(sky.download_logs, cluster_name, [str(job_id)])
-        mapping = await asyncio.to_thread(sky.get, request_id)  # type: ignore[arg-type]
-        return str(mapping[str(job_id)])
+        # Unlike the other calls, ``sky.download_logs`` blocks and returns the
+        # resolved ``{job_id: local_path}`` mapping itself, not a request id.
+        mapping = await asyncio.to_thread(sky.download_logs, cluster_name, [str(job_id)])
+        return mapping[str(job_id)]
 
 
 # --- Task / Resources translation (pure) -----------------------------------
