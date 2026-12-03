@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from uuid import uuid4
 
@@ -50,14 +51,45 @@ def test_provision_copies_the_definition_and_is_idempotent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source = tmp_path / "src.json"
-    source.write_text('{"name": "paperstein"}', encoding="utf-8")
+    source.write_text(
+        '{"name": "paperstein", "mcpServers": {"paperstein": {"url": "http://localhost:8000/mcp",'
+        ' "disabled": false}}}',
+        encoding="utf-8",
+    )
     monkeypatch.setenv("PAPERSTEIN_AGENT_DEF", str(source))
     project_id = uuid4()
     for _ in range(2):
-        result = provision_workspace(project_id)
+        result = provision_workspace(project_id, "http://localhost:8001/mcp")
     assert result == workspace_path_for(project_id)
-    copied = result / ".kiro" / "agents" / "paperstein.json"
-    assert copied.read_text(encoding="utf-8") == '{"name": "paperstein"}'
+    copied = json.loads((result / ".kiro" / "agents" / "paperstein.json").read_text("utf-8"))
+    assert copied == {
+        "name": "paperstein",
+        "mcpServers": {"paperstein": {"url": "http://localhost:8001/mcp", "disabled": False}},
+    }
+
+
+def test_provision_adds_the_mcp_server_when_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "src.json"
+    source.write_text('{"name": "paperstein"}', encoding="utf-8")
+    monkeypatch.setenv("PAPERSTEIN_AGENT_DEF", str(source))
+    result = provision_workspace(uuid4(), "http://h/mcp")
+    copied = json.loads((result / ".kiro" / "agents" / "paperstein.json").read_text("utf-8"))
+    assert copied["mcpServers"] == {"paperstein": {"url": "http://h/mcp"}}
+
+
+@pytest.mark.parametrize(
+    ("text", "match"), [("{not json", "not valid JSON"), ("[]", "JSON object")]
+)
+def test_provision_rejects_a_malformed_definition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, match: str
+) -> None:
+    source = tmp_path / "src.json"
+    source.write_text(text, encoding="utf-8")
+    monkeypatch.setenv("PAPERSTEIN_AGENT_DEF", str(source))
+    with pytest.raises(AgentDefinitionError, match=match):
+        provision_workspace(uuid4(), "http://h/mcp")
 
 
 def test_provision_fails_clearly_when_the_definition_is_missing(
@@ -65,7 +97,7 @@ def test_provision_fails_clearly_when_the_definition_is_missing(
 ) -> None:
     monkeypatch.setenv("PAPERSTEIN_AGENT_DEF", str(tmp_path / "missing.json"))
     with pytest.raises(AgentDefinitionError, match="not found"):
-        provision_workspace(uuid4())
+        provision_workspace(uuid4(), "http://h/mcp")
 
 
 def test_provision_wraps_filesystem_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -76,7 +108,7 @@ def test_provision_wraps_filesystem_errors(tmp_path: Path, monkeypatch: pytest.M
     blocker.write_text("a file, not a directory", encoding="utf-8")
     monkeypatch.setenv("PAPERSTEIN_WORKSPACE_DIR", str(blocker))
     with pytest.raises(AgentDefinitionError, match="Could not prepare"):
-        provision_workspace(uuid4())
+        provision_workspace(uuid4(), "http://h/mcp")
 
 
 def test_module_constants_name_the_env_vars() -> None:

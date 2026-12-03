@@ -10,12 +10,14 @@ traverse out of the base.
 Because Kiro discovers workspace agents in ``<cwd>/.kiro/agents/``, the
 orchestrator also copies the Paperstein agent definition into the workspace
 (:func:`provision_workspace`) so ``--agent paperstein`` resolves from there.
+The copy's ``paperstein`` MCP server URL is set to the backend's configured MCP
+endpoint, so an agent always reports to the backend that launched it.
 """
 
 from __future__ import annotations
 
+import json
 import os
-import shutil
 from pathlib import Path
 from uuid import UUID
 
@@ -29,6 +31,7 @@ DEFAULT_WORKSPACE_DIR = "workspaces"
 """Default base directory, resolved against the process working directory."""
 
 _AGENT_DEF_RELATIVE = Path(".kiro") / "agents" / "paperstein.json"
+_MCP_SERVER_NAME = "paperstein"
 
 
 class AgentDefinitionError(Exception):
@@ -55,9 +58,23 @@ def agent_definition_source() -> Path:
     return Path(__file__).resolve().parents[3] / _AGENT_DEF_RELATIVE
 
 
-def provision_workspace(project_id: UUID) -> Path:
+def _with_mcp_url(definition_text: str, mcp_url: str) -> str:
+    """Return the agent definition with the ``paperstein`` MCP server pointed at ``mcp_url``."""
+    try:
+        definition = json.loads(definition_text)
+    except json.JSONDecodeError as exc:
+        raise AgentDefinitionError(f"The agent definition is not valid JSON: {exc}") from exc
+    if not isinstance(definition, dict):
+        raise AgentDefinitionError("The agent definition must be a JSON object.")
+    servers = definition.setdefault("mcpServers", {})
+    servers.setdefault(_MCP_SERVER_NAME, {})["url"] = mcp_url
+    return json.dumps(definition, indent=2) + "\n"
+
+
+def provision_workspace(project_id: UUID, mcp_url: str) -> Path:
     """Create the project's workspace and install the agent definition into it.
 
+    The installed copy's ``paperstein`` MCP server URL is set to ``mcp_url``.
     Returns the workspace path. Raises :class:`AgentDefinitionError` when the
     source definition is missing or the workspace cannot be prepared, so the
     caller can fail the Project with a clear message instead of crashing.
@@ -71,9 +88,10 @@ def provision_workspace(project_id: UUID) -> Path:
             "contains .kiro/agents/paperstein.json."
         )
     try:
+        definition = _with_mcp_url(source.read_text(encoding="utf-8"), mcp_url)
         target = workspace / _AGENT_DEF_RELATIVE
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target)
+        target.write_text(definition, encoding="utf-8")
     except OSError as exc:
         raise AgentDefinitionError(f"Could not prepare the agent workspace: {exc}") from exc
     return workspace
