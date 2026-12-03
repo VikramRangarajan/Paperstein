@@ -360,6 +360,8 @@ async def test_get_public_project_non_member_hides_private_fields() -> None:
         repo_url="https://github.com/octocat/Hello-World",
         error_message="agent timed out",
         rejection_reason="needs a GPU",
+        activity="running baseline",
+        transcript_path="transcripts/p.md",
     )
     paper = Paper(id=_PAPER_ID, source_ref="arxiv:1", repository_reference_id=repo_id)
     repository = Repository_Reference(
@@ -401,6 +403,35 @@ async def test_get_public_project_non_member_hides_private_fields() -> None:
     assert body["rejection_reason"] is None
     assert body["fix_records"] is None
     assert body["report"] is None
+    assert body["activity"] is None
+    assert body["transcript_path"] is None
+
+
+@pytest.mark.anyio
+async def test_get_project_member_sees_activity_and_transcript_path() -> None:
+    project = _project(
+        status="running",
+        activity="cloning the repository",
+        transcript_path="/tmp/transcripts/abc.md",
+    )
+    paper = Paper(id=_PAPER_ID, source_ref="arxiv:1", repository_reference_id=None)
+    response = await _get_project({Project: [project], Paper: [paper], Report: []})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["activity"] == "cloning the repository"
+    assert body["transcript_path"] == "/tmp/transcripts/abc.md"
+
+
+@pytest.mark.anyio
+async def test_get_project_without_activity_returns_nulls() -> None:
+    project = _project(status="submitted")
+    paper = Paper(id=_PAPER_ID, source_ref="arxiv:1", repository_reference_id=None)
+    response = await _get_project({Project: [project], Paper: [paper], Report: []})
+
+    body = response.json()
+    assert body["activity"] is None
+    assert body["transcript_path"] is None
 
 
 @pytest.mark.anyio

@@ -25,15 +25,16 @@ the experiment reproduced — and each run carries a per-run log FILE reference.
 Only the coding agent's decisions (:class:`~tests.fakes.MCPDrivingAgentRunner`)
 and the database (:mod:`tests.e2e_support`) are faked; the worker pool, queue,
 MCP tools, status machine, verify helper, and report persistence are the real
-code under test. The queue's fixed repo-mount path
-(:data:`app.pipeline.queue._REPO_MOUNT`) is pointed at a temp fixture directory
-holding the experiment script, exercising the real queue→pool ``repo_dir``
-plumbing against runnable code.
+code under test. The per-project workspace base
+(``PAPERSTEIN_WORKSPACE_DIR``, set per test in ``conftest.py``) is a temp directory; the real
+orchestrator creates the project's workspace, the fake agent "clones" the
+experiment script into it, and the real queue hands that same workspace to the
+pool as ``repo_dir`` — exercising the real orchestrator→agent→queue→pool
+workspace plumbing against runnable code.
 """
 
 from __future__ import annotations
 
-import tempfile
 from collections.abc import AsyncGenerator, Generator
 from pathlib import Path
 from uuid import UUID
@@ -46,7 +47,6 @@ from app.db import get_session
 from app.main import app
 from app.models import Knowledge_Base, Membership, RunSpec, Team
 from app.pipeline import launch, providers
-from app.pipeline import queue as queue_module
 from app.pipeline.cpu_worker import SubprocessWorkerPool
 from app.pipeline.queue import ExperimentQueue
 from app.security import create_access_token
@@ -107,18 +107,9 @@ def _seed_member(store: Store) -> tuple[UUID, UUID]:
     return team.id, user.id
 
 
-@pytest.fixture
-def fixture_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Write the runnable experiment script and point the queue's repo mount at it.
-
-    The real queue hands the worker pool its fixed ``_REPO_MOUNT`` path as the
-    run's ``repo_dir``; monkeypatching it to this temp directory exercises the
-    real queue→pool ``repo_dir`` plumbing against a directory that actually holds
-    a runnable ``basel.py`` (invoked by the RunSpec's ``run`` line).
-    """
-    (tmp_path / "basel.py").write_text(_EXPERIMENT_SOURCE, encoding="utf-8")
-    monkeypatch.setattr(queue_module, "_REPO_MOUNT", tmp_path)
-    return tmp_path
+def _write_basel(workspace: Path) -> None:
+    """Stand in for the agent cloning the repo: drop the runnable script in."""
+    (workspace / "basel.py").write_text(_EXPERIMENT_SOURCE, encoding="utf-8")
 
 
 @pytest.fixture
@@ -178,7 +169,7 @@ async def _drain_pipeline(queue: ExperimentQueue) -> None:
 
 @pytest.mark.anyio
 async def test_cpu_experiment_runs_for_real_and_reproduces(
-    store: Store, queue: ExperimentQueue, fixture_repo: Path
+    store: Store, queue: ExperimentQueue
 ) -> None:
     """A submission reproduces end to end over metrics from a real run-spec subprocess.
 
@@ -196,7 +187,9 @@ async def test_cpu_experiment_runs_for_real_and_reproduces(
     team_id, user_id = _seed_member(store)
     # The fake agent submits every run with the Basel RunSpec, so the real worker
     # executes the setup+run shell contract end to end.
-    providers.use_agent_runner(MCPDrivingAgentRunner(run_spec_factory=_basel_run_spec))
+    providers.use_agent_runner(
+        MCPDrivingAgentRunner(run_spec_factory=_basel_run_spec, workspace_setup=_write_basel)
+    )
 
     headers = bearer(create_access_token(user_id))
     async with _client() as client:
@@ -257,11 +250,11 @@ async def test_cpu_experiment_runs_for_real_and_reproduces(
 
 @pytest.mark.anyio
 async def test_cpu_experiment_crash_is_an_ordinary_failure_not_a_rejection(
-    store: Store, queue: ExperimentQueue, monkeypatch: pytest.MonkeyPatch
+    store: Store, queue: ExperimentQueue
 ) -> None:
     """A baseline run whose experiment crashes is an ordinary failure, not a rejection.
 
-    Points the queue's repo mount at a directory with **no** ``basel.py``, so the
+    The agent leaves the workspace with **no** ``basel.py``, so the
     real worker's run-spec ``run`` line (``python basel.py ...``) exits non-zero
     and the pool reports an ordinary ``failed`` outcome (``cap_exceeded`` False —
     not a resource rejection). The baseline run is persisted ``failed`` with empty
@@ -276,27 +269,23 @@ async def test_cpu_experiment_crash_is_an_ordinary_failure_not_a_rejection(
     team_id, user_id = _seed_member(store)
     providers.use_agent_runner(MCPDrivingAgentRunner(run_spec_factory=_basel_run_spec))
 
-    # A directory with no basel.py: the run-spec's run line fails to exec it.
-    with tempfile.TemporaryDirectory() as empty:
-        monkeypatch.setattr(queue_module, "_REPO_MOUNT", Path(empty))
+    headers = bearer(create_access_token(user_id))
+    async with _client() as client:
+        submit = await client.post(
+            f"/api/teams/{team_id}/projects",
+            json={
+                "name": "Crashing experiment",
+                "source_ref": "arxiv:2222.3333",
+                "repository_url": _REPO_URL,
+            },
+            headers=headers,
+        )
+        assert submit.status_code == 201
+        project_id = submit.json()["id"]
 
-        headers = bearer(create_access_token(user_id))
-        async with _client() as client:
-            submit = await client.post(
-                f"/api/teams/{team_id}/projects",
-                json={
-                    "name": "Crashing experiment",
-                    "source_ref": "arxiv:2222.3333",
-                    "repository_url": _REPO_URL,
-                },
-                headers=headers,
-            )
-            assert submit.status_code == 201
-            project_id = submit.json()["id"]
+        await _drain_pipeline(queue)
 
-            await _drain_pipeline(queue)
-
-            detail = await client.get(f"/api/projects/{project_id}", headers=headers)
+        detail = await client.get(f"/api/projects/{project_id}", headers=headers)
 
     assert detail.status_code == 200
     payload = detail.json()

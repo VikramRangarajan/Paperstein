@@ -22,6 +22,8 @@ const FULL: ProjectDetailResponse = {
     rejection_reason: null,
     summary: "1 of 2 reproduced",
   },
+  activity: null,
+  transcript_path: null,
 };
 
 function stub(
@@ -46,6 +48,28 @@ describe("project detail page", () => {
     expect(text).toContain("https://github.com/bot/b");
     expect(text).toContain("pinned deps");
     expect(text).toContain("1 of 2 reproduced");
+  });
+
+  test("shows activity and transcript rows when present, omits them otherwise", async () => {
+    stub({
+      ...FULL,
+      status: "running",
+      activity: "running baseline",
+      transcript_path: "transcripts/p1.md",
+    });
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {});
+    await settle();
+    const text = page.textContent ?? "";
+    expect(text).toContain("Activity");
+    expect(text).toContain("running baseline");
+    expect(text).toContain("Transcript");
+    expect(text).toContain("transcripts/p1.md");
+
+    stub(FULL);
+    const bare = buildProjectDetailPage(signedInStore(), "p1", () => {});
+    await settle();
+    expect(bare.textContent ?? "").not.toContain("Activity");
+    expect(bare.textContent ?? "").not.toContain("Transcript");
   });
 
   test("shows error and rejection rows when present", async () => {

@@ -89,6 +89,8 @@ describe("renderRoute (signed in)", () => {
           error_message: null,
           rejection_reason: null,
           report: null,
+          activity: null,
+          transcript_path: null,
         },
       }),
     });

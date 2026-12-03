@@ -566,20 +566,52 @@ async def test_unknown_run_id_is_skipped() -> None:
 
 
 @pytest.mark.anyio
-async def test_reject_skips_when_experiment_missing() -> None:
+async def test_worker_receives_the_per_project_workspace(tmp_path: Path) -> None:
     store = _Store()
     run = _seed_run(store)
-    # Drop the Experiment so _reject cannot resolve the owning Project.
-    del store.experiments[run.experiment_id]
-    queue = _make_queue(store, FakeWorkerPool(cap_exceeded=True))
+    project_id = store.experiments[run.experiment_id].project_id
+    pool = FakeWorkerPool()
+    queue = _make_queue(store, pool)
 
     queue.start()
     await queue.enqueue(run.id)
     await queue.join()
     await queue.stop()
 
-    # The run status is still persisted; no project exists to reject.
+    # conftest points PAPERSTEIN_WORKSPACE_DIR at tmp_path.
+    assert pool.repo_dirs == [tmp_path.resolve() / str(project_id)]
+
+
+@pytest.mark.anyio
+async def test_run_without_experiment_fails_without_invoking_the_worker() -> None:
+    store = _Store()
+    run = _seed_run(store)
+    # Drop the Experiment: no owning Project means no workspace to run in.
+    del store.experiments[run.experiment_id]
+    pool = FakeWorkerPool()
+    queue = _make_queue(store, pool)
+
+    queue.start()
+    await queue.enqueue(run.id)
+    await queue.join()
+    await queue.stop()
+
     assert run.status == "failed"
+    assert run.finished_at is not None
+    assert pool.runs == []
+
+
+@pytest.mark.anyio
+async def test_reject_skips_when_experiment_missing() -> None:
+    store = _Store()
+    run = _seed_run(store)
+    del store.experiments[run.experiment_id]
+    queue = _make_queue(store, FakeWorkerPool())
+
+    # _reject cannot resolve the owning Project, so it is a no-op.
+    await queue._reject(run, _FakeSession(store), reason="late breach")  # type: ignore[bad-argument-type]
+
+    assert store.projects  # untouched
 
 
 @pytest.mark.anyio

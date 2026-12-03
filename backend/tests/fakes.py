@@ -239,6 +239,7 @@ class FakeWorkerPool:
         self._fixed_runs_per_experiment: dict[UUID, int] = {}
         self.runs: list[ExperimentRun] = []
         self.variants: list[str] = []
+        self.repo_dirs: list[Path] = []
 
     def _metrics_for(self, run: ExperimentRun) -> dict[str, float]:
         """Return the metric map this pool reports for ``run`` by variant.
@@ -259,6 +260,7 @@ class FakeWorkerPool:
         """Record ``run`` and return the canned outcome for its variant."""
         self.runs.append(run)
         self.variants.append(run.variant)
+        self.repo_dirs.append(repo_dir)
         if self.cap_exceeded:
             return ExperimentOutcome(status="failed", cap_exceeded=True)
         return ExperimentOutcome(
@@ -339,6 +341,9 @@ class MCPDrivingAgentRunner:
       real agent would decide from the metrics it read.
     * ``rejected_for_resources`` / ``rejection_reason``: skip experiments and
       write a **rejected** report (a capability gap decided up front).
+    * ``workspace_setup``: called with the per-project workspace path before the
+      agent starts driving MCP (stands in for the real agent cloning the repo
+      into its workspace, where the worker then runs the workload).
     * ``run_spec_factory``: when given, each submitted run carries the produced
       :class:`~app.models.RunSpec` so the real worker executes an actual
       ``setup``/``run`` shell workload (used by the CPU e2e); otherwise runs use
@@ -362,7 +367,9 @@ class MCPDrivingAgentRunner:
         rejection_reason: str | None = None,
         rtol: float = 0.02,
         run_spec_factory: Callable[[], object] | None = None,
+        workspace_setup: Callable[[Path], None] | None = None,
     ) -> None:
+        self._workspace_setup = workspace_setup
         self.rejected_for_resources = rejected_for_resources
         self.rejection_reason = rejection_reason
         self.rtol = rtol
@@ -371,6 +378,9 @@ class MCPDrivingAgentRunner:
 
     async def run(self, ctx: AgentContext) -> AgentResult:
         """Drive the MCP tools for ``ctx`` and return a minimal result sentinel."""
+        if self._workspace_setup is not None:
+            # Stands in for the agent cloning the repo into its workspace.
+            self._workspace_setup(Path(ctx.mount_path))
         # Imported lazily so the fakes module does not import app internals at
         # module load (keeps it importable in isolation).
         from app.mcp_server import (
