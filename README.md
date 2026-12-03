@@ -64,6 +64,32 @@ current activity and the transcript path). Optional settings, all in `.env.examp
 `PAPERSTEIN_WORKSPACE_DIR`, `PAPERSTEIN_AGENT_DEF`, `PAPERSTEIN_TRANSCRIPT_DIR`,
 `PAPERSTEIN_MCP_ENDPOINT`.
 
+### Running experiments on a Slurm cluster (SkyPilot)
+
+Experiments can run on a Slurm cluster through SkyPilot instead of as local subprocesses.
+
+1. One-time setup: `sky check slurm`. SkyPilot reads `~/.slurm/config` and uses SSH to reach the
+   login node. Use SSH keys: interactive prompts (e.g. Purdue BoilerKey) break non-interactive SSH.
+2. Set these for the backend:
+   - `WORKER_BACKEND=skypilot`
+   - `SKYPILOT_INFRA=slurm/scholar`
+   - `SKYPILOT_ACCELERATOR` (optional, e.g. `A30:1`; Scholar has A30, A40, V100; unset for CPU)
+   - `SKYPILOT_CLUSTER_NAME` (a prefix; each run gets `<prefix>-<run id>` and is torn down after)
+3. Run the backend on the host, as above. The SkyPilot API server and your cluster credentials
+   live there, not in the Compose image.
+
+Each job bootstraps `uv`, runs the experiment's setup and run commands, and prints the metrics
+file between sentinel lines in the job log, which the backend reads back. A run that hits the
+wall clock counts as a resource rejection. A CPU run takes about 2-3 minutes end to end on
+Scholar, mostly provisioning.
+
+Live smoke test (opt-in; launches real jobs, excluded from `uv run pytest` and CI):
+
+```bash
+cd backend && PAPERSTEIN_LIVE_INFRA=slurm/scholar [PAPERSTEIN_LIVE_ACCELERATOR=A30:1] \
+  uv run pytest -m live --no-cov tests/live/test_skypilot_live.py
+```
+
 ### Example data for manual testing
 
 With the stack running:

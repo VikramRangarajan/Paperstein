@@ -31,8 +31,11 @@ select = ["E", "F", "I", "UP", "B"]
 project-includes = ["app", "tests"]
 
 [tool.pytest.ini_options]
-addopts = "--cov=app --cov-report=term-missing --cov-fail-under=100"
+addopts = "--cov=app --cov-report=term-missing --cov-fail-under=100 -m 'not live'"
 testpaths = ["tests"]
+markers = [
+    "live: runs against a real SkyPilot/Slurm cluster; opt in with `-m live` (see README)",
+]
 
 [dependency-groups]
 dev = [
