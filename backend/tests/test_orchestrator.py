@@ -22,6 +22,7 @@ and report persistence run as the code under test.
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -32,6 +33,7 @@ from app.mcp_server import write_report
 from app.models import Paper, Project
 from app.pipeline import orchestrator, providers
 from app.pipeline.agent import AgentContext, AgentResult, AnalysisResultInput
+from app.pipeline.agent_runner import mcp_endpoint
 from app.pipeline.orchestrator import DEFAULT_AGENT_PIPELINE_BUDGET_SECONDS, run_pipeline
 from app.pipeline.workspace import workspace_path_for
 from tests.e2e_support import FakeSessionFactory, Store
@@ -354,9 +356,13 @@ async def test_workspace_is_created_provisioned_and_handed_to_the_agent(
     assert runner.contexts[0].mount_path == str(workspace)
     assert workspace.is_dir()
     provisioned = workspace / ".kiro" / "agents" / "paperstein.json"
-    assert provisioned.read_text(encoding="utf-8") == (
-        Path(__file__).resolve().parents[2] / ".kiro" / "agents" / "paperstein.json"
-    ).read_text(encoding="utf-8")
+    source = json.loads(
+        (Path(__file__).resolve().parents[2] / ".kiro" / "agents" / "paperstein.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    source["mcpServers"]["paperstein"]["url"] = mcp_endpoint()
+    assert json.loads(provisioned.read_text(encoding="utf-8")) == source
     (agent_session,) = store.agent_sessions
     assert agent_session.agent_metadata == {"mount_path": str(workspace)}
 
