@@ -73,9 +73,23 @@ Experiments can run on a Slurm cluster through SkyPilot instead of as local subp
 2. Set these for the backend:
    - `WORKER_BACKEND=skypilot`
    - `SKYPILOT_INFRA=slurm/scholar`
-   - `SKYPILOT_ACCELERATOR` (optional, e.g. `A30:1`; Scholar has A30, A40, V100; unset for CPU)
+   - `SKYPILOT_ACCELERATOR` (optional, e.g. `V100:1`; Scholar has V100, A30, A40; unset for CPU).
+     On Scholar, V100 jobs schedule reliably; A30 requests can sit in the queue.
    - `SKYPILOT_CLUSTER_NAME` (a prefix; each run gets `<prefix>-<run id>` and is torn down after)
-3. Run the backend on the host, as above. The SkyPilot API server and your cluster credentials
+3. Keep SkyPilot's files on scratch when the cluster home directory is small (it is on
+   Scholar). In `~/.sky/config.yaml` on the backend host, then `sky api stop && sky api start`:
+
+   ```yaml
+   slurm:
+     cluster_configs:
+       scholar:
+         workdir: /scratch/scholar/<user>/skypilot
+   ```
+
+   SkyPilot puts each cluster's directory under this path, and the job runs with `HOME` set to
+   it, so the uploaded workspace, uv, Python installs, package caches and logs all land on
+   scratch. The cluster directory is deleted when the run is torn down.
+4. Run the backend on the host, as above. The SkyPilot API server and your cluster credentials
    live there, not in the Compose image.
 
 Each job bootstraps `uv`, runs the experiment's setup and run commands, and prints the metrics
@@ -86,7 +100,7 @@ Scholar, mostly provisioning.
 Live smoke test (opt-in; launches real jobs, excluded from `uv run pytest` and CI):
 
 ```bash
-cd backend && PAPERSTEIN_LIVE_INFRA=slurm/scholar [PAPERSTEIN_LIVE_ACCELERATOR=A30:1] \
+cd backend && PAPERSTEIN_LIVE_INFRA=slurm/scholar [PAPERSTEIN_LIVE_ACCELERATOR=V100:1] \
   uv run pytest -m live --no-cov tests/live/test_skypilot_live.py
 ```
 
