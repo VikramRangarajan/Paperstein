@@ -49,9 +49,12 @@ failure is an ordinary failure (``cap_exceeded=False``).
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import os
+import re
 import shlex
+from collections.abc import Coroutine
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -61,6 +64,8 @@ from app.models import ExperimentRun, RunSpec
 from app.pipeline.containers import ExperimentOutcome
 from app.pipeline.cpu_worker import DEFAULT_METRICS_FILENAME, ResourceEnvelope
 from app.pipeline.metrics_io import log_tail, read_metrics
+
+logger = logging.getLogger(__name__)
 
 # --- Configuration ---------------------------------------------------------
 
@@ -101,6 +106,24 @@ TIMEOUT_SENTINEL = "PAPERSTEIN_TIMEOUT"
 
 ``_build_outcome`` finds it in the downloaded log and classifies the run as a
 resource rejection, since the job itself then ends as an ordinary ``FAILED``."""
+
+METRICS_BEGIN_SENTINEL = "PAPERSTEIN_METRICS_BEGIN"
+METRICS_END_SENTINEL = "PAPERSTEIN_METRICS_END"
+"""Lines bracketing the metrics file the run script prints after a successful workload.
+
+``sky.download_logs`` returns only the job log, so the metrics ride back in it."""
+
+_UV_PATH_EXPORT = 'export PATH="$HOME/.local/bin:$PATH"'
+_UV_BOOTSTRAP = (
+    _UV_PATH_EXPORT
+    + "\ncommand -v uv >/dev/null 2>&1 || curl -LsSf https://astral.sh/uv/install.sh | sh\n"
+    + _UV_PATH_EXPORT
+)
+"""Idempotent, rootless uv install. SkyPilot runs setup and run in separate shells that
+do not share exports, so this preamble leads both scripts."""
+
+_CLUSTER_NAME_MAX = 35
+_RUN_ID_CHARS = 8
 
 _TIMEOUT_KILL_GRACE_SECONDS = 30
 _TIMEOUT_EXIT_CODE = 124
@@ -209,6 +232,14 @@ class SkyClient(Protocol):
         """Download ``job_id``'s files/logs locally and return the local dir."""
         ...  # pragma: no cover - Protocol stub
 
+    async def cancel(self, cluster_name: str, job_id: int) -> None:
+        """Cancel ``job_id`` on ``cluster_name``."""
+        ...  # pragma: no cover - Protocol stub
+
+    async def down(self, cluster_name: str) -> None:
+        """Tear down ``cluster_name`` (and so any Slurm job behind it)."""
+        ...  # pragma: no cover - Protocol stub
+
 
 _TERMINAL_STATES: frozenset[str] = frozenset(
     {
@@ -239,13 +270,33 @@ def is_terminal_state(state: str) -> bool:
     return state.strip().upper() in _TERMINAL_STATES
 
 
-def _log_has_timeout_sentinel(log_path: Path) -> bool:
-    """Return whether the downloaded log contains the :data:`TIMEOUT_SENTINEL` line."""
+_ANSI_ESCAPE_RE: re.Pattern[str] = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_TASK_PREFIX_RE: re.Pattern[str] = re.compile(r"^\([^()]*pid=\d+\) ?")
+
+
+def _clean_log_line(line: str) -> str:
+    """Strip ANSI colour codes and SkyPilot's ``(task, pid=N) `` prefix from ``line``.
+
+    The log ``sky.download_logs`` returns prefixes every workload line with the
+    task name and pid, wrapped in colour codes, so sentinels never match a raw
+    line.
+    """
+    return _TASK_PREFIX_RE.sub("", _ANSI_ESCAPE_RE.sub("", line))
+
+
+def _read_clean_lines(log_path: Path) -> list[str] | None:
+    """Return the log's lines with SkyPilot decoration removed, or ``None`` if unreadable."""
     try:
         text = log_path.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return False
-    return TIMEOUT_SENTINEL in text.splitlines()
+        return None
+    return [_clean_log_line(line) for line in text.splitlines()]
+
+
+def _log_has_timeout_sentinel(log_path: Path) -> bool:
+    """Return whether the downloaded log contains the :data:`TIMEOUT_SENTINEL` line."""
+    lines = _read_clean_lines(log_path)
+    return lines is not None and TIMEOUT_SENTINEL in (line.strip() for line in lines)
 
 
 class _RealSkyClient:  # pragma: no cover - thin wiring to the real SkyPilot SDK; needs a cluster
@@ -284,24 +335,102 @@ class _RealSkyClient:  # pragma: no cover - thin wiring to the real SkyPilot SDK
         mapping = await asyncio.to_thread(sky.download_logs, cluster_name, [str(job_id)])
         return mapping[str(job_id)]
 
+    async def cancel(self, cluster_name: str, job_id: int) -> None:
+        import sky
+
+        request_id = await asyncio.to_thread(sky.cancel, cluster_name, job_ids=[job_id])
+        await asyncio.to_thread(sky.get, request_id)
+
+    async def down(self, cluster_name: str) -> None:
+        import sky
+
+        request_id = await asyncio.to_thread(sky.down, cluster_name)
+        await asyncio.to_thread(sky.get, request_id)
+
 
 # --- Task / Resources translation (pure) -----------------------------------
 
 
-def _timeout_wrapped(body: str, timeout_seconds: float) -> str:
+def _timeout_wrapped(body: str, timeout_seconds: float, metrics_relpath: str | None = None) -> str:
     """Wrap the workload ``body`` in ``timeout`` so the time limit is enforced.
 
     The body runs in ``bash -c`` (shell-quoted) under ``timeout -k``. On exit
-    code 124 the script echoes :data:`TIMEOUT_SENTINEL` and always exits with
-    the workload's own code.
+    code 124 the script echoes :data:`TIMEOUT_SENTINEL`. When the workload
+    succeeds and ``metrics_relpath`` is given, the metrics file is printed
+    between the metrics sentinels. The script always exits with the workload's
+    own code.
     """
     seconds = max(1, math.ceil(timeout_seconds))
-    return (
+    script = (
         f"timeout -k {_TIMEOUT_KILL_GRACE_SECONDS} {seconds} bash -c {shlex.quote(body)}\n"
         "rc=$?\n"
         f'if [ "$rc" -eq {_TIMEOUT_EXIT_CODE} ]; then echo {TIMEOUT_SENTINEL}; fi\n'
-        'exit "$rc"'
     )
+    if metrics_relpath is not None:
+        script += (
+            'if [ "$rc" -eq 0 ]; then\n'
+            f"  echo {METRICS_BEGIN_SENTINEL}\n"
+            f"  cat {shlex.quote(metrics_relpath)}\n"
+            "  echo\n"
+            f"  echo {METRICS_END_SENTINEL}\n"
+            "fi\n"
+        )
+    return script + 'exit "$rc"'
+
+
+def _extract_metrics_block(log_path: Path) -> str | None:
+    """Return the text between the last metrics sentinel pair in the log, or ``None``."""
+    lines = _read_clean_lines(log_path)
+    if lines is None:
+        return None
+    block: list[str] | None = None
+    current: list[str] | None = None
+    for line in lines:
+        marker = line.strip()
+        if marker == METRICS_BEGIN_SENTINEL:
+            current = []
+        elif marker == METRICS_END_SENTINEL:
+            if current is not None:
+                block = current
+            current = None
+        elif current is not None:
+            current.append(line)
+    return None if block is None else "\n".join(block)
+
+
+def _materialize_metrics(local_dir: Path, metrics_relpath: str) -> Path | None:
+    """Write the metrics block from the downloaded log to ``local_dir/metrics_relpath``.
+
+    Returns the written path, or ``None`` when the block is missing or the
+    path would escape ``local_dir`` (absolute or ``..``).
+    """
+    block = _extract_metrics_block(_find_log(local_dir))
+    root = local_dir.resolve()
+    dest = (root / metrics_relpath).resolve()
+    if block is None or dest == root or not dest.is_relative_to(root):
+        return None
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(block, encoding="utf-8")
+    return dest
+
+
+def _find_log(local_dir: Path) -> Path:
+    """Locate the job log inside the directory ``sky.download_logs`` produced."""
+    direct = local_dir / _REMOTE_LOG_FILENAME
+    if direct.exists():
+        return direct
+    nested = sorted(local_dir.rglob(_REMOTE_LOG_FILENAME))
+    return nested[0] if nested else direct
+
+
+def unique_cluster_name(base: str, run_id: object) -> str:
+    """Return ``<base>-<short run id>``, a valid SkyPilot name of at most 35 chars."""
+    suffix = re.sub(r"[^a-z0-9]", "", str(run_id).lower())[-_RUN_ID_CHARS:]
+    cleaned = re.sub(r"[^a-z0-9-]", "-", base.lower()).strip("-") or "paperstein"
+    if not cleaned[0].isalpha():
+        cleaned = f"p{cleaned}"
+    room = _CLUSTER_NAME_MAX - len(suffix) - 1
+    return f"{cleaned[:room].rstrip('-')}-{suffix}"
 
 
 class TaskSpec(BaseModel):
@@ -325,6 +454,7 @@ class TaskSpec(BaseModel):
     setup: list[str]
     run: list[str]
     metrics_remote_path: str
+    metrics_relpath: str
     log_remote_path: str
     workdir: str
     cpus: int
@@ -409,6 +539,7 @@ class SkyPilotWorkerPool:
             setup=setup,
             run=run_lines,
             metrics_remote_path=f"{_REMOTE_WORKDIR}/{metrics_relpath}",
+            metrics_relpath=metrics_relpath,
             log_remote_path=f"{_REMOTE_WORKDIR}/{_REMOTE_LOG_FILENAME}",
             workdir=str(repo_dir),
             cpus=self.envelope.cpus,
@@ -424,7 +555,7 @@ class SkyPilotWorkerPool:
 
         Imports ``sky`` lazily (so the module imports without the SDK present for
         pure-translation tests), builds a ``sky.Task`` whose ``setup`` is the
-        joined setup lines and whose ``run`` script creates the remote run dir,
+        uv bootstrap plus the setup lines and whose ``run`` script creates the remote run dir,
         runs the workload under ``timeout`` (see :func:`_timeout_wrapped`), and the
         resources carry cpus / memory (MB→GB) / accelerator / region / infra. The
         local repo is uploaded via ``Task.workdir`` and the job runs inside it.
@@ -433,9 +564,13 @@ class SkyPilotWorkerPool:
         """
         import sky
 
-        setup_script = "\n".join(spec.setup) if spec.setup else None
+        setup_script = _UV_BOOTSTRAP + "\n" + "\n".join(spec.setup)
         body = "\n".join(spec.run)
-        run_script = _timeout_wrapped(body, spec.timeout_seconds)
+        run_script = (
+            _UV_BOOTSTRAP
+            + "\n"
+            + _timeout_wrapped(body, spec.timeout_seconds, spec.metrics_relpath)
+        )
         resources = sky.Resources(
             cpus=spec.cpus,
             memory=spec.memory_mb / 1024,
@@ -448,7 +583,7 @@ class SkyPilotWorkerPool:
         task.workdir = spec.workdir
         return task
 
-    async def _await_terminal_state(self, job_id: int) -> str:
+    async def _await_terminal_state(self, cluster_name: str, job_id: int) -> str:
         """Poll ``job_id``'s status until it is terminal and return that state.
 
         Sleeps ``poll_interval`` between non-terminal polls so a multi-hour job
@@ -457,7 +592,7 @@ class SkyPilotWorkerPool:
         client). Returns the terminal state name for classification.
         """
         while True:
-            state = await self._client.job_status(self.config.cluster_name, job_id)
+            state = await self._client.job_status(cluster_name, job_id)
             if is_terminal_state(state):
                 return state
             await asyncio.sleep(self.poll_interval)
@@ -476,9 +611,10 @@ class SkyPilotWorkerPool:
         ``artifact_ref`` and a short shared ``log_tail``. Pure given the synced
         files on disk.
         """
-        log_path = local_dir / _REMOTE_LOG_FILENAME
+        log_path = _find_log(local_dir)
         log_ref = str(log_path)
-        tail = log_tail(log_path)
+        raw_tail = log_tail(log_path)
+        tail = None if raw_tail is None else _ANSI_ESCAPE_RE.sub("", raw_tail)
         succeeded, cap_exceeded = classify_terminal_state(state)
         if not succeeded and _log_has_timeout_sentinel(log_path):
             cap_exceeded = True
@@ -491,7 +627,10 @@ class SkyPilotWorkerPool:
                 status="failed", artifact_ref=log_ref, log_tail=tail, cap_exceeded=False
             )
         try:
-            metrics = read_metrics(local_dir / metrics_relpath)
+            metrics_path = _materialize_metrics(local_dir, metrics_relpath)
+            if metrics_path is None:
+                raise ValueError("metrics block missing from the job log")
+            metrics = read_metrics(metrics_path)
         except ValueError:
             return ExperimentOutcome(
                 status="failed", artifact_ref=log_ref, log_tail=tail, cap_exceeded=False
@@ -518,10 +657,28 @@ class SkyPilotWorkerPool:
         """
         spec = self._build_task_spec(run, repo_dir)
         task = self._to_sky_task(spec)
-        job_id = await self._client.launch(task, self.config.cluster_name)
-        state = await self._await_terminal_state(job_id)
-        local_dir = Path(await self._client.download_logs(self.config.cluster_name, job_id))
-        return self._build_outcome(state, local_dir, self._metrics_relpath(run))
+        cluster = unique_cluster_name(self.config.cluster_name, run.id)
+        job_id: int | None = None
+        try:
+            job_id = await self._client.launch(task, cluster)
+            state = await self._await_terminal_state(cluster, job_id)
+            # SkyPilot returns a ``~``-prefixed path; expand it before reading.
+            local_dir = Path(await self._client.download_logs(cluster, job_id)).expanduser()
+            return self._build_outcome(state, local_dir, self._metrics_relpath(run))
+        except BaseException:
+            # Cancellation or an unexpected error: stop the job before teardown.
+            if job_id is not None:
+                await self._safely("cancel job", self._client.cancel(cluster, job_id), cluster)
+            raise
+        finally:
+            await self._safely("tear down cluster", self._client.down(cluster), cluster)
+
+    async def _safely(self, what: str, call: Coroutine[object, object, None], cluster: str) -> None:
+        """Await ``call``, logging (never raising) any error so it cannot mask the outcome."""
+        try:
+            await call
+        except Exception:
+            logger.exception("failed to %s for SkyPilot cluster %s", what, cluster)
 
 
 __all__ = [
@@ -531,8 +688,11 @@ __all__ = [
     "SkyClient",
     "SkyPilotConfig",
     "SkyPilotWorkerPool",
+    "METRICS_BEGIN_SENTINEL",
+    "METRICS_END_SENTINEL",
     "TIMEOUT_SENTINEL",
     "TaskSpec",
     "classify_terminal_state",
     "is_terminal_state",
+    "unique_cluster_name",
 ]
