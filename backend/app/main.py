@@ -23,7 +23,7 @@ from app.mcp_server import mcp
 from app.models import Project
 from app.pipeline.agent_runner import KiroCliAgentRunner
 from app.pipeline.containers import WorkerPool
-from app.pipeline.cpu_worker import SubprocessWorkerPool
+from app.pipeline.cpu_worker import ResourceEnvelope, SubprocessWorkerPool
 from app.pipeline.providers import (
     use_agent_runner,
     use_edge_builder,
@@ -53,13 +53,15 @@ def build_worker_pool() -> WorkerPool:
     value fails fast at startup with a clear :class:`RuntimeError`, consistent
     with how :func:`app.db.get_database_url` and
     :func:`app.security.get_jwt_secret` reject bad config, rather than silently
-    falling back to a pool the operator did not ask for.
+    falling back to a pool the operator did not ask for. Both pools receive the
+    envelope from :meth:`~app.pipeline.cpu_worker.ResourceEnvelope.from_env`
+    (``PAPERSTEIN_RUN_*``); an invalid value raises :class:`ValueError` here too.
     """
     backend = os.environ.get(_WORKER_BACKEND_ENV) or _DEFAULT_WORKER_BACKEND
     if backend == "subprocess":
-        return SubprocessWorkerPool()
+        return SubprocessWorkerPool(envelope=ResourceEnvelope.from_env())
     if backend == "skypilot":
-        return SkyPilotWorkerPool()
+        return SkyPilotWorkerPool(envelope=ResourceEnvelope.from_env())
     raise RuntimeError(
         f"Unknown {_WORKER_BACKEND_ENV}={backend!r}; expected 'subprocess' or 'skypilot'"
     )

@@ -226,6 +226,41 @@ def test_build_worker_pool_skypilot(monkeypatch: pytest.MonkeyPatch) -> None:
     assert pool.config.cluster_name == "slurm-login"
 
 
+def test_build_worker_pool_passes_env_envelope_to_subprocess(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("WORKER_BACKEND", "subprocess")
+    monkeypatch.setenv("PAPERSTEIN_RUN_CPUS", "4")
+    monkeypatch.setenv("PAPERSTEIN_RUN_MEMORY_MB", "16384")
+    monkeypatch.setenv("PAPERSTEIN_RUN_WALLCLOCK_SECONDS", "7200")
+    pool = main_module.build_worker_pool()
+    assert isinstance(pool, SubprocessWorkerPool)
+    assert (pool.envelope.cpus, pool.envelope.memory_mb, pool.envelope.wallclock_seconds) == (
+        4,
+        16384,
+        7200,
+    )
+
+
+def test_build_worker_pool_passes_env_envelope_to_skypilot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.pipeline.skypilot_worker import SkyPilotWorkerPool
+
+    monkeypatch.setenv("WORKER_BACKEND", "skypilot")
+    monkeypatch.setenv("PAPERSTEIN_RUN_CPUS", "4")
+    pool = main_module.build_worker_pool()
+    assert isinstance(pool, SkyPilotWorkerPool)
+    assert pool.envelope.cpus == 4
+
+
+def test_build_worker_pool_invalid_envelope_fails_fast(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("WORKER_BACKEND", "subprocess")
+    monkeypatch.setenv("PAPERSTEIN_RUN_CPUS", "0")
+    with pytest.raises(ValueError, match="PAPERSTEIN_RUN_CPUS"):
+        main_module.build_worker_pool()
+
+
 def test_build_worker_pool_unknown_value_fails_fast(monkeypatch: pytest.MonkeyPatch) -> None:
     # An unknown WORKER_BACKEND fails fast with a clear error (consistent with
     # get_database_url / get_jwt_secret), never a silent fallback.

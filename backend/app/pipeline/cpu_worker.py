@@ -70,10 +70,12 @@ rejection — only the memory ceiling and the wall-clock cap map to
 from __future__ import annotations
 
 import asyncio
+import math
+import os
 import resource
 import signal
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -125,6 +127,45 @@ class ResourceEnvelope(BaseModel):
     cpus: int = DEFAULT_CPUS
     memory_mb: int = DEFAULT_MEMORY_MB
     wallclock_seconds: float = DEFAULT_WALLCLOCK_SECONDS
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> ResourceEnvelope:
+        """Build the envelope from ``PAPERSTEIN_RUN_*`` variables.
+
+        Reads ``PAPERSTEIN_RUN_CPUS``, ``PAPERSTEIN_RUN_MEMORY_MB`` and
+        ``PAPERSTEIN_RUN_WALLCLOCK_SECONDS`` (``os.environ`` when ``env`` is
+        ``None``). Unset or empty values keep the defaults. A value that is not a
+        positive number raises :class:`ValueError`, so a bad deployment config
+        fails at startup rather than mid-run.
+        """
+        source = os.environ if env is None else env
+        return cls(
+            cpus=int(_positive_number(source, "PAPERSTEIN_RUN_CPUS", DEFAULT_CPUS, integer=True)),
+            memory_mb=int(
+                _positive_number(
+                    source, "PAPERSTEIN_RUN_MEMORY_MB", DEFAULT_MEMORY_MB, integer=True
+                )
+            ),
+            wallclock_seconds=_positive_number(
+                source, "PAPERSTEIN_RUN_WALLCLOCK_SECONDS", DEFAULT_WALLCLOCK_SECONDS
+            ),
+        )
+
+
+def _positive_number(
+    env: Mapping[str, str], name: str, default: float, *, integer: bool = False
+) -> float:
+    """Return ``env[name]`` as a positive finite number, or ``default`` if unset/empty."""
+    raw = env.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw) if integer else float(raw)
+    except ValueError:
+        raise ValueError(f"{name}={raw!r} is not a valid number") from None
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name}={raw!r} must be a positive number")
+    return value
 
 
 # Default argv template. Placeholders are substituted per run with validated

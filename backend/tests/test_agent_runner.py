@@ -22,7 +22,8 @@ from app.pipeline import agent_runner
 from app.pipeline.agent import AgentContext
 from app.pipeline.agent_prompt import (
     PAPERSTEIN_AGENT_NAME,
-    _envelope_description,
+    ComputeTarget,
+    _compute_description,
     render_agent_prompt,
 )
 from app.pipeline.agent_runner import (
@@ -108,12 +109,41 @@ async def test_stream_lines_to_file_appends_each_line_with_newline(tmp_path: Pat
 # --------------------------------------------------------------------------- #
 
 
-def test_envelope_description_mentions_the_fixed_numbers() -> None:
-    text = _envelope_description(ResourceEnvelope(cpus=2, memory_mb=8192, wallclock_seconds=1800))
+def test_compute_description_subprocess_cpu_only() -> None:
+    text = _compute_description(
+        ComputeTarget(envelope=ResourceEnvelope(cpus=2, memory_mb=8192, wallclock_seconds=1800))
+    )
     assert "2 CPU core(s)" in text
     assert "8192 MB" in text
     assert "1800s" in text
-    assert "no GPU" in text
+    assert "no GPU — CPU only" in text
+    assert "local CPU subprocess" in text
+    assert "Slurm" not in text
+    assert "no GPU is available" not in text
+
+
+def test_compute_description_skypilot_with_accelerator() -> None:
+    text = _compute_description(
+        ComputeTarget(
+            envelope=ResourceEnvelope(cpus=4, memory_mb=16384, wallclock_seconds=7200),
+            accelerator="A30:1",
+            remote=True,
+        )
+    )
+    assert (
+        "4 CPU core(s), 16384 MB RAM, 1x A30 GPU (CUDA), and a hard wall-clock cap of 7200s" in text
+    )
+    assert "Slurm compute node" in text
+    assert "uv python install 3.14" in text
+    assert "not under the wall-clock timer" in text
+
+
+def test_compute_description_skypilot_cpu_only_and_bare_accelerator_name() -> None:
+    cpu = _compute_description(ComputeTarget(remote=True))
+    assert "no GPU — CPU only" in cpu
+    assert "Slurm" in cpu
+    assert "2x A100 GPU (CUDA)" in _compute_description(ComputeTarget(accelerator="A100:2"))
+    assert "1x A30 GPU (CUDA)" in _compute_description(ComputeTarget(accelerator="A30"))
 
 
 def test_render_agent_prompt_includes_context_and_endpoint_and_envelope() -> None:
@@ -145,7 +175,9 @@ def test_render_agent_prompt_explains_the_workspace_layout() -> None:
 
 def test_render_agent_prompt_accepts_a_custom_envelope() -> None:
     prompt = render_agent_prompt(
-        _ctx(), "http://x/mcp", envelope=ResourceEnvelope(wallclock_seconds=7200)
+        _ctx(),
+        "http://x/mcp",
+        compute=ComputeTarget(envelope=ResourceEnvelope(wallclock_seconds=7200)),
     )
     assert "7200s" in prompt
 
@@ -241,3 +273,47 @@ async def test_run_writes_transcript_and_records_path_with_subprocess_faked(
     assert "# Paperstein agent transcript" in text
     assert "agent starting" in text
     assert "agent done" in text
+
+
+# --------------------------------------------------------------------------- #
+# compute_target_from_env                                                     #
+# --------------------------------------------------------------------------- #
+
+
+def test_compute_target_from_env_subprocess_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        "WORKER_BACKEND",
+        "PAPERSTEIN_RUN_CPUS",
+        "PAPERSTEIN_RUN_MEMORY_MB",
+        "PAPERSTEIN_RUN_WALLCLOCK_SECONDS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    target = agent_runner.compute_target_from_env()
+    assert target == ComputeTarget(envelope=ResourceEnvelope())
+    assert not target.remote
+
+
+def test_compute_target_from_env_skypilot_caps_wallclock(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("WORKER_BACKEND", "skypilot")
+    monkeypatch.setenv("SKYPILOT_ACCELERATOR", "A30:1")
+    monkeypatch.setenv("PAPERSTEIN_RUN_CPUS", "4")
+    monkeypatch.setenv("PAPERSTEIN_RUN_WALLCLOCK_SECONDS", "999999")
+    target = agent_runner.compute_target_from_env()
+    assert target.remote
+    assert target.accelerator == "A30:1"
+    assert target.envelope.cpus == 4
+    assert target.envelope.wallclock_seconds == 4 * 3600
+    skypilot_text = _compute_description(target)
+    assert "1x A30 GPU (CUDA)" in skypilot_text
+    assert "14400s" in skypilot_text
+
+
+def test_compute_target_from_env_skypilot_short_wallclock_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("WORKER_BACKEND", "skypilot")
+    monkeypatch.setenv("SKYPILOT_ACCELERATOR", "")
+    monkeypatch.setenv("PAPERSTEIN_RUN_WALLCLOCK_SECONDS", "7200")
+    target = agent_runner.compute_target_from_env()
+    assert target.accelerator is None
+    assert target.envelope.wallclock_seconds == 7200
