@@ -317,3 +317,16 @@ def test_compute_target_from_env_skypilot_short_wallclock_kept(
     target = agent_runner.compute_target_from_env()
     assert target.accelerator is None
     assert target.envelope.wallclock_seconds == 7200
+
+
+def test_render_agent_prompt_forks_into_the_github_org() -> None:
+    prompt = render_agent_prompt(_ctx(), "http://host:9000/mcp", github_owner="SomeOrg")
+    assert "gh repo fork <owner>/<repo> --org SomeOrg --clone" in prompt
+    assert "paperstein-bot" not in prompt
+
+
+def test_github_owner_defaults_and_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PAPERSTEIN_GITHUB_ORG", raising=False)
+    assert agent_runner.github_owner() == "Paperstein"
+    monkeypatch.setenv("PAPERSTEIN_GITHUB_ORG", "OtherOrg")
+    assert agent_runner.github_owner() == "OtherOrg"

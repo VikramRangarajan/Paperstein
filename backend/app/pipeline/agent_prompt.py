@@ -80,11 +80,16 @@ def _compute_description(target: ComputeTarget) -> str:
     return text + " Runs execute as a local CPU subprocess in the workspace."
 
 
+DEFAULT_GITHUB_OWNER = "Paperstein"
+"""The GitHub organization forks go to when ``PAPERSTEIN_GITHUB_ORG`` is unset."""
+
+
 def render_agent_prompt(
     ctx: AgentContext,
     mcp_endpoint: str,
     *,
     compute: ComputeTarget | None = None,
+    github_owner: str = DEFAULT_GITHUB_OWNER,
 ) -> str:
     """Render the one big per-run prompt that drives the whole reproduction task.
 
@@ -92,7 +97,8 @@ def render_agent_prompt(
     per-project MCP agent token the tools authenticate with, and the working
     ``mount_path``. ``mcp_endpoint`` is the URL the agent points its Paperstein
     MCP tools at. ``compute`` is the compute the worker will grant, which the agent
-    decides experiments against (defaults to the local CPU-dev policy). The
+    decides experiments against (defaults to the local CPU-dev policy).
+    ``github_owner`` is the GitHub organization forks are created in. The
     returned text instructs the agent to report everything incrementally through
     the MCP tools so the Project fills in progressively, and to finish by writing
     the report. Pure: builds a string from its inputs with no side effects.
@@ -169,9 +175,10 @@ root. The `metrics_path` you pass is also relative to the workspace root (for
 example `<repo-subdir>/metrics.json`).
 
 1. Analyze the paper and call write_analysis with your structured findings.
-2. Locate the paper's code repository. Fork it under the paperstein-bot GitHub
-   account (use `gh`/`git`) as a subdirectory of the workspace, or create a fresh
-   repo there if none exists.
+2. Locate the paper's code repository. Fork it into the `{github_owner}` GitHub
+   organization (`gh repo fork <owner>/<repo> --org {github_owner} --clone`) as a
+   subdirectory of the workspace, or create a fresh repo in that organization if
+   none exists. Never create repositories under a personal account.
 3. Implement and clean the code so it installs, reads, and runs: pin
    dependencies, add runnable entry points, fix structure and docs, make results
    reproducible. Call record_fix for each fix as you make it.

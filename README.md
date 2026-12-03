@@ -53,8 +53,8 @@ cd backend && DATABASE_URL=postgresql://paperstein:paperstein@localhost:5432/pap
 cd frontend && bun run dev          # in another terminal
 ```
 
-`GITHUB_TOKEN` is the demo account's (paperstein-bot) token: the agent forks and pushes as that
-account. Each project gets its own workspace at `workspaces/<project_id>/` (under the backend's
+`GITHUB_TOKEN` is a token scoped to the GitHub organization the agent forks into (`PAPERSTEIN_GITHUB_ORG`, default `Paperstein`): the agent forks and pushes there with it.
+Each project gets its own workspace at `workspaces/<project_id>/` (under the backend's
 working directory by default). The orchestrator creates it, copies the agent definition into
 `.kiro/agents/` there, and runs `kiro-cli` with it as the working directory. The agent clones
 the repository into a subdirectory, and experiments run from the workspace root.

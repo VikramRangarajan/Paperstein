@@ -47,6 +47,7 @@ from uuid import UUID
 
 from app.pipeline.agent import AgentContext, AgentResult, AnalysisResultInput
 from app.pipeline.agent_prompt import (
+    DEFAULT_GITHUB_OWNER,
     PAPERSTEIN_AGENT_NAME,
     ComputeTarget,
     render_agent_prompt,
@@ -98,6 +99,14 @@ def mcp_endpoint() -> str:
     if configured:
         return configured
     return DEFAULT_MCP_ENDPOINT
+
+
+_GITHUB_ORG_ENV = "PAPERSTEIN_GITHUB_ORG"
+
+
+def github_owner() -> str:
+    """Return the GitHub organization the agent forks into (``PAPERSTEIN_GITHUB_ORG``)."""
+    return os.environ.get(_GITHUB_ORG_ENV) or DEFAULT_GITHUB_OWNER
 
 
 def compute_target_from_env() -> ComputeTarget:
@@ -183,7 +192,9 @@ class KiroCliAgentRunner:
         sentinel (see the module docstring); the orchestrator reads the Project's
         terminal state, not this value.
         """
-        prompt = render_agent_prompt(ctx, mcp_endpoint(), compute=compute_target_from_env())
+        prompt = render_agent_prompt(
+            ctx, mcp_endpoint(), compute=compute_target_from_env(), github_owner=github_owner()
+        )
         argv = build_cli_argv(prompt)
         env = build_subprocess_env(dict(os.environ))
         transcript_file = transcript_path_for(ctx.project_id)
