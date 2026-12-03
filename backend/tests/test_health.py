@@ -123,10 +123,15 @@ async def test_lifespan_validates_database_url(monkeypatch: pytest.MonkeyPatch) 
     async def _fake_create_tables() -> None:
         calls.append("create_tables")
 
+    async def _fake_recover() -> None:
+        calls.append("recover")
+
     monkeypatch.setattr(main_module, "create_tables", _fake_create_tables)
+    monkeypatch.setattr(main_module, "_recover_interrupted_work", _fake_recover)
     built = create_app()
     async with lifespan(built):
-        assert calls == ["create_tables"]
+        # Tables are created first, then interrupted work is recovered.
+        assert calls == ["create_tables", "recover"]
         # The default KB seams are registered for the app's lifetime.
         assert isinstance(providers.get_embedding_service(), HashingEmbeddingService)
         assert isinstance(providers.get_edge_builder(), SemanticEdgeBuilder)

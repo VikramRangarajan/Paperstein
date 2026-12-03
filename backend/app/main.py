@@ -8,6 +8,7 @@ Backend fails fast when either is missing or malformed (Req 6.1, 6.2, 6.3).
 Engine construction stays lazy, so startup validation never opens a connection.
 """
 
+import logging
 import os
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -32,9 +33,12 @@ from app.pipeline.providers import (
     use_worker_pool,
 )
 from app.pipeline.queue import ExperimentQueue
+from app.pipeline.recovery import recover_interrupted_work
 from app.pipeline.skypilot_worker import SkyPilotWorkerPool
 from app.routes import auth, feed, health, internal, knowledge, me, projects, sessions, teams
 from app.security import get_jwt_secret
+
+logger = logging.getLogger(__name__)
 
 _WORKER_BACKEND_ENV = "WORKER_BACKEND"
 _DEFAULT_WORKER_BACKEND = "subprocess"
@@ -96,6 +100,23 @@ async def _record_transcript_path(project_id: UUID, transcript_path: Path) -> No
         await session.commit()
 
 
+async def _recover_interrupted_work() -> None:
+    """Fail the Projects and runs a previous backend process left in flight.
+
+    Runs at startup before the queue starts; see :mod:`app.pipeline.recovery`.
+    Logs a warning when it fails anything, so a restart's casualties are visible.
+    """
+    async with db.get_session_factory()() as session:
+        runs, projects = await recover_interrupted_work(session)
+    if runs or projects:
+        logger.warning(
+            "Startup recovery failed %d experiment run(s) and %d project(s) "
+            "left in flight by a previous backend process",
+            runs,
+            projects,
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     """Validate ``DATABASE_URL``, start the experiment queue, then run the app.
@@ -130,6 +151,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     get_database_url()
     get_jwt_secret()
     await create_tables()
+    await _recover_interrupted_work()
     queue = ExperimentQueue()
     queue.start()
     restores = [
