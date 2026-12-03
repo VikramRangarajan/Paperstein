@@ -17,6 +17,9 @@ carry a narrow ``# pragma: no cover``.
 
 from __future__ import annotations
 
+import math
+import shlex
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -35,6 +38,7 @@ from app.pipeline.skypilot_worker import (
     SkyPilotConfig,
     SkyPilotWorkerPool,
     TaskSpec,
+    _timeout_wrapped,
     classify_terminal_state,
     is_terminal_state,
 )
@@ -119,8 +123,10 @@ def _noop_client() -> SkyClient:
 def test_config_defaults_when_env_unset() -> None:
     config = SkyPilotConfig.from_env({})
     assert config.cluster_name == DEFAULT_CLUSTER_NAME
-    assert config.accelerator == DEFAULT_ACCELERATOR
+    assert config.accelerator is None
+    assert DEFAULT_ACCELERATOR is None
     assert config.region is None
+    assert config.infra is None
 
 
 def test_config_reads_env_overrides() -> None:
@@ -129,8 +135,10 @@ def test_config_reads_env_overrides() -> None:
             "SKYPILOT_CLUSTER_NAME": "slurm-login",
             "SKYPILOT_ACCELERATOR": "A100:2",
             "SKYPILOT_REGION": "us-east",
+            "SKYPILOT_INFRA": "slurm/scholar",
         }
     )
+    assert config.infra == "slurm/scholar"
     assert config.cluster_name == "slurm-login"
     assert config.accelerator == "A100:2"
     assert config.region == "us-east"
@@ -140,6 +148,10 @@ def test_config_empty_accelerator_selects_none() -> None:
     # An explicitly empty accelerator env value means a CPU-only target.
     config = SkyPilotConfig.from_env({"SKYPILOT_ACCELERATOR": ""})
     assert config.accelerator is None
+
+
+def test_config_empty_infra_is_none() -> None:
+    assert SkyPilotConfig.from_env({"SKYPILOT_INFRA": ""}).infra is None
 
 
 def test_config_from_process_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -232,6 +244,7 @@ def test_build_task_spec_maps_envelope_resources(tmp_path: Path) -> None:
     assert task_spec.memory_mb == 32768
     assert task_spec.accelerator == "V100:1"
     assert task_spec.region == "eu"
+    assert task_spec.infra is None
     # Under the hard cap, the envelope's wall-clock passes through.
     assert task_spec.timeout_seconds == 1800
 
@@ -262,6 +275,7 @@ class _FakeTask:
         self.setup = setup
         self.run = run
         self.resources: _FakeResources | None = None
+        self.workdir: str | None = None
         self.file_mounts: dict[str, str] | None = None
 
     def set_resources(self, resources: _FakeResources) -> None:
@@ -283,26 +297,46 @@ def fake_sky(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
 
 def test_to_sky_task_maps_resources_and_mounts(fake_sky: types.ModuleType, tmp_path: Path) -> None:
     envelope = ResourceEnvelope(cpus=4, memory_mb=8192)
-    config = SkyPilotConfig(cluster_name="c", accelerator="A30:1", region="r")
+    config = SkyPilotConfig(cluster_name="c", accelerator="A30:1", infra="slurm/scholar")
     pool = SkyPilotWorkerPool(envelope=envelope, config=config, client=_noop_client())
     spec = RunSpec(setup=["echo setup"], run=["echo go"], metrics_path="m.json")
     task_spec = pool._build_task_spec(_run(run_spec=spec), tmp_path)
 
     task = pool._to_sky_task(task_spec)
     assert isinstance(task, _FakeTask)
-    # setup is the joined setup lines; run creates the remote dir then runs.
     assert task.setup == "echo setup"
-    assert "echo go" in str(task.run)
-    assert "mkdir -p" in str(task.run)
+    # run executes the body under timeout (default envelope wall-clock), shell-quoted.
+    expected_seconds = math.ceil(envelope.wallclock_seconds)
+    assert task.run == (
+        f"timeout -k 30 {expected_seconds} bash -c 'echo go'\n"
+        "rc=$?\n"
+        'if [ "$rc" -eq 124 ]; then echo PAPERSTEIN_TIMEOUT; fi\n'
+        'exit "$rc"'
+    )
     # Resources carry cpus, memory in GB (MB/1024), accelerator, region.
     assert task.resources is not None
     assert task.resources.kwargs["cpus"] == 4
     assert task.resources.kwargs["memory"] == 8.0
     assert task.resources.kwargs["accelerators"] == "A30:1"
-    assert task.resources.kwargs["region"] == "r"
-    # The local repo is synced up via file_mounts.
-    assert task.file_mounts is not None
-    assert str(tmp_path) in task.file_mounts.values()
+    assert task.resources.kwargs["infra"] == "slurm/scholar"
+    assert task.resources.kwargs["region"] is None
+    # The local repo is uploaded via workdir, not file_mounts.
+    assert task.workdir == str(tmp_path)
+    assert task.file_mounts is None
+
+
+def test_to_sky_task_default_is_cpu_and_quotes_body(
+    fake_sky: types.ModuleType, tmp_path: Path
+) -> None:
+    pool = SkyPilotWorkerPool(config=SkyPilotConfig(), client=_noop_client())
+    spec = RunSpec(run=["echo 'it''s'", "python a.py"], metrics_path="m.json")
+    task = pool._to_sky_task(pool._build_task_spec(_run(run_spec=spec), tmp_path))
+    assert isinstance(task, _FakeTask)
+    assert task.resources is not None
+    assert task.resources.kwargs["accelerators"] is None
+    assert task.resources.kwargs["infra"] is None
+    body = "echo 'it''s'\npython a.py"
+    assert f"bash -c {shlex.quote(body)}\n" in str(task.run)
 
 
 def test_to_sky_task_no_setup_passes_none(fake_sky: types.ModuleType, tmp_path: Path) -> None:
@@ -358,6 +392,39 @@ def test_build_outcome_timeout_is_resource_rejection(tmp_path: Path) -> None:
     assert outcome.cap_exceeded is True
     # A cap breach ignores any metrics and marks the resource rejection.
     assert outcome.metrics == {}
+
+
+def test_build_outcome_timeout_sentinel_is_resource_rejection(tmp_path: Path) -> None:
+    # `timeout` kills the workload, the job ends FAILED, the log carries the sentinel.
+    _write_remote_files(tmp_path, log="training\nPAPERSTEIN_TIMEOUT\n")
+    pool = SkyPilotWorkerPool(client=_noop_client())
+    outcome = pool._build_outcome("FAILED", tmp_path, "metrics.json")
+    assert outcome.status == "failed"
+    assert outcome.cap_exceeded is True
+
+
+def test_build_outcome_missing_log_is_ordinary_failure(tmp_path: Path) -> None:
+    pool = SkyPilotWorkerPool(client=_noop_client())
+    outcome = pool._build_outcome("FAILED", tmp_path, "metrics.json")
+    assert outcome.cap_exceeded is False
+
+
+def test_timeout_wrapper_exits_124_and_echoes_sentinel(tmp_path: Path) -> None:
+    # Execute the real wrapper: a 1s limit around a sleep reports the sentinel and exit 124.
+    script = _timeout_wrapped("sleep 5", 1)
+    result = subprocess.run(  # noqa: S603
+        ["bash", "-c", script], capture_output=True, text=True, check=False, cwd=tmp_path
+    )
+    assert result.returncode == 124
+    assert result.stdout.splitlines() == ["PAPERSTEIN_TIMEOUT"]
+    ok = subprocess.run(  # noqa: S603
+        ["bash", "-c", _timeout_wrapped("echo hi; exit 3", 5)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ok.returncode == 3
+    assert ok.stdout == "hi\n"
 
 
 def test_build_outcome_oom_is_resource_rejection(tmp_path: Path) -> None:
@@ -441,6 +508,7 @@ def test_task_spec_is_a_value_model() -> None:
         memory_mb=1024,
         accelerator=None,
         region=None,
+        infra=None,
         timeout_seconds=1.0,
     )
     assert spec.cpus == 1
