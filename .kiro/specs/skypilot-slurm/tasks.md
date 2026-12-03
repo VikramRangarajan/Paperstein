@@ -10,4 +10,10 @@
 - [x] 5. `test/skypilot-live-smoke`: `live` marker, smoke test against Scholar, README
       docs. Covers R9, R10. Run against the real cluster before opening the PR.
 - [x] 6. `feat/agent-prompt-compute`: prompt reflects the real envelope. Covers R8.
-- [ ] 7. Paper reproduction run on Scholar with the full stack. Covers R11.
+- [x] 7. Paper reproduction run on Scholar with the full stack. Covers R11. Results in
+      `results.md`.
+
+Fixes found during task 7 (each its own PR): scratch workdir and V100 docs (#87), fork into
+the GitHub org (#88), SkyPilot usage telemetry hang (#89), agent MCP endpoint (#90), one fork
+per repo with a branch per project and a reported repo URL (#91), startup recovery of
+interrupted work (#92, #93).
