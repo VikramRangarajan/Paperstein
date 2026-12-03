@@ -56,6 +56,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import db
 from app.models import AgentSession, Paper, Project, utc_now
 from app.pipeline.agent import AgentContext
+from app.pipeline.agent_runner import mcp_endpoint
 from app.pipeline.providers import get_agent_runner
 from app.pipeline.status import advance_status, is_terminal
 from app.pipeline.workspace import AgentDefinitionError, provision_workspace
@@ -158,7 +159,7 @@ async def _launch(
     # The agent's cwd. Kiro discovers workspace agents in <cwd>/.kiro/agents, so
     # the definition is copied in; a missing/uncopyable one fails the Project.
     try:
-        workspace = provision_workspace(project.id)
+        workspace = provision_workspace(project.id, mcp_endpoint())
     except AgentDefinitionError as exc:
         await _fail(project, session, error_message=_redact(str(exc)))
         return
