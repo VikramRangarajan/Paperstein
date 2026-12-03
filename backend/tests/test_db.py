@@ -136,15 +136,18 @@ async def test_get_session_yields_and_closes(monkeypatch: pytest.MonkeyPatch) ->
 class _FakeConn:
     """Records the SQL and sync callables run inside ``engine.begin()``."""
 
-    def __init__(self) -> None:
+    def __init__(self, missing: list[str] | None = None) -> None:
         self.sql: list[str] = []
         self.synced: list[object] = []
+        self.missing = missing or []
 
     async def execute(self, statement: object) -> None:
         self.sql.append(str(statement))
 
-    async def run_sync(self, fn: object) -> None:
+    async def run_sync(self, fn: object) -> list[str] | None:
         self.synced.append(fn)
+        # Only the schema check returns a value: the columns it found missing.
+        return self.missing if fn is db.find_missing_columns else None
 
 
 class _FakeBegin:
@@ -159,8 +162,8 @@ class _FakeBegin:
 
 
 class _FakeEngine:
-    def __init__(self, fail: bool = False) -> None:
-        self.conn = _FakeConn()
+    def __init__(self, fail: bool = False, missing: list[str] | None = None) -> None:
+        self.conn = _FakeConn(missing)
         self.fail = fail
         self.disposed = False
         self.url: str | None = None
@@ -192,8 +195,57 @@ async def test_create_tables_enables_pgvector_then_creates_all(
     assert engine.url == "postgresql+asyncpg://user:pass@localhost:5432/db"
     # The extension must exist before any vector column is created.
     assert engine.conn.sql == ["CREATE EXTENSION IF NOT EXISTS vector"]
-    assert engine.conn.synced == [db.SQLModel.metadata.create_all]
+    # Tables are created first, then the live schema is compared with the models.
+    assert engine.conn.synced == [db.SQLModel.metadata.create_all, db.find_missing_columns]
     assert engine.disposed
+
+
+@pytest.mark.anyio
+async def test_create_tables_rejects_a_stale_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost:5432/db")
+    engine = _FakeEngine(missing=["project.activity", "experimentrun.run_spec"])
+    monkeypatch.setattr(db, "create_async_engine", lambda url: engine)
+
+    with pytest.raises(RuntimeError, match=r"project\.activity, experimentrun\.run_spec") as info:
+        await db.create_tables()
+
+    # The message names the remedy, and the engine is still disposed.
+    assert "ALTER TABLE" in str(info.value)
+    assert "docker compose down -v" in str(info.value)
+    assert engine.disposed
+
+
+class _FakeInspector:
+    """Reports a fixed set of column names for every table, minus those dropped."""
+
+    def __init__(self, dropped: set[tuple[str, str]]) -> None:
+        self.dropped = dropped
+
+    def get_columns(self, table_name: str) -> list[dict[str, str]]:
+        table = db.SQLModel.metadata.tables[table_name]
+        return [
+            {"name": column.name}
+            for column in table.columns
+            if (table_name, column.name) not in self.dropped
+        ]
+
+
+def test_find_missing_columns_reports_nothing_when_schema_matches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(db, "inspect", lambda conn: _FakeInspector(set()))
+
+    assert db.find_missing_columns(object()) == []  # type: ignore[arg-type]
+
+
+def test_find_missing_columns_names_each_absent_column(monkeypatch: pytest.MonkeyPatch) -> None:
+    dropped = {("project", "activity"), ("experimentrun", "run_spec")}
+    monkeypatch.setattr(db, "inspect", lambda conn: _FakeInspector(dropped))
+
+    assert sorted(db.find_missing_columns(object())) == [  # type: ignore[arg-type]
+        "experimentrun.run_spec",
+        "project.activity",
+    ]
 
 
 @pytest.mark.anyio
