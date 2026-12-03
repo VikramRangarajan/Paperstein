@@ -49,7 +49,9 @@ failure is an ordinary failure (``cap_exceeded=False``).
 from __future__ import annotations
 
 import asyncio
+import math
 import os
+import shlex
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -65,6 +67,7 @@ from app.pipeline.metrics_io import log_tail, read_metrics
 _CLUSTER_ENV = "SKYPILOT_CLUSTER_NAME"
 _ACCELERATOR_ENV = "SKYPILOT_ACCELERATOR"
 _REGION_ENV = "SKYPILOT_REGION"
+_INFRA_ENV = "SKYPILOT_INFRA"
 
 DEFAULT_CLUSTER_NAME = "paperstein"
 """The SkyPilot cluster name used when ``SKYPILOT_CLUSTER_NAME`` is unset.
@@ -73,12 +76,12 @@ DEFAULT_CLUSTER_NAME = "paperstein"
 cloud/context), so a stable default means repeated runs land on the same target.
 Overridable per deployment via the env var."""
 
-DEFAULT_ACCELERATOR = "A30:1"
-"""The GPU accelerator requested on the cluster when none is configured.
+DEFAULT_ACCELERATOR: str | None = None
+"""The GPU accelerator requested when ``SKYPILOT_ACCELERATOR`` is unset.
 
-Maps onto ``sky.Resources(accelerators=...)``. ``None`` is a legitimate value
-(CPU-only target, e.g. a local ``sky local up`` k8s for smoke-testing): an empty
-``SKYPILOT_ACCELERATOR`` env value selects no accelerator."""
+``None`` (CPU-only) by default; a GPU is opt-in, e.g. ``SKYPILOT_ACCELERATOR=A30:1``.
+Maps onto ``sky.Resources(accelerators=...)``. An empty env value also selects
+no accelerator."""
 
 HARD_WALLCLOCK_CAP_SECONDS: float = 4 * 60 * 60.0
 """The hard time cap (4 hours) the pool never exceeds for a cluster job.
@@ -87,10 +90,20 @@ The :class:`ResourceEnvelope`'s ``wallclock_seconds`` is clamped to this ceiling
 when mapped to the job's time limit, so a runaway envelope can never ask the
 cluster for an unbounded job."""
 
-# Remote paths on the cluster node. The task writes metrics + log under the run
-# directory; file_mounts sync the local repo up and outputs come back down.
-_REMOTE_WORKDIR = "/tmp/paperstein-run"  # noqa: S108 - a per-run dir on the remote node, not local
+# Remote paths on the cluster node. SkyPilot uploads ``Task.workdir`` to
+# ``~/sky_workdir`` and runs the job from inside it, so metrics paths are
+# relative to that directory.
+_REMOTE_WORKDIR = "~/sky_workdir"
 _REMOTE_LOG_FILENAME = "run.log"
+
+TIMEOUT_SENTINEL = "PAPERSTEIN_TIMEOUT"
+"""Line the run script echoes when ``timeout`` kills the workload (exit 124).
+
+``_build_outcome`` finds it in the downloaded log and classifies the run as a
+resource rejection, since the job itself then ends as an ordinary ``FAILED``."""
+
+_TIMEOUT_KILL_GRACE_SECONDS = 30
+_TIMEOUT_EXIT_CODE = 124
 
 
 class SkyPilotConfig(BaseModel):
@@ -99,13 +112,16 @@ class SkyPilotConfig(BaseModel):
     ``cluster_name`` is the SkyPilot cluster the task runs on (reused by name).
     ``accelerator`` is the GPU type:count string mapped onto
     ``sky.Resources(accelerators=...)`` (``None`` for a CPU-only target).
-    ``region`` optionally pins the cloud region/zone. None of these are secrets;
+    ``infra`` selects the SkyPilot target (e.g. ``slurm/scholar``; ``None`` lets
+    SkyPilot choose). ``region`` optionally pins the cloud region/zone; SkyPilot
+    rejects it together with ``infra``. None of these are secrets;
     SSH/cluster credentials live in SkyPilot's own config, not here.
     """
 
     cluster_name: str = DEFAULT_CLUSTER_NAME
     accelerator: str | None = DEFAULT_ACCELERATOR
     region: str | None = None
+    infra: str | None = None
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> SkyPilotConfig:
@@ -114,7 +130,8 @@ class SkyPilotConfig(BaseModel):
         Reads ``SKYPILOT_CLUSTER_NAME`` (default :data:`DEFAULT_CLUSTER_NAME`),
         ``SKYPILOT_ACCELERATOR`` (default :data:`DEFAULT_ACCELERATOR`; an
         explicitly empty value selects *no* accelerator for a CPU-only target),
-        and the optional ``SKYPILOT_REGION``. Pure aside from the env read:
+        and the optional ``SKYPILOT_REGION`` and ``SKYPILOT_INFRA`` (empty = unset).
+        Pure aside from the env read:
         ``env`` is injectable so tests drive every branch without mutating the
         process environment.
         """
@@ -127,7 +144,8 @@ class SkyPilotConfig(BaseModel):
         else:
             accelerator = DEFAULT_ACCELERATOR
         region = source.get(_REGION_ENV) or None
-        return cls(cluster_name=cluster_name, accelerator=accelerator, region=region)
+        infra = source.get(_INFRA_ENV) or None
+        return cls(cluster_name=cluster_name, accelerator=accelerator, region=region, infra=infra)
 
 
 # --- Terminal-state classification (pure) ----------------------------------
@@ -221,6 +239,15 @@ def is_terminal_state(state: str) -> bool:
     return state.strip().upper() in _TERMINAL_STATES
 
 
+def _log_has_timeout_sentinel(log_path: Path) -> bool:
+    """Return whether the downloaded log contains the :data:`TIMEOUT_SENTINEL` line."""
+    try:
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return TIMEOUT_SENTINEL in text.splitlines()
+
+
 class _RealSkyClient:  # pragma: no cover - thin wiring to the real SkyPilot SDK; needs a cluster
     """The default :class:`SkyClient`: a thin wrapper over the real ``sky`` SDK.
 
@@ -261,6 +288,22 @@ class _RealSkyClient:  # pragma: no cover - thin wiring to the real SkyPilot SDK
 # --- Task / Resources translation (pure) -----------------------------------
 
 
+def _timeout_wrapped(body: str, timeout_seconds: float) -> str:
+    """Wrap the workload ``body`` in ``timeout`` so the time limit is enforced.
+
+    The body runs in ``bash -c`` (shell-quoted) under ``timeout -k``. On exit
+    code 124 the script echoes :data:`TIMEOUT_SENTINEL` and always exits with
+    the workload's own code.
+    """
+    seconds = max(1, math.ceil(timeout_seconds))
+    return (
+        f"timeout -k {_TIMEOUT_KILL_GRACE_SECONDS} {seconds} bash -c {shlex.quote(body)}\n"
+        "rc=$?\n"
+        f'if [ "$rc" -eq {_TIMEOUT_EXIT_CODE} ]; then echo {TIMEOUT_SENTINEL}; fi\n'
+        'exit "$rc"'
+    )
+
+
 class TaskSpec(BaseModel):
     """A SkyPilot-agnostic description of the task to submit (pure value).
 
@@ -275,7 +318,7 @@ class TaskSpec(BaseModel):
     ``setup`` / ``run`` are the shell lines (newline-joined on the remote),
     ``metrics_remote_path`` is where the task writes metrics on the node,
     ``workdir`` is the local repo synced up, ``cpus`` / ``memory_mb`` /
-    ``accelerator`` / ``region`` map to ``sky.Resources``, and
+    ``accelerator`` / ``region`` / ``infra`` map to ``sky.Resources``, and
     ``timeout_seconds`` is the clamped hard time cap.
     """
 
@@ -288,6 +331,7 @@ class TaskSpec(BaseModel):
     memory_mb: int
     accelerator: str | None
     region: str | None
+    infra: str | None = None
     timeout_seconds: float
 
 
@@ -371,6 +415,7 @@ class SkyPilotWorkerPool:
             memory_mb=self.envelope.memory_mb,
             accelerator=self.config.accelerator,
             region=self.config.region,
+            infra=self.config.infra,
             timeout_seconds=timeout,
         )
 
@@ -380,26 +425,27 @@ class SkyPilotWorkerPool:
         Imports ``sky`` lazily (so the module imports without the SDK present for
         pure-translation tests), builds a ``sky.Task`` whose ``setup`` is the
         joined setup lines and whose ``run`` script creates the remote run dir,
-        runs the workload there, and the resources carry cpus / memory (MB→GB) /
-        accelerator / region / the hard time cap. The local workdir is synced to
-        the remote run dir via ``file_mounts``. This is the only method that
-        constructs SDK objects; it is driven in tests with a fake ``sky`` module
-        injected so the exact mapping is asserted without a real cluster.
+        runs the workload under ``timeout`` (see :func:`_timeout_wrapped`), and the
+        resources carry cpus / memory (MB→GB) / accelerator / region / infra. The
+        local repo is uploaded via ``Task.workdir`` and the job runs inside it.
+        This is the only method that constructs SDK objects; it is driven in tests
+        with a fake ``sky`` module injected so the exact mapping is asserted without a real cluster.
         """
         import sky
 
         setup_script = "\n".join(spec.setup) if spec.setup else None
         body = "\n".join(spec.run)
-        run_script = f"mkdir -p {_REMOTE_WORKDIR}\ncd {_REMOTE_WORKDIR}\n{body}"
+        run_script = _timeout_wrapped(body, spec.timeout_seconds)
         resources = sky.Resources(
             cpus=spec.cpus,
             memory=spec.memory_mb / 1024,
             accelerators=spec.accelerator,
             region=spec.region,
+            infra=spec.infra,
         )
         task = sky.Task(name="paperstein-experiment", setup=setup_script, run=run_script)
         task.set_resources(resources)
-        task.set_file_mounts({_REMOTE_WORKDIR: spec.workdir})
+        task.workdir = spec.workdir
         return task
 
     async def _await_terminal_state(self, job_id: int) -> str:
@@ -434,6 +480,8 @@ class SkyPilotWorkerPool:
         log_ref = str(log_path)
         tail = log_tail(log_path)
         succeeded, cap_exceeded = classify_terminal_state(state)
+        if not succeeded and _log_has_timeout_sentinel(log_path):
+            cap_exceeded = True
         if cap_exceeded:
             return ExperimentOutcome(
                 status="failed", artifact_ref=log_ref, log_tail=tail, cap_exceeded=True
@@ -483,6 +531,7 @@ __all__ = [
     "SkyClient",
     "SkyPilotConfig",
     "SkyPilotWorkerPool",
+    "TIMEOUT_SENTINEL",
     "TaskSpec",
     "classify_terminal_state",
     "is_terminal_state",
