@@ -12,7 +12,7 @@ import os
 from collections.abc import AsyncGenerator
 from uuid import UUID
 
-from sqlalchemy import text
+from sqlalchemy import Connection, inspect, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -77,20 +77,53 @@ def create_engine() -> AsyncEngine:
     return create_async_engine(_async_url(get_database_url()), json_serializer=_json_serializer)
 
 
+def find_missing_columns(sync_conn: Connection) -> list[str]:
+    """Return ``table.column`` names the models declare but the database lacks.
+
+    ``create_all`` only creates missing *tables*; it never adds a column to a
+    table that already exists. A database created before a model gained a column
+    therefore keeps the old shape, and every query selecting that column then
+    fails with an opaque 500. This compares each model table's columns with the
+    live schema so :func:`create_tables` can fail fast with a clear message
+    instead. Runs on a synchronous connection (via ``run_sync``); read-only.
+    """
+    inspector = inspect(sync_conn)
+    missing: list[str] = []
+    for table in SQLModel.metadata.sorted_tables:
+        present = {column["name"] for column in inspector.get_columns(table.name)}
+        missing.extend(
+            f"{table.name}.{column.name}" for column in table.columns if column.name not in present
+        )
+    return missing
+
+
 async def create_tables() -> None:
-    """Enable pgvector and create every missing table (existing ones are left alone).
+    """Enable pgvector, create every missing table, and verify existing ones match.
 
     ``create_all`` checks for each table before creating it, so this is safe to
-    run on every startup. It does not alter existing tables; schema changes need
-    a reset or migration.
+    run on every startup. It does not alter existing tables, so afterwards the
+    live schema is compared with the models and a stale database is reported
+    loudly rather than failing later on the first query that touches a new
+    column.
+
+    Raises:
+        RuntimeError: when an existing table lacks a column the models declare.
     """
     engine = create_async_engine(_async_url(get_database_url()))
     try:
         async with engine.begin() as conn:
             await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
             await conn.run_sync(SQLModel.metadata.create_all)
+            missing = await conn.run_sync(find_missing_columns)
     finally:
         await engine.dispose()
+    if missing:
+        raise RuntimeError(
+            "Database schema is out of date: missing column(s) "
+            f"{', '.join(missing)}. The app creates missing tables but never alters "
+            "existing ones. Add the columns with ALTER TABLE, or for a throwaway dev "
+            "database recreate it (`docker compose down -v`, then `docker compose up`)."
+        )
 
 
 def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
