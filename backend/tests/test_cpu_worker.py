@@ -380,3 +380,52 @@ async def test_run_spec_wallclock_timeout_is_resource_rejection(tmp_path: Path) 
 
     assert outcome.status == "failed"
     assert outcome.cap_exceeded is True
+
+
+# --- ResourceEnvelope.from_env ------------------------------------------------
+
+
+def test_envelope_from_env_unset_and_empty_use_defaults() -> None:
+    assert ResourceEnvelope.from_env({}) == ResourceEnvelope()
+    empty = {
+        "PAPERSTEIN_RUN_CPUS": "",
+        "PAPERSTEIN_RUN_MEMORY_MB": "  ",
+        "PAPERSTEIN_RUN_WALLCLOCK_SECONDS": "",
+    }
+    assert ResourceEnvelope.from_env(empty) == ResourceEnvelope()
+
+
+def test_envelope_from_env_reads_values() -> None:
+    env = {
+        "PAPERSTEIN_RUN_CPUS": "4",
+        "PAPERSTEIN_RUN_MEMORY_MB": "16384",
+        "PAPERSTEIN_RUN_WALLCLOCK_SECONDS": "7200",
+    }
+    assert ResourceEnvelope.from_env(env) == ResourceEnvelope(
+        cpus=4, memory_mb=16384, wallclock_seconds=7200
+    )
+
+
+def test_envelope_from_env_defaults_to_process_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PAPERSTEIN_RUN_CPUS", "3")
+    assert ResourceEnvelope.from_env().cpus == 3
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("PAPERSTEIN_RUN_CPUS", "abc"),
+        ("PAPERSTEIN_RUN_CPUS", "1.5"),
+        ("PAPERSTEIN_RUN_CPUS", "0"),
+        ("PAPERSTEIN_RUN_MEMORY_MB", "-1"),
+        ("PAPERSTEIN_RUN_WALLCLOCK_SECONDS", "nan"),
+        ("PAPERSTEIN_RUN_WALLCLOCK_SECONDS", "inf"),
+        ("PAPERSTEIN_RUN_WALLCLOCK_SECONDS", "0"),
+        ("PAPERSTEIN_RUN_WALLCLOCK_SECONDS", "soon"),
+    ],
+)
+def test_envelope_from_env_rejects_invalid(name: str, value: str) -> None:
+    with pytest.raises(ValueError, match=name):
+        ResourceEnvelope.from_env({name: value})

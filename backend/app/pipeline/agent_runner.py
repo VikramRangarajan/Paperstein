@@ -46,7 +46,13 @@ from pathlib import Path
 from uuid import UUID
 
 from app.pipeline.agent import AgentContext, AgentResult, AnalysisResultInput
-from app.pipeline.agent_prompt import PAPERSTEIN_AGENT_NAME, render_agent_prompt
+from app.pipeline.agent_prompt import (
+    PAPERSTEIN_AGENT_NAME,
+    ComputeTarget,
+    render_agent_prompt,
+)
+from app.pipeline.cpu_worker import ResourceEnvelope
+from app.pipeline.skypilot_worker import HARD_WALLCLOCK_CAP_SECONDS, SkyPilotConfig
 from app.pipeline.transcript import (
     stream_lines_to_file,
     transcript_path_for,
@@ -92,6 +98,24 @@ def mcp_endpoint() -> str:
     if configured:
         return configured
     return DEFAULT_MCP_ENDPOINT
+
+
+def compute_target_from_env() -> ComputeTarget:
+    """Describe the compute the configured worker pool will grant.
+
+    Mirrors :func:`app.main.build_worker_pool`: the same ``WORKER_BACKEND`` and
+    ``PAPERSTEIN_RUN_*`` values, and for SkyPilot the accelerator from
+    :meth:`SkyPilotConfig.from_env` and the pool's hard wall-clock cap.
+    """
+    envelope = ResourceEnvelope.from_env()
+    if os.environ.get("WORKER_BACKEND") != "skypilot":
+        return ComputeTarget(envelope=envelope)
+    capped = envelope.model_copy(
+        update={"wallclock_seconds": min(envelope.wallclock_seconds, HARD_WALLCLOCK_CAP_SECONDS)}
+    )
+    return ComputeTarget(
+        envelope=capped, accelerator=SkyPilotConfig.from_env().accelerator, remote=True
+    )
 
 
 def build_cli_argv(prompt: str) -> list[str]:
@@ -159,7 +183,7 @@ class KiroCliAgentRunner:
         sentinel (see the module docstring); the orchestrator reads the Project's
         terminal state, not this value.
         """
-        prompt = render_agent_prompt(ctx, mcp_endpoint())
+        prompt = render_agent_prompt(ctx, mcp_endpoint(), compute=compute_target_from_env())
         argv = build_cli_argv(prompt)
         env = build_subprocess_env(dict(os.environ))
         transcript_file = transcript_path_for(ctx.project_id)

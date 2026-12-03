@@ -24,6 +24,8 @@ through the subprocess environment (see :mod:`app.pipeline.agent_runner`).
 
 from __future__ import annotations
 
+from pydantic import BaseModel, Field
+
 from app.pipeline.agent import AgentContext
 from app.pipeline.cpu_worker import ResourceEnvelope
 
@@ -31,40 +33,71 @@ PAPERSTEIN_AGENT_NAME = "paperstein"
 """The custom Kiro agent definition selected with ``--agent`` (``.kiro/agents/paperstein.json``)."""
 
 
-def _envelope_description(envelope: ResourceEnvelope) -> str:
-    """Return a human-readable description of the fixed compute envelope.
+class ComputeTarget(BaseModel):
+    """What the worker will actually grant: the envelope plus where it runs.
+
+    ``accelerator`` is a SkyPilot-style ``NAME[:COUNT]`` string (``None`` for CPU
+    only). ``remote`` is true for the SkyPilot/Slurm pool, false for the local
+    subprocess pool.
+    """
+
+    envelope: ResourceEnvelope = Field(default_factory=ResourceEnvelope)
+    accelerator: str | None = None
+    remote: bool = False
+
+
+def _gpu_description(accelerator: str | None) -> str:
+    """Return e.g. ``1x A30 GPU (CUDA)`` for ``A30:1``, or the CPU-only statement."""
+    if not accelerator:
+        return "no GPU — CPU only"
+    name, _, count = accelerator.partition(":")
+    return f"{count or 1}x {name} GPU (CUDA)"
+
+
+def _compute_description(target: ComputeTarget) -> str:
+    """Return a human-readable description of the compute the worker grants.
 
     The agent is told these exact numbers so it can decide which experiments are
-    runnable under the envelope and which must be rejected for lack of compute.
-    Derived from the server-owned :class:`~app.pipeline.cpu_worker.ResourceEnvelope`
-    defaults (the server owns compute; the agent supplies only the workload).
+    runnable and which must be rejected for lack of compute. The server owns
+    compute; the agent supplies only the workload.
     """
-    return (
-        f"{envelope.cpus} CPU core(s), {envelope.memory_mb} MB RAM, and a hard "
-        f"wall-clock cap of {envelope.wallclock_seconds:g}s per experiment run "
-        "(CPU/A30-class demo node — no GPU is available)"
+    envelope = target.envelope
+    text = (
+        f"{envelope.cpus} CPU core(s), {envelope.memory_mb} MB RAM, "
+        f"{_gpu_description(target.accelerator)}, and a hard wall-clock cap of "
+        f"{envelope.wallclock_seconds:g}s per experiment run (applied to your `run` lines)."
     )
+    if target.remote:
+        return text + (
+            " Each run is a batch job on a Linux x86_64 Slurm compute node with internet "
+            "access, no root/sudo, and `uv` already on PATH. A fresh copy of your workspace "
+            "is uploaded as the working directory every run and nothing persists between "
+            "runs, so `setup` must install everything: use `uv python install 3.14` (or the "
+            "Python version the repo needs) and `uv venv` + `uv pip install`. `setup` runs "
+            "before `run` and is not under the wall-clock timer, but it is still part of "
+            "the job, so keep it lean."
+        )
+    return text + " Runs execute as a local CPU subprocess in the workspace."
 
 
 def render_agent_prompt(
     ctx: AgentContext,
     mcp_endpoint: str,
     *,
-    envelope: ResourceEnvelope | None = None,
+    compute: ComputeTarget | None = None,
 ) -> str:
     """Render the one big per-run prompt that drives the whole reproduction task.
 
     ``ctx`` carries the paper ``source_ref`` to reproduce, the Project id, the
     per-project MCP agent token the tools authenticate with, and the working
     ``mount_path``. ``mcp_endpoint`` is the URL the agent points its Paperstein
-    MCP tools at. ``envelope`` is the fixed compute envelope the agent decides
-    experiments against (defaults to the server's
-    :class:`~app.pipeline.cpu_worker.ResourceEnvelope` CPU-dev policy). The
+    MCP tools at. ``compute`` is the compute the worker will grant, which the agent
+    decides experiments against (defaults to the local CPU-dev policy). The
     returned text instructs the agent to report everything incrementally through
     the MCP tools so the Project fills in progressively, and to finish by writing
     the report. Pure: builds a string from its inputs with no side effects.
     """
-    compute = _envelope_description(envelope or ResourceEnvelope())
+    compute_text = _compute_description(compute or ComputeTarget())
     return f"""\
 You are Paperstein, an autonomous agent that reproduces the code behind an
 academic paper and decides whether its results reproduce under a fixed, modest
@@ -114,7 +147,7 @@ The MCP tools are:
 ## The fixed compute envelope
 
 You must run every experiment under this fixed envelope:
-{compute}
+{compute_text}
 
 Decide which experiments are RUNNABLE under this envelope and which must be
 REJECTED for lack of compute. If the paper's core results require hardware you do
