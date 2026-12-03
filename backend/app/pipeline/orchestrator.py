@@ -28,6 +28,10 @@ What the launcher does, in order (and nothing more):
 6. Invoke the :class:`~app.pipeline.agent.AgentRunner` seam exactly once under the
    end-to-end wall-clock budget (:func:`asyncio.wait_for`). A timeout moves the
    Project to ``failed`` and cancels the agent (Req 2.4).
+   Before this, the per-project workspace (:mod:`app.pipeline.workspace`) is
+   created and the agent definition provisioned into it; a missing definition
+   fails the Project. Any runner exception (not just a timeout) also fails it,
+   with secret values redacted from the message.
 7. Defensively terminalize. The agent is expected to drive the Project to a
    terminal state itself (by calling ``write_report`` over MCP). If
    :meth:`~app.pipeline.agent.AgentRunner.run` returns (or raises) without the
@@ -54,11 +58,10 @@ from app.models import AgentSession, Paper, Project, utc_now
 from app.pipeline.agent import AgentContext
 from app.pipeline.providers import get_agent_runner
 from app.pipeline.status import advance_status, is_terminal
+from app.pipeline.workspace import AgentDefinitionError, provision_workspace
 
-# The working directory the agent works in. The orchestrator only needs a stable
-# path to hand the agent through the AgentContext; the real runner uses it as the
-# subprocess working directory.
-_AGENT_MOUNT = Path("/workspace/repo")
+_SECRET_ENV_VARS = ("KIRO_API_KEY", "GITHUB_TOKEN")
+"""Env vars whose values must never appear in a persisted error message."""
 
 DEFAULT_AGENT_PIPELINE_BUDGET_SECONDS: float = 3600.0
 """Default end-to-end agent-pipeline wall-clock budget in seconds (1 hour).
@@ -151,6 +154,15 @@ async def _launch(
         )
         return
 
+    # --- per-project workspace + agent definition ----------------------------
+    # The agent's cwd. Kiro discovers workspace agents in <cwd>/.kiro/agents, so
+    # the definition is copied in; a missing/uncopyable one fails the Project.
+    try:
+        workspace = provision_workspace(project.id)
+    except AgentDefinitionError as exc:
+        await _fail(project, session, error_message=_redact(str(exc)))
+        return
+
     # --- mint the per-project agent token (Req 17.2) -------------------------
     token = _mint_agent_token()
     project.project_metadata = {**project.project_metadata, "agent_token": token}
@@ -158,7 +170,7 @@ async def _launch(
     await session.commit()
 
     # --- record the AgentSession (Req 18.1, 18.4) ----------------------------
-    await _record_agent_session(project, started_by_user_id, session)
+    await _record_agent_session(project, started_by_user_id, session, workspace)
 
     paper = await session.get(Paper, project.paper_id)
     source_ref = paper.source_ref if paper is not None else ""
@@ -166,7 +178,7 @@ async def _launch(
         project_id=project.id,
         paper_source_ref=source_ref,
         agent_token=token,
-        mount_path=str(_AGENT_MOUNT),
+        mount_path=str(workspace),
     )
 
     # --- invoke the agent once under the end-to-end budget (Req 2.4) ---------
@@ -185,6 +197,18 @@ async def _launch(
             ),
         )
         return
+    except Exception as exc:
+        # Any other runner failure (kiro-cli missing, spawn error, ...). Not
+        # BaseException: CancelledError must still propagate. The agent may have
+        # reported a verdict before crashing, so only fail a non-terminal Project.
+        await session.refresh(project)
+        if not is_terminal(project.status):
+            await _fail(
+                project,
+                session,
+                error_message=_redact(f"The agent run crashed: {type(exc).__name__}: {exc}"),
+            )
+        return
 
     # --- defensive terminalization -------------------------------------------
     # The agent should have driven the Project to a terminal state via
@@ -202,6 +226,15 @@ async def _launch(
                 "reach a terminal state."
             ),
         )
+
+
+def _redact(message: str) -> str:
+    """Replace any secret env-var value appearing in ``message`` with ``[redacted]``."""
+    for name in _SECRET_ENV_VARS:
+        value = os.environ.get(name)
+        if value:
+            message = message.replace(value, "[redacted]")
+    return message
 
 
 async def _fail(project: Project, session: AsyncSession, *, error_message: str) -> None:
@@ -223,7 +256,7 @@ async def _fail(project: Project, session: AsyncSession, *, error_message: str) 
 
 
 async def _record_agent_session(
-    project: Project, started_by_user_id: UUID, session: AsyncSession
+    project: Project, started_by_user_id: UUID, session: AsyncSession, workspace: Path
 ) -> None:
     """Persist the :class:`~app.models.AgentSession` for this run (Req 18.1, 18.4).
 
@@ -235,7 +268,7 @@ async def _record_agent_session(
         team_id=project.team_id,
         started_by_user_id=started_by_user_id,
         started_at=utc_now(),
-        agent_metadata={"mount_path": str(_AGENT_MOUNT)},
+        agent_metadata={"mount_path": str(workspace)},
     )
     session.add(agent_session)
     await session.commit()

@@ -39,6 +39,31 @@ The backend creates any missing tables on startup. It does not alter existing
 tables, so after changing a model run `docker compose down -v` (or
 `python -m app.seed --reset`, below).
 
+### Running the real agent
+
+The real agent needs `kiro-cli`, `git`, `gh`, and the repo's `.kiro/agents/paperstein.json`.
+The Compose backend image has none of them, so run the **backend on the host** and only the
+database in Compose:
+
+```bash
+docker compose up -d db
+cd backend && DATABASE_URL=postgresql://paperstein:paperstein@localhost:5432/paperstein \
+  JWT_SECRET=<32+ bytes> KIRO_API_KEY=... GITHUB_TOKEN=... \
+  uv run uvicorn app.main:app --port 8000
+cd frontend && bun run dev          # in another terminal
+```
+
+`GITHUB_TOKEN` is the demo account's (paperstein-bot) token: the agent forks and pushes as that
+account. Each project gets its own workspace at `workspaces/<project_id>/` (under the backend's
+working directory by default). The orchestrator creates it, copies the agent definition into
+`.kiro/agents/` there, and runs `kiro-cli` with it as the working directory. The agent clones
+the repository into a subdirectory, and experiments run from the workspace root.
+
+Watch a run live with `tail -f transcripts/<project_id>.md` (the project page also shows the
+current activity and the transcript path). Optional settings, all in `.env.example`:
+`PAPERSTEIN_WORKSPACE_DIR`, `PAPERSTEIN_AGENT_DEF`, `PAPERSTEIN_TRANSCRIPT_DIR`,
+`PAPERSTEIN_MCP_ENDPOINT`.
+
 ### Example data for manual testing
 
 With the stack running:

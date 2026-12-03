@@ -21,6 +21,8 @@ and report persistence run as the code under test.
 
 from __future__ import annotations
 
+import asyncio
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
@@ -31,6 +33,7 @@ from app.models import Paper, Project
 from app.pipeline import orchestrator, providers
 from app.pipeline.agent import AgentContext, AgentResult, AnalysisResultInput
 from app.pipeline.orchestrator import DEFAULT_AGENT_PIPELINE_BUDGET_SECONDS, run_pipeline
+from app.pipeline.workspace import workspace_path_for
 from tests.e2e_support import FakeSessionFactory, Store
 from tests.fakes import HangingAgentRunner
 
@@ -313,6 +316,109 @@ async def test_agent_returns_without_terminalizing_is_defensively_failed(
     assert "without writing a report" in (store.projects[project.id].error_message or "")
     # No report was written (the agent never reported one; the launcher writes none).
     assert store.reports == {}
+
+
+class _CrashingAgentRunner:
+    """A fake agent whose run raises ``exc`` (optionally after reporting a verdict)."""
+
+    def __init__(self, exc: BaseException, *, report_first: bool = False) -> None:
+        self.exc = exc
+        self.report_first = report_first
+        self.contexts: list[AgentContext] = []
+
+    async def run(self, ctx: AgentContext) -> AgentResult:
+        self.contexts.append(ctx)
+        if self.report_first:
+            await write_report(
+                agent_token=ctx.agent_token,
+                project_id=ctx.project_id,
+                reproduced=[],
+                not_reproduced=[],
+                summary="verdict",
+            )
+        raise self.exc
+
+
+@pytest.mark.anyio
+async def test_workspace_is_created_provisioned_and_handed_to_the_agent(
+    store: Store, _both_credentials: None, tmp_path: Path
+) -> None:
+    project, submitter = _seed_project(store)
+    runner = _SilentAgentRunner()
+    providers.use_agent_runner(runner)
+
+    await run_pipeline(project.id, submitter)
+
+    workspace = workspace_path_for(project.id)
+    assert workspace == tmp_path.resolve() / str(project.id)
+    assert runner.contexts[0].mount_path == str(workspace)
+    assert workspace.is_dir()
+    provisioned = workspace / ".kiro" / "agents" / "paperstein.json"
+    assert provisioned.read_text(encoding="utf-8") == (
+        Path(__file__).resolve().parents[2] / ".kiro" / "agents" / "paperstein.json"
+    ).read_text(encoding="utf-8")
+    (agent_session,) = store.agent_sessions
+    assert agent_session.agent_metadata == {"mount_path": str(workspace)}
+
+
+@pytest.mark.anyio
+async def test_missing_agent_definition_fails_the_project_cleanly(
+    store: Store, _both_credentials: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("PAPERSTEIN_AGENT_DEF", str(tmp_path / "nope.json"))
+    project, submitter = _seed_project(store)
+    runner = _SilentAgentRunner()
+    providers.use_agent_runner(runner)
+
+    await run_pipeline(project.id, submitter)
+
+    assert runner.contexts == []
+    assert store.projects[project.id].status == "failed"
+    message = store.projects[project.id].error_message or ""
+    assert "agent definition was not found" in message
+    assert "PAPERSTEIN_AGENT_DEF" in message
+    assert "agent_token" not in store.projects[project.id].project_metadata
+
+
+@pytest.mark.anyio
+async def test_runner_crash_fails_the_project_and_redacts_secrets(
+    store: Store, _both_credentials: None
+) -> None:
+    project, submitter = _seed_project(store)
+    providers.use_agent_runner(
+        _CrashingAgentRunner(FileNotFoundError("no kiro-cli; key=kiro-key tok=gh-token"))
+    )
+
+    await run_pipeline(project.id, submitter)
+
+    assert store.projects[project.id].status == "failed"
+    message = store.projects[project.id].error_message or ""
+    assert message.startswith("The agent run crashed: FileNotFoundError: no kiro-cli")
+    assert "kiro-key" not in message
+    assert "gh-token" not in message
+    assert message.count("[redacted]") == 2
+
+
+@pytest.mark.anyio
+async def test_runner_crash_after_a_verdict_keeps_the_terminal_status(
+    store: Store, _both_credentials: None
+) -> None:
+    project, submitter = _seed_project(store)
+    providers.use_agent_runner(_CrashingAgentRunner(RuntimeError("boom"), report_first=True))
+
+    await run_pipeline(project.id, submitter)
+
+    assert store.projects[project.id].status == "completed"
+    assert store.projects[project.id].error_message is None
+
+
+@pytest.mark.anyio
+async def test_runner_cancellation_still_propagates(store: Store, _both_credentials: None) -> None:
+    project, submitter = _seed_project(store)
+    providers.use_agent_runner(_CrashingAgentRunner(asyncio.CancelledError()))
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_pipeline(project.id, submitter)
 
 
 def test_mint_agent_token_is_unguessable_and_unique() -> None:

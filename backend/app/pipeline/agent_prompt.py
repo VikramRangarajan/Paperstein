@@ -123,11 +123,22 @@ write_report with rejected_for_resources=True and a clear rejection_reason.
 
 ## What to do
 
-Work in your working directory: {ctx.mount_path}
+Your working directory is your per-project WORKSPACE: {ctx.mount_path}
+Do NOT clone or fork into the workspace root itself. Clone/fork the repository
+into a SUBDIRECTORY of the workspace (for example `<repo-name>/`) and do all code
+work inside it.
+
+Experiments run with the WORKSPACE ROOT ({ctx.mount_path}) as the current
+directory, not your repository subdirectory. So every `setup`/`run` shell line you
+pass to submit_experiment must first `cd <repo-subdir>` (for example
+`cd <repo-subdir> && python train.py`) or use paths relative to the workspace
+root. The `metrics_path` you pass is also relative to the workspace root (for
+example `<repo-subdir>/metrics.json`).
 
 1. Analyze the paper and call write_analysis with your structured findings.
 2. Locate the paper's code repository. Fork it under the paperstein-bot GitHub
-   account (use `gh`/`git`), or create a fresh repo there if none exists.
+   account (use `gh`/`git`) as a subdirectory of the workspace, or create a fresh
+   repo there if none exists.
 3. Implement and clean the code so it installs, reads, and runs: pin
    dependencies, add runnable entry points, fix structure and docs, make results
    reproducible. Call record_fix for each fix as you make it.

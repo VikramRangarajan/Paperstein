@@ -41,7 +41,7 @@ one exists (Req 16.4). A non-member reading a ``public`` Project (public
 discovery) sees only the discovery-safe subset (id, status, the associated
 Repository_Reference, and the acquired ``repo_url`` when present), with the
 team-private operational diagnostics (``error_message``, ``rejection_reason``,
-``fix_records``, ``report``) withheld (Req 11.4).
+``fix_records``, ``report``, ``activity``, ``transcript_path``) withheld (Req 11.4).
 
 ``GET /api/teams/{team_id}/projects`` is member-guarded and lists the team's
 Projects as id/status summaries, returning an empty collection when none
@@ -276,7 +276,9 @@ class ProjectDetailResponse(BaseModel):
     ``completed`` (an empty list when none) and is ``None`` otherwise (Req 5.3).
     ``error_message`` is populated when the Project ``failed`` (Req 5.4) and
     ``rejection_reason`` when it was ``rejected`` (Req 5.5). ``report`` is the
-    persisted Report when one exists, else ``None`` (Req 16.4).
+    persisted Report when one exists, else ``None`` (Req 16.4). ``activity`` (the
+    agent's current-activity line) and ``transcript_path`` (the live run
+    transcript file) are team-private operational fields: members only.
     """
 
     id: UUID
@@ -289,6 +291,8 @@ class ProjectDetailResponse(BaseModel):
     error_message: str | None
     rejection_reason: str | None
     report: ReportResponse | None
+    activity: str | None = None
+    transcript_path: str | None = None
 
 
 class ProjectSummaryResponse(BaseModel):
@@ -441,6 +445,8 @@ async def get_project(
             error_message=None,
             rejection_reason=None,
             report=None,
+            activity=None,
+            transcript_path=None,
         )
 
     fix_records = (
@@ -461,6 +467,8 @@ async def get_project(
         error_message=error_message,
         rejection_reason=rejection_reason,
         report=report,
+        activity=project.activity,
+        transcript_path=project.transcript_path,
     )
 
 

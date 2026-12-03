@@ -133,6 +133,16 @@ def test_render_agent_prompt_includes_context_and_endpoint_and_envelope() -> Non
     assert "GITHUB_TOKEN" not in prompt
 
 
+def test_render_agent_prompt_explains_the_workspace_layout() -> None:
+    ctx = _ctx()
+    prompt = render_agent_prompt(ctx, "http://host:9000/mcp")
+    assert f"per-project WORKSPACE: {ctx.mount_path}" in prompt
+    assert "SUBDIRECTORY of the workspace" in prompt
+    assert "WORKSPACE ROOT" in prompt
+    assert "must first `cd <repo-subdir>`" in prompt
+    assert "`metrics_path` you pass is also relative to the workspace root" in prompt
+
+
 def test_render_agent_prompt_accepts_a_custom_envelope() -> None:
     prompt = render_agent_prompt(
         _ctx(), "http://x/mcp", envelope=ResourceEnvelope(wallclock_seconds=7200)

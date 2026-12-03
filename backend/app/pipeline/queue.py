@@ -34,7 +34,6 @@ fake session factory there to drive it without Postgres.
 import asyncio
 import logging
 from collections.abc import Callable
-from pathlib import Path
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -45,6 +44,7 @@ from app.pipeline.containers import ExperimentOutcome
 from app.pipeline.providers import get_worker_pool
 from app.pipeline.report import persist_report
 from app.pipeline.status import advance_status, is_legal_transition
+from app.pipeline.workspace import workspace_path_for
 
 logger = logging.getLogger(__name__)
 
@@ -61,11 +61,6 @@ DEFAULT_EXPERIMENT_MEMORY_MB: int = 4096
 The real :class:`~app.pipeline.containers.WorkerPool` enforces this limit inside
 the worker container and signals a breach via ``cap_exceeded``; it is carried
 here as the configurable orchestration-level default (Req 13.4)."""
-
-# The working directory passed to the worker pool for a run. The real worker
-# container mounts the acquired repository here; the queue layer only needs a
-# stable path to hand to the seam, so it uses a fixed mount point.
-_REPO_MOUNT = Path("/workspace/repo")
 
 
 class ExperimentQueue:
@@ -201,9 +196,21 @@ class ExperimentQueue:
             await session.commit()
             await session.refresh(run)
 
+            # The worker runs in the same per-project workspace the agent works in.
+            experiment = await session.get(Experiment, run.experiment_id)
+            if experiment is None:
+                # No Experiment means no owning Project, hence no workspace to run
+                # in. Fail the run rather than leave it ``running``.
+                run.status = "failed"
+                run.finished_at = utc_now()
+                session.add(run)
+                await session.commit()
+                return
+            workspace = workspace_path_for(experiment.project_id)
+
             try:
                 outcome = await asyncio.wait_for(
-                    get_worker_pool().run_experiment(run, _REPO_MOUNT),
+                    get_worker_pool().run_experiment(run, workspace),
                     timeout=self.wallclock_seconds,
                 )
             except TimeoutError:

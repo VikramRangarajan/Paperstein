@@ -74,6 +74,9 @@ export interface ProjectDetailResponse {
   error_message: string | null;
   rejection_reason: string | null;
   report: ReportResponse | null;
+  // Team-private; null for non-members.
+  activity: string | null;
+  transcript_path: string | null;
 }
 
 // GET /api/teams/{team_id}/projects

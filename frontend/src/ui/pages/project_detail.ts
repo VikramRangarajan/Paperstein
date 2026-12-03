@@ -30,6 +30,12 @@ function renderFacts(project: ProjectDetailResponse): HTMLElement {
   if (project.repository_reference !== null) {
     rows.push(detailRow("Source repo", project.repository_reference.host_url));
   }
+  if (project.activity !== null) {
+    rows.push(detailRow("Activity", project.activity));
+  }
+  if (project.transcript_path !== null) {
+    rows.push(detailRow("Transcript", project.transcript_path));
+  }
   if (project.error_message !== null) {
     rows.push(detailRow("Error", project.error_message));
   }
