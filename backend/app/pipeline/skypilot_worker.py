@@ -312,6 +312,12 @@ class _RealSkyClient:  # pragma: no cover - thin wiring to the real SkyPilot SDK
     download is pure/testable and driven by a fake :class:`SkyClient`.
     """
 
+    def __init__(self) -> None:
+        # SkyPilot's client posts usage telemetry synchronously after each call,
+        # and that request can block indefinitely, hanging the launch before it
+        # reaches the API server. Opt out unless the operator set it explicitly.
+        os.environ.setdefault("SKYPILOT_DISABLE_USAGE_COLLECTION", "1")
+
     async def launch(self, task: object, cluster_name: str) -> int:
         import sky
 
