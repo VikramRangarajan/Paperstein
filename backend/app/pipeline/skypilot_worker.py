@@ -270,13 +270,33 @@ def is_terminal_state(state: str) -> bool:
     return state.strip().upper() in _TERMINAL_STATES
 
 
-def _log_has_timeout_sentinel(log_path: Path) -> bool:
-    """Return whether the downloaded log contains the :data:`TIMEOUT_SENTINEL` line."""
+_ANSI_ESCAPE_RE: re.Pattern[str] = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_TASK_PREFIX_RE: re.Pattern[str] = re.compile(r"^\([^()]*pid=\d+\) ?")
+
+
+def _clean_log_line(line: str) -> str:
+    """Strip ANSI colour codes and SkyPilot's ``(task, pid=N) `` prefix from ``line``.
+
+    The log ``sky.download_logs`` returns prefixes every workload line with the
+    task name and pid, wrapped in colour codes, so sentinels never match a raw
+    line.
+    """
+    return _TASK_PREFIX_RE.sub("", _ANSI_ESCAPE_RE.sub("", line))
+
+
+def _read_clean_lines(log_path: Path) -> list[str] | None:
+    """Return the log's lines with SkyPilot decoration removed, or ``None`` if unreadable."""
     try:
         text = log_path.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return False
-    return TIMEOUT_SENTINEL in text.splitlines()
+        return None
+    return [_clean_log_line(line) for line in text.splitlines()]
+
+
+def _log_has_timeout_sentinel(log_path: Path) -> bool:
+    """Return whether the downloaded log contains the :data:`TIMEOUT_SENTINEL` line."""
+    lines = _read_clean_lines(log_path)
+    return lines is not None and TIMEOUT_SENTINEL in (line.strip() for line in lines)
 
 
 class _RealSkyClient:  # pragma: no cover - thin wiring to the real SkyPilot SDK; needs a cluster
@@ -360,9 +380,8 @@ def _timeout_wrapped(body: str, timeout_seconds: float, metrics_relpath: str | N
 
 def _extract_metrics_block(log_path: Path) -> str | None:
     """Return the text between the last metrics sentinel pair in the log, or ``None``."""
-    try:
-        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
+    lines = _read_clean_lines(log_path)
+    if lines is None:
         return None
     block: list[str] | None = None
     current: list[str] | None = None
@@ -594,7 +613,8 @@ class SkyPilotWorkerPool:
         """
         log_path = _find_log(local_dir)
         log_ref = str(log_path)
-        tail = log_tail(log_path)
+        raw_tail = log_tail(log_path)
+        tail = None if raw_tail is None else _ANSI_ESCAPE_RE.sub("", raw_tail)
         succeeded, cap_exceeded = classify_terminal_state(state)
         if not succeeded and _log_has_timeout_sentinel(log_path):
             cap_exceeded = True
@@ -642,7 +662,8 @@ class SkyPilotWorkerPool:
         try:
             job_id = await self._client.launch(task, cluster)
             state = await self._await_terminal_state(cluster, job_id)
-            local_dir = Path(await self._client.download_logs(cluster, job_id))
+            # SkyPilot returns a ``~``-prefixed path; expand it before reading.
+            local_dir = Path(await self._client.download_logs(cluster, job_id)).expanduser()
             return self._build_outcome(state, local_dir, self._metrics_relpath(run))
         except BaseException:
             # Cancellation or an unexpected error: stop the job before teardown.

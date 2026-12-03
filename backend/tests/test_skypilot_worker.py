@@ -746,3 +746,54 @@ async def test_cancel_failure_does_not_mask_original_error(
     with pytest.raises(RuntimeError, match="poll boom"):
         await pool.run_experiment(_run(), tmp_path)
     assert client.downed == [client.launch_cluster]
+
+
+# --- Real SkyPilot log decoration (captured from a Scholar run) -------------
+
+_DECORATED_LOG = (
+    "\x1b[2m└── \x1b[0mJob started. Streaming logs...\n"
+    "\x1b[36m(setup pid=3307030)\x1b[0m Installed Python 3.14.10 in 3.16s\n"
+    "\x1b[36m(paperstein-experiment, pid=3307128)\x1b[0m PAPERSTEIN_METRICS_BEGIN\n"
+    '\x1b[36m(paperstein-experiment, pid=3307128)\x1b[0m {"accuracy": 0.5}\n'
+    "\x1b[36m(paperstein-experiment, pid=3307128)\x1b[0m \n"
+    "\x1b[36m(paperstein-experiment, pid=3307128)\x1b[0m PAPERSTEIN_METRICS_END\n"
+)
+
+
+def test_build_outcome_parses_decorated_skypilot_log(tmp_path: Path) -> None:
+    (tmp_path / "run.log").write_text(_DECORATED_LOG, encoding="utf-8")
+
+    outcome = SkyPilotWorkerPool(
+        client=FakeSkyClient(states=[], local_dir=tmp_path)
+    )._build_outcome("SUCCEEDED", tmp_path, "metrics.json")
+
+    assert outcome.status == "succeeded"
+    assert outcome.metrics == {"accuracy": 0.5}
+    assert outcome.log_tail is not None
+    assert "\x1b" not in outcome.log_tail
+
+
+def test_build_outcome_detects_decorated_timeout_sentinel(tmp_path: Path) -> None:
+    log = "\x1b[36m(paperstein-experiment, pid=7)\x1b[0m PAPERSTEIN_TIMEOUT\n"
+    (tmp_path / "run.log").write_text(log, encoding="utf-8")
+
+    outcome = SkyPilotWorkerPool(
+        client=FakeSkyClient(states=[], local_dir=tmp_path)
+    )._build_outcome("FAILED", tmp_path, "metrics.json")
+
+    assert outcome.cap_exceeded is True
+
+
+async def test_run_experiment_expands_home_in_downloaded_path(
+    fake_sky: types.ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    _write_remote_files(tmp_path / "sky_logs" / "job", metrics='{"score": 1.0}')
+    client = FakeSkyClient(states=["SUCCEEDED"], local_dir=Path("~/sky_logs/job"))
+    pool = SkyPilotWorkerPool(client=client, poll_interval=0)
+    spec = RunSpec(setup=[], run=["true"], metrics_path="metrics.json")
+
+    outcome = await pool.run_experiment(_run(run_spec=spec), tmp_path)
+
+    assert outcome.status == "succeeded"
+    assert outcome.metrics == {"score": 1.0}
