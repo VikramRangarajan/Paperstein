@@ -124,6 +124,10 @@ export interface FeedItemResponse {
   name: string;
   status: ProjectStatus;
   kb_add_count: number;
+  /** Experiments the report marked reproduced; null (or absent) until there is a report. */
+  reproduced_count?: number | null;
+  /** Reproduced plus not-reproduced experiments in the report. */
+  experiment_count?: number | null;
 }
 
 // GET /api/sessions/{session_id}

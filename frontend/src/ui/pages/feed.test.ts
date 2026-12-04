@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { settle, signedInStore, stubRoutes } from "../test_support.ts";
-import { buildFeedPage } from "./feed.ts";
+import { buildFeedPage, reproducedLabel } from "./feed.ts";
 
 const TEAMS = {
   "GET /api/me/teams": () => ({
@@ -18,7 +18,14 @@ describe("feed page", () => {
       "GET /api/feed": () => ({
         status: 200,
         body: [
-          { id: "p1", name: "Alpha", status: "completed", kb_add_count: 2 },
+          {
+            id: "p1",
+            name: "Alpha",
+            status: "completed",
+            kb_add_count: 2,
+            reproduced_count: 2,
+            experiment_count: 3,
+          },
           { id: "p2", name: "Beta", status: "failed", kb_add_count: 1 },
         ],
       }),
@@ -34,6 +41,15 @@ describe("feed page", () => {
     expect(page.textContent).toContain("2 teams saved this");
     expect(page.textContent).toContain("1 team saved this");
     expect(page.textContent).not.toContain("Join a team");
+    const counts = [...page.querySelectorAll(".reproduced-count")].map((b) => b.textContent);
+    expect(counts).toEqual(["2/3 reproduced"]);
+  });
+
+  test("reproducedLabel needs a report with experiments", () => {
+    const base = { id: "p", name: "P", status: "completed" as const, kb_add_count: 0 };
+    expect(reproducedLabel(base)).toBeNull();
+    expect(reproducedLabel({ ...base, reproduced_count: 0, experiment_count: 0 })).toBeNull();
+    expect(reproducedLabel({ ...base, experiment_count: 2 })).toBe("0/2 reproduced");
   });
 
   test("shows an empty state with no public projects", async () => {
