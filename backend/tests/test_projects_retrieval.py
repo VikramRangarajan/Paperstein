@@ -33,6 +33,7 @@ from app.models import (
     Project,
     Report,
     Repository_Reference,
+    Role,
     User,
 )
 
@@ -351,6 +352,28 @@ async def test_get_public_project_readable_by_non_member() -> None:
     assert response.status_code == 200
     assert response.json()["status"] == "submitted"
     assert response.json()["visibility"] == "public"
+
+
+def _membership(role: Role) -> Membership:
+    return Membership(id=uuid4(), user_id=_USER_ID, team_id=_TEAM_ID, role=role)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("memberships", "expected"),
+    [([_membership("leader")], True), ([_membership("member")], False), ([], False)],
+)
+async def test_get_project_can_manage_only_for_the_team_leader(
+    memberships: list[Membership], expected: bool
+) -> None:
+    project = _project(visibility="public")
+    paper = Paper(id=_PAPER_ID, source_ref="arxiv:1", repository_reference_id=None)
+    response = await _get_project(
+        {Project: [project], Paper: [paper], Membership: memberships, Report: []}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["can_manage"] is expected
 
 
 @pytest.mark.anyio

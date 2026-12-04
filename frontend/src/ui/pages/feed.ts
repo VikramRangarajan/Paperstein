@@ -23,7 +23,16 @@ function buildAddAction(
     "Choose a team…",
   );
   picker.setAttribute("aria-label", "Team to add this paper to");
-  const add = el("button", { type: "button", class: "small" }, ["Add to my team's knowledge base"]);
+  const add = el(
+    "button",
+    {
+      type: "button",
+      class: "small",
+      title: "Add to my team's knowledge base",
+      "aria-label": "Add to my team's knowledge base",
+    },
+    ["Add to KB"],
+  );
   add.addEventListener("click", () => {
     if (picker.value === "") {
       status.replaceChildren(el("span", { class: "error" }, ["Choose a team first."]));
@@ -40,7 +49,12 @@ function buildAddAction(
       status.setAttribute("role", status.querySelector(".error") === null ? "status" : "alert");
     });
   });
-  return el("span", { class: "actions" }, [picker, add, status]);
+  return el("span", { class: "actions compact" }, [picker, add, status]);
+}
+
+/** "1 team saved this" / "N teams saved this". */
+function savedLabel(count: number): string {
+  return `${count} ${count === 1 ? "team" : "teams"} saved this`;
 }
 
 function renderFeed(
@@ -55,15 +69,17 @@ function renderFeed(
   }
   const rows = items.map((item) =>
     el("li", {}, [
-      link(`/projects/${item.id}`, item.id),
+      link(`/projects/${item.id}`, item.name),
       statusBadge(item.status),
-      el("span", { class: "muted" }, [`${item.kb_add_count} team(s) saved this`]),
-      teams.length === 0
-        ? el("span", { class: "muted" }, ["Join a team to save papers."])
-        : buildAddAction(session, item.id, teams),
+      el("span", { class: "muted" }, [savedLabel(item.kb_add_count)]),
+      ...(teams.length === 0 ? [] : [buildAddAction(session, item.id, teams)]),
     ]),
   );
-  return el("ul", { class: "list" }, rows);
+  const note =
+    teams.length === 0
+      ? [el("p", { class: "hint" }, ["Join a team to save papers to its knowledge base."])]
+      : [];
+  return el("div", {}, [...note, el("ul", { class: "list" }, rows)]);
 }
 
 /** Build the home feed page. */

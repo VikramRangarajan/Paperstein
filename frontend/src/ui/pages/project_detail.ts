@@ -8,9 +8,10 @@ import { ApiError, api } from "../../api/client.ts";
 import type { ProjectDetailResponse, Visibility } from "../../api/types.ts";
 import { clear, el, externalLink, type Option, select } from "../dom.ts";
 import { buildForm, field, trimmed } from "../field.ts";
+import { capitalise, splitPaperRef } from "../format.ts";
 import type { SessionStore } from "../session.ts";
 import { statusBadge } from "../status_label.ts";
-import { errorMessage, loadInto } from "../view.ts";
+import { errorMessage, loadInto, setTitle } from "../view.ts";
 import { renderAnalysis, renderResults } from "./results.ts";
 
 /** A labelled read-only detail row (value rendered as text). */
@@ -21,10 +22,28 @@ function detailRow(label: string, value: string | HTMLElement): HTMLElement {
   ]);
 }
 
-/** Experiment names for report ids (falls back to the id when unknown). */
+/** Experiment names for report ids ("Experiment N" when the id is unknown). */
 function experimentNames(ids: string[], project: ProjectDetailResponse): string {
   const names = new Map(project.experiments.map((e) => [e.id, e.name]));
-  return ids.length === 0 ? "—" : ids.map((id) => names.get(id) ?? id).join(", ");
+  return ids.length === 0
+    ? "—"
+    : ids.map((id, index) => names.get(id) ?? `Experiment ${index + 1}`).join(", ");
+}
+
+/** The paper: its arXiv id / URL as a link, the rest of the text muted, "—" when empty. */
+function paperValue(source: string): HTMLElement {
+  const { ref, rest } = splitPaperRef(source);
+  if (ref === null && rest === "") {
+    return el("span", {}, ["—"]);
+  }
+  const parts: HTMLElement[] = [];
+  if (ref !== null) {
+    parts.push(externalLink(ref));
+  }
+  if (rest !== "") {
+    parts.push(el("span", { class: "muted" }, [rest]));
+  }
+  return el("span", { class: "paper-ref" }, parts);
 }
 
 /** Render the read-only facts of a project. */
@@ -32,20 +51,17 @@ function renderFacts(project: ProjectDetailResponse): HTMLElement {
   const rows: HTMLElement[] = [
     detailRow("Name", project.name),
     detailRow("Status", statusBadge(project.status)),
-    detailRow("Visibility", project.visibility),
-    detailRow("Paper", externalLink(project.paper_source_ref)),
+    detailRow("Visibility", capitalise(project.visibility)),
+    detailRow("Paper", paperValue(project.paper_source_ref)),
     detailRow("Repo URL", project.repo_url === null ? "—" : externalLink(project.repo_url)),
   ];
   if (project.repository_reference !== null) {
-    rows.push(detailRow("Source repo", project.repository_reference.host_url));
+    rows.push(detailRow("Source repo", externalLink(project.repository_reference.host_url)));
   }
   // The activity line is only meaningful while the agent is still working.
   const inProgress = project.status === "submitted" || project.status === "running";
   if (inProgress && project.activity !== null) {
     rows.push(detailRow("Activity", project.activity));
-  }
-  if (project.transcript_path !== null) {
-    rows.push(detailRow("Transcript", project.transcript_path));
   }
   if (project.error_message !== null) {
     rows.push(detailRow("Error", project.error_message));
@@ -109,7 +125,7 @@ function buildTranscript(session: SessionStore, projectId: string): HTMLElement 
 function buildManage(
   session: SessionStore,
   project: ProjectDetailResponse,
-  onChanged: () => void,
+  onChanged: (notice: string) => void,
   goToProjects: () => void,
 ): HTMLElement {
   const token = session.accessToken;
@@ -136,7 +152,7 @@ function buildManage(
       });
       return undefined;
     },
-    onDone: onChanged,
+    onDone: () => onChanged("Saved."),
   });
   const remove = buildForm([], {
     submitLabel: "Delete project",
@@ -150,7 +166,7 @@ function buildManage(
   });
 
   return el("section", { class: "card" }, [
-    el("h2", {}, ["Manage (team leaders only)"]),
+    el("h2", {}, ["Manage project"]),
     edit,
     el("hr", {}, []),
     remove,
@@ -165,23 +181,33 @@ export function buildProjectDetailPage(
 ): HTMLElement {
   const region = el("div", {}, []);
   const reload = el("button", { type: "button", class: "small" }, ["Reload"]);
-  const page = el("section", { class: "page" }, [el("h1", {}, ["Project"]), reload, region]);
+  const heading = el("h1", {}, ["Project"]);
+  const page = el("section", { class: "page" }, [
+    el("div", { class: "page-head" }, [heading, reload]),
+    region,
+  ]);
 
-  const render = (): void => {
+  const render = (notice?: string): void => {
     void loadInto(
       region,
       () => api.getProject(session.accessToken, projectId),
-      (project) =>
-        el("div", {}, [
+      (project) => {
+        heading.textContent = project.name;
+        setTitle(project.name);
+        return el("div", {}, [
+          ...(notice === undefined ? [] : [el("p", { class: "status", role: "status" }, [notice])]),
           renderFacts(project),
           renderResults(project.experiments),
           ...(project.analysis === null ? [] : [renderAnalysis(project.analysis)]),
           ...(project.transcript_path === null ? [] : [buildTranscript(session, project.id)]),
-          buildManage(session, project, render, () => navigate("/projects")),
-        ]),
+          ...(project.can_manage
+            ? [buildManage(session, project, render, () => navigate("/projects"))]
+            : []),
+        ]);
+      },
     );
   };
-  reload.addEventListener("click", render);
+  reload.addEventListener("click", () => render());
   render();
   return page;
 }

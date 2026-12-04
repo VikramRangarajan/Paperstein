@@ -18,8 +18,8 @@ describe("feed page", () => {
       "GET /api/feed": () => ({
         status: 200,
         body: [
-          { id: "p1", status: "completed", kb_add_count: 2 },
-          { id: "p2", status: "failed", kb_add_count: 0 },
+          { id: "p1", name: "Alpha", status: "completed", kb_add_count: 2 },
+          { id: "p2", name: "Beta", status: "failed", kb_add_count: 1 },
         ],
       }),
     });
@@ -27,7 +27,13 @@ describe("feed page", () => {
     await settle();
     const links = [...page.querySelectorAll(".list a")].map((a) => a.getAttribute("href"));
     expect(links).toEqual(["/projects/p1", "/projects/p2"]);
-    expect(page.textContent).toContain("2 team(s) saved this");
+    expect([...page.querySelectorAll(".list a")].map((a) => a.textContent)).toEqual([
+      "Alpha",
+      "Beta",
+    ]);
+    expect(page.textContent).toContain("2 teams saved this");
+    expect(page.textContent).toContain("1 team saved this");
+    expect(page.textContent).not.toContain("Join a team");
   });
 
   test("shows an empty state with no public projects", async () => {
@@ -47,7 +53,7 @@ describe("feed page", () => {
   const FEED = {
     "GET /api/feed": () => ({
       status: 200,
-      body: [{ id: "p1", status: "completed", kb_add_count: 0 }],
+      body: [{ id: "p1", name: "Alpha", status: "completed", kb_add_count: 0 }],
     }),
   };
   const addButton = (page: HTMLElement) => page.querySelector("li button") as HTMLButtonElement;
@@ -102,5 +108,6 @@ describe("feed page", () => {
     await settle();
     expect(page.querySelector("li button")).toBeNull();
     expect(page.textContent).toContain("Join a team");
+    expect(page.textContent?.match(/Join a team/g)).toHaveLength(1);
   });
 });
