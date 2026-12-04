@@ -34,6 +34,17 @@ function runCell(experiment: Experiment, variant: RunVariant, metric: string): H
   return cell;
 }
 
+/** Fixed minus paper ("+0.003" / "-0.013"), or "—" when either is missing. */
+function deltaCell(experiment: Experiment, metric: string): HTMLElement {
+  const paper = experiment.paper_metrics[metric];
+  const fixed = latestSucceeded(experiment.runs, "fixed")?.metrics[metric];
+  if (paper === undefined || fixed === undefined) {
+    return el("td", { class: "muted" }, ["—"]);
+  }
+  const delta = Number((fixed - paper).toFixed(4));
+  return el("td", { class: "delta" }, [`${delta > 0 ? "+" : ""}${formatNumber(delta)}`]);
+}
+
 /** The paper's metric names first, then any other metric present in the runs. */
 function metricNames(experiment: Experiment): string[] {
   const names = new Set(Object.keys(experiment.paper_metrics));
@@ -56,8 +67,9 @@ function reproducedBadge(reproduced: boolean | null): HTMLElement {
 }
 
 /**
- * Metrics table: rows are metrics; columns are Paper, Baseline, Fixed. The Paper
- * column is hidden when the experiment has no paper metrics.
+ * Metrics table: rows are metrics; columns are Paper, Baseline, Fixed, and the
+ * Fixed − Paper difference. Paper and the difference are hidden when the
+ * experiment has no paper metrics.
  */
 function metricsTable(experiment: Experiment): HTMLElement {
   const hasPaper = Object.keys(experiment.paper_metrics).length > 0;
@@ -67,10 +79,11 @@ function metricsTable(experiment: Experiment): HTMLElement {
       ...(hasPaper ? [metricCell(experiment.paper_metrics[name])] : []),
       runCell(experiment, "baseline", name),
       runCell(experiment, "fixed", name),
+      ...(hasPaper ? [deltaCell(experiment, name)] : []),
     ]),
   );
   const labels = hasPaper
-    ? ["Metric", "Paper", "Baseline", "Fixed"]
+    ? ["Metric", "Paper", "Baseline", "Fixed", "Fixed − Paper"]
     : ["Metric", "Baseline", "Fixed"];
   const head = el(
     "tr",

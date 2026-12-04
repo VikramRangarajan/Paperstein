@@ -138,6 +138,16 @@ describe("project detail page", () => {
     expect(empty.textContent).toContain("Paper—");
   });
 
+  test("shows a positive Fixed − Paper difference with a plus sign", async () => {
+    const fixed = { ...EXPERIMENT.runs[3], metrics: { acc: 0.915 } };
+    stub({ ...FULL, experiments: [{ ...EXPERIMENT, runs: [fixed] }] });
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {});
+    await settle();
+    const heads = [...page.querySelectorAll(".experiment thead th")].map((h) => h.textContent);
+    expect(heads.at(-1)).toBe("Fixed − Paper");
+    expect(page.querySelector(".experiment .delta")?.textContent).toBe("+0.005");
+  });
+
   test("hides the Paper column when the experiment has no paper metrics", async () => {
     stub({
       ...FULL,
@@ -378,9 +388,9 @@ describe("project detail page", () => {
       [...tr.children].map((c) => c.textContent),
     );
     expect(rows).toEqual([
-      ["acc", "0.91", "0.6123 (latest run: failed)", "0.9"],
-      ["f1", "0.5", "— (latest run: failed)", "—"],
-      ["loss", "—", "1 (latest run: failed)", "—"],
+      ["acc", "0.91", "0.6123 (latest run: failed)", "0.9", "-0.01"],
+      ["f1", "0.5", "— (latest run: failed)", "—", "—"],
+      ["loss", "—", "1 (latest run: failed)", "—", "—"],
     ]);
     expect(blocks[0].textContent).toContain("sgd");
     expect(blocks[1].textContent).toContain("No config found");
