@@ -1,0 +1,14 @@
+[
+  {"name": "GCN: Semi-Supervised Classification with Graph Convolutional Networks", "source_ref": "https://arxiv.org/abs/1609.02907", "repository_url": "https://github.com/tkipf/pygcn"},
+  {"name": "GAT: Graph Attention Networks", "source_ref": "https://arxiv.org/abs/1710.10903", "repository_url": "https://github.com/Diego999/pyGAT"},
+  {"name": "node2vec: Scalable Feature Learning for Networks", "source_ref": "https://arxiv.org/abs/1607.00653", "repository_url": "https://github.com/aditya-grover/node2vec"},
+  {"name": "Hamiltonian Neural Networks", "source_ref": "https://arxiv.org/abs/1906.01563", "repository_url": "https://github.com/greydanus/hamiltonian-nn"},
+  {"name": "GloVe: Global Vectors for Word Representation", "source_ref": "https://nlp.stanford.edu/pubs/glove.pdf", "repository_url": "https://github.com/stanfordnlp/GloVe"},
+  {"name": "Deep Sets", "source_ref": "https://arxiv.org/abs/1703.06114", "repository_url": "https://github.com/manzilzaheer/DeepSets"},
+  {"name": "Neural Ordinary Differential Equations", "source_ref": "https://arxiv.org/abs/1806.07366", "repository_url": "https://github.com/rtqichen/torchdiffeq"},
+  {"name": "Lagrangian Neural Networks", "source_ref": "https://arxiv.org/abs/2003.04630", "repository_url": "https://github.com/MilesCranmer/lagrangian_nns"},
+  {"name": "Neural Collaborative Filtering", "source_ref": "https://arxiv.org/abs/1708.05031", "repository_url": "https://github.com/guoyang9/NCF"},
+  {"name": "The Lottery Ticket Hypothesis", "source_ref": "https://arxiv.org/abs/1803.03635", "repository_url": "https://github.com/rahulvigneswaran/Lottery-Ticket-Hypothesis-in-Pytorch"},
+  {"name": "DeepWalk: Online Learning of Social Representations", "source_ref": "https://arxiv.org/abs/1403.6652", "repository_url": "https://github.com/phanein/deepwalk"},
+  {"name": "Auto-Encoding Variational Bayes", "source_ref": "https://arxiv.org/abs/1312.6114", "repository_url": "https://github.com/pytorch/examples"}
+]
