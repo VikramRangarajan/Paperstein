@@ -8,7 +8,8 @@ Prerequisites: `brew install flyctl && fly auth login`, and a free Postgres with
 
 ## 1. Database
 
-1. Create a Neon project and copy its connection string, as `postgresql://...?sslmode=require`.
+1. Create a Neon project and copy its connection string (`postgresql://...?sslmode=require`).
+   The backend maps `sslmode` onto asyncpg's `ssl` and drops `channel_binding`, so paste it as is.
 2. Copy the local data (finished runs, knowledge base) into it:
 
    ```bash
