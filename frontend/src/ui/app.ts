@@ -56,7 +56,7 @@ export function renderRoute(root: HTMLElement, session: SessionStore, router: Ro
   const user = session.currentUser;
   if (user === null) {
     if (match?.pattern === "/signup") {
-      root.append(buildSignUpPage(session, () => navigate("/")));
+      root.append(buildSignUpPage());
     } else {
       root.append(buildLoginPage(session, () => navigate("/")));
     }
