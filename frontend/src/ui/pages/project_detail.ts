@@ -53,10 +53,10 @@ function renderFacts(project: ProjectDetailResponse): HTMLElement {
     detailRow("Status", statusBadge(project.status)),
     detailRow("Visibility", capitalise(project.visibility)),
     detailRow("Paper", paperValue(project.paper_source_ref)),
-    detailRow("Repo URL", project.repo_url === null ? "—" : externalLink(project.repo_url)),
+    detailRow("Fixed code", project.repo_url === null ? "—" : externalLink(project.repo_url)),
   ];
   if (project.repository_reference !== null) {
-    rows.push(detailRow("Source repo", externalLink(project.repository_reference.host_url)));
+    rows.push(detailRow("Original repo", externalLink(project.repository_reference.host_url)));
   }
   // The activity line is only meaningful while the agent is still working.
   const inProgress = project.status === "submitted" || project.status === "running";
@@ -75,7 +75,8 @@ function renderFacts(project: ProjectDetailResponse): HTMLElement {
       detailRow("Reproduced", experimentNames(project.report.reproduced, project)),
       detailRow("Not reproduced", experimentNames(project.report.not_reproduced, project)),
     );
-    if (project.report.repo_url !== null) {
+    // The report's repo URL is usually the same branch as "Fixed code"; show it only when it differs.
+    if (project.report.repo_url !== null && project.report.repo_url !== project.repo_url) {
       rows.push(detailRow("Report repo", externalLink(project.report.repo_url)));
     }
   }
