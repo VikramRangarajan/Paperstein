@@ -283,6 +283,22 @@ describe("project detail page", () => {
     expect(navigated).toBe("/projects");
   });
 
+  test("labels the fork and the original, and hides a report repo equal to the fork", async () => {
+    stub({
+      ...FULL,
+      report: {
+        ...(FULL.report as NonNullable<typeof FULL.report>),
+        repo_url: "https://github.com/bot/b",
+      },
+    });
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {});
+    await settle();
+    const labels = [...page.querySelectorAll(".detail-label")].map((l) => l.textContent);
+    expect(labels).toContain("Fixed code");
+    expect(labels).toContain("Original repo");
+    expect(labels).not.toContain("Report repo");
+  });
+
   test("links the paper (arXiv and URL) and repo, plain text otherwise", async () => {
     stub({
       ...FULL,
