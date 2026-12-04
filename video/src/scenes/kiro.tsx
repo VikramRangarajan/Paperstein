@@ -1,11 +1,11 @@
 import { Layout } from "@revideo/2d";
 import { card, labScene, length, reveal, title } from "../theme";
 
+// How Kiro built Paperstein. The custom agent is part of how Kiro *runs* it (engine scene).
 const items = [
   ["Specs", "EARS requirements, design, tasks. One task, one PR"],
   ["Steering", "Six files: stack, layout, standards, workflow"],
   ["Hook", "Blocks --admin merges"],
-  ["Custom agent", "paperstein.json: prompt, tools, shell rules"],
   ["Sub-agents", "Parallel PRs in separate git worktrees"],
 ];
 

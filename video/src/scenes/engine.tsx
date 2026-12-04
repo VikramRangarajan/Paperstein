@@ -7,7 +7,7 @@ const tools = ["write_analysis", "set_activity", "declare_experiment", "submit_e
 export default labScene("engine", function* (view) {
   yield* title(view, "Kiro is the engine");
   const a = card("Backend", "FastAPI + Postgres + SkyPilot");
-  const b = card("kiro-cli", "chat --no-interactive --agent paperstein");
+  const b = card("Custom agent", "kiro-cli, headless, with paperstein.json: prompt, tools, shell rules");
   const arrow = createRef<Txt>();
   const toolRefs = tools.map(() => createRef<Txt>());
   view.add(
