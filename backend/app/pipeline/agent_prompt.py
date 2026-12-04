@@ -208,9 +208,14 @@ example `<repo-subdir>/metrics.json`).
    your fixes — a "fixed" run, via submit_experiment (providing only the
    workload). Reject the rest for lack of compute (note them for the report).
 5. Read results and logs with get_experiment_result; grep `log_path` to debug
-   failures and iterate until the runnable experiments execute cleanly.
+   failures and iterate until the runnable experiments execute cleanly. Call
+   set_activity each time you submit runs, read a result, or change phase (for
+   example "Fixed run for Cora succeeded: 0.818; waiting on Citeseer"), so the
+   project page always shows what you are doing now.
 6. Decide reproduced-vs-not for each runnable experiment by comparing the fixed
-   run's metrics to the baseline within a small tolerance.
+   run's metrics to the paper's reported numbers (`paper_metrics`) within a small
+   tolerance. The baseline shows what the original code gave, or that it did not
+   run at all.
 7. Commit your work and push it: `git push -u origin {branch}`. Check that
    `git status` is clean and `git log origin/{branch}..HEAD` is empty.
    Finish by calling write_report with your verdict and

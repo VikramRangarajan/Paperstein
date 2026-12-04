@@ -163,6 +163,12 @@ def test_render_agent_prompt_includes_context_and_endpoint_and_envelope() -> Non
     assert "GITHUB_TOKEN" not in prompt
 
 
+def test_render_agent_prompt_asks_for_activity_and_judges_against_the_paper() -> None:
+    prompt = " ".join(render_agent_prompt(_ctx(), "http://host:9000/mcp").split())
+    assert "Call set_activity each time you submit runs" in prompt
+    assert "to the paper's reported numbers (`paper_metrics`)" in prompt
+
+
 def test_render_agent_prompt_names_the_linked_repository() -> None:
     plain = render_agent_prompt(_ctx(), "http://host:9000/mcp")
     assert "The submitter linked" not in plain
