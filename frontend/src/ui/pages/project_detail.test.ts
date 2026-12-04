@@ -555,4 +555,175 @@ describe("project detail auto-refresh", () => {
     // One load, one reload, one tick from the reload's chain; the first chain stopped.
     expect(calls.length).toBe(3);
   });
+
+  /** Build a running page and wait for the first load. */
+  async function runningPage(
+    replies: Array<{ status: number; body: unknown }>,
+    refreshMs = 30,
+  ): Promise<{ page: HTMLElement; calls: Array<unknown> }> {
+    const { calls } = sequence(replies);
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {}, refreshMs);
+    document.body.append(page);
+    await settle();
+    return { page, calls };
+  }
+  const managed: ProjectDetailResponse = {
+    ...running,
+    experiments: [EXPERIMENT],
+    transcript_path: "t",
+  };
+
+  test("an open details block keeps the page from being swapped", async () => {
+    const { page, calls } = await runningPage([{ status: 200, body: managed }]);
+    const details = page.querySelector("details") as HTMLDetailsElement;
+    details.open = true;
+    await wait(100);
+    expect(calls.length).toBe(1);
+    expect(page.querySelector("details")).toBe(details);
+    details.open = false;
+    await wait(100);
+    expect(calls.length).toBeGreaterThan(1);
+    page.remove();
+  });
+
+  test("a loaded transcript keeps the page from being swapped", async () => {
+    const { calls } = stubRoutes({
+      "GET /api/projects/p1": () => ({ status: 200, body: managed }),
+      "GET /api/projects/p1/transcript": () => ({
+        status: 200,
+        body: { content: "log", truncated: false },
+      }),
+    });
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {}, 30);
+    document.body.append(page);
+    await settle();
+    [...page.querySelectorAll("button")]
+      .find((b) => b.textContent === "Show transcript")
+      ?.dispatchEvent(new Event("click"));
+    await settle();
+    const before = calls.length;
+    await wait(100);
+    expect(calls.length).toBe(before);
+    expect(page.querySelector(".transcript")?.textContent).toBe("log");
+    page.remove();
+  });
+
+  test("a dirty Manage form keeps the page from being swapped", async () => {
+    const { page, calls } = await runningPage([{ status: 200, body: managed }]);
+    const name = page.querySelector("form input") as HTMLInputElement;
+    name.value = "Renamed";
+    await wait(100);
+    expect(calls.length).toBe(1);
+    name.value = managed.name;
+    const visibility = page.querySelector("form select") as HTMLSelectElement;
+    visibility.value = "private";
+    await wait(100);
+    expect(calls.length).toBe(1);
+    page.remove();
+  });
+
+  test("focus gained during the in-flight fetch blocks the swap", async () => {
+    sequence([{ status: 200, body: managed }]);
+    const stubbed = globalThis.fetch;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    let n = 0;
+    globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
+      n += 1;
+      if (n === 2) {
+        await gate;
+      }
+      return stubbed(...args);
+    }) as typeof fetch;
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {}, 30);
+    document.body.append(page);
+    await settle();
+    await wait(60);
+    expect(n).toBe(2);
+    const marker = page.querySelector("h2");
+    (page.querySelector("input") as HTMLInputElement).focus();
+    release();
+    await settle();
+    expect(page.querySelector("h2")).toBe(marker);
+    page.remove();
+    globalThis.fetch = stubbed;
+  });
+
+  test.each([401, 403, 404])("status %d stops the loop", async (status) => {
+    const { page, calls } = await runningPage([
+      { status: 200, body: running },
+      { status, body: { detail: "nope" } },
+    ]);
+    await wait(150);
+    expect(calls.length).toBe(2);
+    page.remove();
+  });
+
+  test("a 5xx keeps retrying", async () => {
+    const { page, calls } = await runningPage([
+      { status: 200, body: running },
+      { status: 503, body: { detail: "down" } },
+    ]);
+    await wait(150);
+    expect(calls.length).toBeGreaterThan(3);
+    page.remove();
+  });
+
+  test("a hidden tab pauses fetching until visible again", async () => {
+    let hidden = true;
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+    const { page, calls } = await runningPage([{ status: 200, body: running }]);
+    await wait(100);
+    expect(calls.length).toBe(1);
+    hidden = false;
+    await wait(100);
+    expect(calls.length).toBeGreaterThan(1);
+    page.remove();
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+  });
+
+  test("a refresh keeps the Saved. notice", async () => {
+    const { calls } = stubRoutes({
+      "GET /api/projects/p1": () => ({ status: 200, body: managed }),
+      "PATCH /api/projects/p1": () => ({ status: 200, body: managed }),
+    });
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {}, 30);
+    document.body.append(page);
+    await settle();
+    submitFormOf(page.querySelector("form input"));
+    await settle();
+    expect(page.querySelector("[role=status]")?.textContent).toBe("Saved.");
+    const before = calls.length;
+    await wait(100);
+    expect(calls.length).toBeGreaterThan(before);
+    expect(page.querySelector("[role=status]")?.textContent).toBe("Saved.");
+    page.remove();
+  });
+
+  test("a page removed during the in-flight fetch is left alone", async () => {
+    sequence([{ status: 200, body: managed }]);
+    const stubbed = globalThis.fetch;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    let n = 0;
+    globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
+      n += 1;
+      if (n === 2) {
+        await gate;
+      }
+      return stubbed(...args);
+    }) as typeof fetch;
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {}, 30);
+    document.body.append(page);
+    await wait(60);
+    page.remove();
+    release();
+    await wait(60);
+    expect(n).toBe(2);
+    globalThis.fetch = stubbed;
+  });
 });

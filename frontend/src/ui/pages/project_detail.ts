@@ -97,7 +97,7 @@ function renderFacts(project: ProjectDetailResponse): HTMLElement {
 
 /** A "Show transcript" button that fetches the transcript only on click. */
 function buildTranscript(session: SessionStore, projectId: string): HTMLElement {
-  const output = el("div", { class: "output" });
+  const output = el("div", { class: "output transcript-output" });
   const button = el("button", { type: "button" }, ["Show transcript"]);
   button.addEventListener("click", () => {
     clear(output);
@@ -182,13 +182,37 @@ function inProgress(project: ProjectDetailResponse): boolean {
   return project.status === "submitted" || project.status === "running";
 }
 
+/** HTTP statuses that end the refresh loop: the page cannot recover by retrying. */
+const STOP_STATUSES = [401, 403, 404];
+
+/**
+ * Whether a refresh would clobber what the user is looking at or typing: focus
+ * inside the page, an open `<details>`, a loaded transcript, or Manage form
+ * values that differ from the project.
+ */
+function hasUserState(region: HTMLElement, project: ProjectDetailResponse): boolean {
+  if (region.contains(document.activeElement) || region.querySelector("details[open]") !== null) {
+    return true;
+  }
+  if (region.querySelector(".transcript-output")?.hasChildNodes()) {
+    return true;
+  }
+  const name = region.querySelector<HTMLInputElement>("form input");
+  const visibility = region.querySelector<HTMLSelectElement>("form select");
+  return (
+    (name !== null && name.value !== project.name) ||
+    (visibility !== null && visibility.value !== project.visibility)
+  );
+}
+
 /**
  * Build the project detail page for the given project id.
  *
  * While the project is in progress the page re-fetches it every `refreshMs` and
  * swaps the content in place (no loading flash), skipping a tick while the user
- * is typing in one of its forms. It stops once the project finishes or the page
- * is navigated away from.
+ * has anything open, loaded or edited (see `hasUserState`) and while the tab is
+ * hidden. It stops once the project finishes, the API answers 401/403/404, or
+ * the page is navigated away from.
  */
 export function buildProjectDetailPage(
   session: SessionStore,
@@ -219,34 +243,49 @@ export function buildProjectDetailPage(
     ]);
   };
 
+  // The notice ("Saved.") of the latest full render, carried into refreshed views.
+  let shownNotice: string | undefined;
   // Each full render starts a new refresh chain; older chains see a stale generation and stop.
   let generation = 0;
   const scheduleRefresh = (project: ProjectDetailResponse, gen: number): void => {
     if (!inProgress(project)) {
       return;
     }
+    const retry = (): void => scheduleRefresh(project, gen);
     setTimeout(() => {
       if (!page.isConnected || gen !== generation) {
         return;
       }
-      if (region.contains(document.activeElement)) {
-        scheduleRefresh(project, gen);
+      if (document.hidden || hasUserState(region, project)) {
+        retry();
         return;
       }
       api.getProject(session.accessToken, projectId).then(
         (fresh) => {
-          if (gen === generation) {
-            region.replaceChildren(view(fresh));
-            scheduleRefresh(fresh, gen);
+          if (!page.isConnected || gen !== generation) {
+            return;
+          }
+          // The user may have focused, opened or typed something while the fetch was in flight.
+          if (hasUserState(region, project)) {
+            retry();
+            return;
+          }
+          region.replaceChildren(view(fresh, shownNotice));
+          scheduleRefresh(fresh, gen);
+        },
+        (error: unknown) => {
+          // Expired session, lost access or a deleted project will not fix themselves.
+          if (!(error instanceof ApiError && STOP_STATUSES.includes(error.status))) {
+            retry();
           }
         },
-        () => scheduleRefresh(project, gen),
       );
     }, refreshMs);
   };
 
   function render(notice?: string): void {
     generation += 1;
+    shownNotice = notice;
     const gen = generation;
     void loadInto(
       region,
