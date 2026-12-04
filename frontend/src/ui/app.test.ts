@@ -149,6 +149,21 @@ describe("renderRoute (signed in)", () => {
     expect(root.querySelector(".page h1")?.textContent).toBe("Knowledge base");
   });
 
+  test("/knowledge redirects to the only team's knowledge base", async () => {
+    stubCommon({
+      "GET /api/me/teams": () => ({
+        status: 200,
+        body: [{ team_id: "t9", team_name: "Solo", role: "leader" }],
+      }),
+    });
+    const root = document.createElement("div");
+    const router = routerAt("/knowledge");
+    renderRoute(root, signedInStore(), router);
+    await settle();
+    expect(router.currentPath()).toBe("/teams/t9/knowledge");
+    expect(globalThis.location.pathname).toBe("/teams/t9/knowledge");
+  });
+
   test("shows a not-found page inside the shell for an unknown signed-in path", () => {
     stubCommon();
     const root = document.createElement("div");
