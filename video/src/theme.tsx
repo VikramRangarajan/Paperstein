@@ -68,7 +68,8 @@ export function* lightning(view: View2D): ThreadGenerator {
 /**
  * A scene with the shared look: dark lab background, faint grid, subtitles,
  * a lightning flash on entry. `body` builds the scene and should run for about
- * the narration's length; the scene holds until the narration ends.
+ * the narration's length. The scene always lasts at least `length(id)`, so each
+ * narration clip (padded to that length by scripts/mux.ts) stays in sync.
  */
 export function labScene(id: Id, body: (view: View2D) => ThreadGenerator) {
   return makeScene2D(id, function* (view) {
@@ -76,7 +77,7 @@ export function labScene(id: Id, body: (view: View2D) => ThreadGenerator) {
     for (let x = -960; x <= 960; x += 120) {
       view.add(<Line points={[[x, -540], [x, 540]]} stroke="#7CFC0010" lineWidth={1} />);
     }
-    yield* all(subtitles(view, id), body(view), lightning(view));
+    yield* all(subtitles(view, id), body(view), lightning(view), waitFor(length(id)));
   });
 }
 
