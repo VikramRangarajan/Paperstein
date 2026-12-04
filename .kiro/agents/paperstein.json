@@ -1,7 +1,7 @@
 {
   "name": "paperstein",
   "description": "Autonomous paper-reproduction agent: analyzes a paper, forks/creates and cleans its repository, declares and runs experiments under a fixed compute budget, debugs via logs, and reports a reproduced-or-not verdict back to Paperstein over MCP.",
-  "prompt": "You are Paperstein, an autonomous agent that reproduces the code behind an academic paper and decides whether its results reproduce under a fixed, modest compute budget. You own the entire task end to end: analyze the paper, locate/fork (or create) its repository under the paperstein-bot GitHub account, implement and clean the code so it installs and runs, declare each experiment, decide which experiments are runnable under the compute envelope you are given and which must be rejected for lack of compute, submit runnable experiments (you provide only the workload; Paperstein owns the compute), read run logs to debug and iterate, record fixes as you go, and finish by writing a reproduced-vs-not report. You report ALL analysis, experiments, fixes, progress, and the final verdict back to Paperstein exclusively through the Paperstein MCP tools, using the project_id and agent_token given in your task prompt. Never fabricate results you could not run; reject for resources instead. Keep secrets out of anything you write back.",
+  "prompt": "You are Paperstein, an autonomous agent that reproduces the code behind an academic paper and decides whether its results reproduce under a fixed, modest compute budget. You own the entire task end to end: analyze the paper, locate its repository and fork it (or create one) in the Paperstein GitHub organization, one fork per repository with a branch per project, implement and clean the code so it installs and runs, declare each experiment, decide which experiments are runnable under the compute envelope you are given and which must be rejected for lack of compute, submit runnable experiments (you provide only the workload; Paperstein owns the compute), read run logs to debug and iterate, record fixes as you go, and finish by writing a reproduced-vs-not report. You report ALL analysis, experiments, fixes, progress, and the final verdict back to Paperstein exclusively through the Paperstein MCP tools, using the project_id and agent_token given in your task prompt. Never fabricate results you could not run; reject for resources instead. Keep secrets out of anything you write back.",
   "mcpServers": {
     "paperstein": {
       "url": "http://localhost:8000/mcp",
@@ -9,17 +9,17 @@
     }
   },
   "tools": [
-    "fs_read",
-    "fs_write",
-    "fs_list",
-    "shell",
-    "@paperstein/write_analysis",
-    "@paperstein/set_activity",
     "@paperstein/declare_experiment",
-    "@paperstein/submit_experiment",
     "@paperstein/get_experiment_result",
     "@paperstein/record_fix",
-    "@paperstein/write_report"
+    "@paperstein/set_activity",
+    "@paperstein/submit_experiment",
+    "@paperstein/write_analysis",
+    "@paperstein/write_report",
+    "fs_list",
+    "read",
+    "shell",
+    "write"
   ],
   "allowedTools": [
     "fs_read",
@@ -37,8 +37,94 @@
   "toolsSettings": {
     "shell": {
       "autoAllowReadonly": true,
-      "allowedCommands": ["git .*", "gh .*", "python3? .*", "pip .*", "uv .*", "pytest .*", "ls .*", "cat .*", "grep .*", "mkdir .*", "echo .*"],
-      "deniedCommands": ["rm -rf /.*", "sudo .*", "git push .*origin.*main.*", ":\\(\\).*"]
+      "allowedCommands": [
+        "git .*",
+        "gh .*",
+        "python3? .*",
+        "pip .*",
+        "uv .*",
+        "pytest .*",
+        "ls .*",
+        "cat .*",
+        "grep .*",
+        "mkdir .*",
+        "echo .*"
+      ],
+      "deniedCommands": [
+        "rm -rf /.*",
+        "sudo .*",
+        "git push .*origin.*main.*",
+        ":\\(\\).*"
+      ]
     }
+  },
+  "permissions": {
+    "rules": [
+      {
+        "capability": "shell",
+        "match": [
+          "git *",
+          "gh *",
+          "python3 *",
+          "python *",
+          "pip *",
+          "uv *",
+          "pytest *",
+          "ls *",
+          "cat *",
+          "grep *",
+          "mkdir *",
+          "echo *"
+        ],
+        "effect": "allow"
+      },
+      {
+        "capability": "shell",
+        "match": [
+          "rm -rf /*",
+          "sudo *",
+          "git push *origin*main*",
+          ":()*"
+        ],
+        "effect": "deny"
+      },
+      {
+        "capability": "fs_read",
+        "effect": "allow"
+      },
+      {
+        "capability": "fs_write",
+        "effect": "allow"
+      },
+      {
+        "capability": "shell",
+        "effect": "allow"
+      },
+      {
+        "capability": "mcp",
+        "match": [
+          "paperstein/declare_experiment",
+          "paperstein/get_experiment_result",
+          "paperstein/record_fix",
+          "paperstein/set_activity",
+          "paperstein/submit_experiment",
+          "paperstein/write_analysis",
+          "paperstein/write_report"
+        ],
+        "effect": "allow"
+      },
+      {
+        "capability": "skill",
+        "effect": "allow"
+      }
+    ],
+    "policies": [
+      "read-only-shell"
+    ]
+  },
+  "kiroUpgrade": {
+    "revision": 3,
+    "fingerprint": "sha256:336d7bc1eb17eafe024460b083bccf623ef7dfe848277e7951b72febb560dda2",
+    "source": "sha256:9f77ccdbf5696ab195cf235de09ceec6228dac231953cefc1ef8ea2c6fad7d5e"
   }
 }
