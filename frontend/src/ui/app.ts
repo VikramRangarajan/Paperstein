@@ -14,6 +14,7 @@
  */
 
 import { api } from "../api/client.ts";
+import { buildDowntimeBanner } from "./banner.ts";
 import { clear, el } from "./dom.ts";
 import { buildLoginPage, buildSignUpPage } from "./login.ts";
 import { buildAccountPage } from "./pages/account.ts";
@@ -52,11 +53,12 @@ export function renderRoute(root: HTMLElement, session: SessionStore, router: Ro
   const path = router.currentPath();
   const match = router.resolve(path);
   clear(root);
+  root.append(buildDowntimeBanner());
 
   const user = session.currentUser;
   if (user === null) {
     if (match?.pattern === "/signup") {
-      root.append(buildSignUpPage(session, () => navigate("/")));
+      root.append(buildSignUpPage());
     } else {
       root.append(buildLoginPage(session, () => navigate("/")));
     }

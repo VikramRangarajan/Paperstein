@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import type { CurrentUserResponse } from "../api/types.ts";
-import { buildLoginPage, buildSignUpPage, doLogin, doSignUp } from "./login.ts";
+import { buildLoginPage, buildSignUpPage, doLogin, SIGNUP_DISABLED_MESSAGE } from "./login.ts";
 import { SessionStore } from "./session.ts";
 
 class FakeStorage implements Storage {
@@ -87,38 +87,14 @@ describe("doLogin", () => {
   });
 });
 
-describe("doSignUp", () => {
-  test("creates the account then logs in", async () => {
-    stubRoutes({
-      "POST /api/users": () => ({ status: 201, body: USER }),
-      "POST /api/sessions": () => ({
-        status: 200,
-        body: { access_token: "jwt2", token_type: "bearer", user: USER },
-      }),
-    });
-    const store = newStore();
-    await doSignUp(store, "Ada", "alice", "s3cretpw!", document.createElement("div"), () => {});
-    expect(store.accessToken).toBe("jwt2");
-  });
-
-  test("shows an error when sign-up is rejected", async () => {
-    stubRoutes({
-      "POST /api/users": () => ({ status: 409, body: { detail: "Username already taken" } }),
-    });
-    const store = newStore();
-    const status = document.createElement("div");
-    await doSignUp(store, "Ada", "alice", "s3cretpw!", status, () => {});
-    expect(store.isSignedIn).toBe(false);
-    expect(status.querySelector(".error")?.textContent).toContain("already taken");
-  });
-});
-
 describe("buildLoginPage", () => {
   test("renders username/password and a sign-up link", () => {
     const page = buildLoginPage(newStore(), () => {});
     expect(page.querySelector("h2")?.textContent).toBe("Log in");
     expect(page.querySelectorAll('input[type="password"]').length).toBe(1);
     expect(page.querySelector('a[href="/signup"]')).not.toBeNull();
+    expect(page.textContent).not.toContain("paperstein)");
+    expect(page.textContent).not.toContain("Seeded users");
   });
 
   test("clicking Log in signs in", async () => {
@@ -140,30 +116,15 @@ describe("buildLoginPage", () => {
 });
 
 describe("buildSignUpPage", () => {
-  test("renders the fields and a login link", () => {
-    const page = buildSignUpPage(newStore(), () => {});
+  test("shows the disabled notice, no form, and a login link", () => {
+    const page = buildSignUpPage();
     expect(page.querySelector("h2")?.textContent).toBe("Sign up");
-    expect(page.querySelectorAll("input").length).toBe(3);
+    expect(page.textContent).toContain(SIGNUP_DISABLED_MESSAGE);
+    expect(page.textContent).toContain(
+      "Account creation is disabled during the Kiroween judging period.",
+    );
+    expect(page.querySelector("input")).toBeNull();
+    expect(page.querySelector("button")).toBeNull();
     expect(page.querySelector('a[href="/login"]')).not.toBeNull();
-  });
-
-  test("clicking Sign up creates and logs in", async () => {
-    stubRoutes({
-      "POST /api/users": () => ({ status: 201, body: USER }),
-      "POST /api/sessions": () => ({
-        status: 200,
-        body: { access_token: "jwt", token_type: "bearer", user: USER },
-      }),
-    });
-    const store = newStore();
-    const page = buildSignUpPage(store, () => {});
-    const inputs = page.querySelectorAll("input");
-    (inputs[0] as HTMLInputElement).value = "Ada";
-    (inputs[1] as HTMLInputElement).value = "ada";
-    (inputs[2] as HTMLInputElement).value = "s3cretpw!";
-    page.querySelector("button")?.dispatchEvent(new Event("click"));
-    await new Promise((r) => setTimeout(r, 0));
-    await new Promise((r) => setTimeout(r, 0));
-    expect(store.isSignedIn).toBe(true);
   });
 });
