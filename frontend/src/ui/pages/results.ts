@@ -19,7 +19,9 @@ function latestSucceeded(runs: ExperimentRun[], variant: RunVariant): Experiment
 
 /** A table cell for a metric value, or "—" when absent. */
 function metricCell(value: number | undefined): HTMLElement {
-  return el("td", {}, [value === undefined ? "—" : formatNumber(value)]);
+  return value === undefined
+    ? el("td", { class: "muted" }, ["—"])
+    : el("td", {}, [formatNumber(value)]);
 }
 
 /** A table cell for a run variant, adding the latest run's status when it did not succeed. */
