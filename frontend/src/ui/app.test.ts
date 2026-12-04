@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { buildRouter, mountApp, renderRoute, restoreSession } from "./app.ts";
-import { CLUSTER_DOWNTIME_MESSAGE } from "./banner.ts";
+import { setSubmissionsDisabledReason } from "./config.ts";
 import type { Router } from "./router.ts";
 import type { SessionStore } from "./session.ts";
 import { SessionStore as Store } from "./session.ts";
@@ -35,6 +35,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setSubmissionsDisabledReason(null);
   mock.restore();
   globalThis.location.href = "http://localhost/";
 });
@@ -46,14 +47,21 @@ describe("renderRoute (signed out)", () => {
     expect(root.querySelector(".auth-page h2")?.textContent).toBe("Log in");
   });
 
-  test("shows the downtime banner once on the login and sign-up pages", () => {
+  test("shows the notice once on the login and sign-up pages when submissions are off", () => {
+    setSubmissionsDisabledReason("Closed.");
     for (const path of ["/login", "/signup"]) {
       const root = document.createElement("div");
       renderRoute(root, signedOutStore(), routerAt(path));
       const banners = root.querySelectorAll(".banner-warning");
       expect(banners.length).toBe(1);
-      expect(banners[0]?.textContent).toContain(CLUSTER_DOWNTIME_MESSAGE);
+      expect(banners[0]?.textContent).toContain("Closed.");
     }
+  });
+
+  test("shows no notice when submissions are on", () => {
+    const root = document.createElement("div");
+    renderRoute(root, signedOutStore(), routerAt("/login"));
+    expect(root.querySelector(".banner-warning")).toBeNull();
   });
 
   test("shows the sign-up page on /signup", () => {
@@ -80,7 +88,8 @@ describe("renderRoute (signed in)", () => {
     expect(root.querySelector(".page h1")?.textContent).toBe("Public projects");
   });
 
-  test("shows the downtime banner once above the shell", async () => {
+  test("shows the notice once above the shell when submissions are off", async () => {
+    setSubmissionsDisabledReason("Closed.");
     stubCommon();
     const root = document.createElement("div");
     renderRoute(root, signedInStore(), routerAt("/"));
@@ -505,5 +514,30 @@ describe("mountApp", () => {
     root.querySelector(".who button")?.dispatchEvent(new Event("click"));
     await settle();
     expect(root.querySelector(".auth-page")).not.toBeNull();
+  });
+});
+
+describe("mountApp config", () => {
+  test("fetches /api/config once and shows the notice when submissions are off", async () => {
+    const { calls } = stubCommon({
+      "GET /api/config": () => ({
+        status: 200,
+        body: { submissions_enabled: false, submissions_disabled_reason: "Closed." },
+      }),
+    });
+    const root = document.createElement("div");
+    await mountApp(root, signedInStore(), routerAt("/"));
+    await settle();
+    expect(calls.filter(([url]) => url === "/api/config")).toHaveLength(1);
+    expect(root.querySelectorAll(".banner-warning")).toHaveLength(1);
+    expect(root.querySelector(".banner-warning")?.textContent).toContain("Closed.");
+  });
+
+  test("assumes enabled when /api/config fails: no notice", async () => {
+    stubCommon({ "GET /api/config": () => ({ status: 500, body: { detail: "x" } }) });
+    const root = document.createElement("div");
+    await mountApp(root, signedInStore(), routerAt("/"));
+    await settle();
+    expect(root.querySelector(".banner-warning")).toBeNull();
   });
 });

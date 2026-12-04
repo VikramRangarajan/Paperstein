@@ -163,6 +163,8 @@ Status model: `submitted → running → completed | failed | rejected`. Require
 4. WHEN the Database is reachable, `GET /api/health` SHALL return `200` within 2 seconds.
 5. IF the Database is not reachable, THEN `GET /api/health` SHALL return `503` with a descriptive message.
 6. IF a request targets an undefined path under `/api/`, THEN THE Backend SHALL return `404`.
+7. THE Backend SHALL serve `GET /api/config` without authentication, returning `submissions_enabled` and a `submissions_disabled_reason` (null when enabled).
+8. WHEN `PAPERSTEIN_SUBMISSIONS_ENABLED` is `0`, `false`, or `no` (case-insensitive), THE Backend SHALL return `503` with the disabled-reason message for `POST /api/teams/{team_id}/projects` and SHALL create no Project, Paper, or KB_Node. THE Backend SHALL treat an unset or empty value as enabled, and IF the value is not one of `1`/`true`/`yes`/`0`/`false`/`no`, THEN THE Backend SHALL fail to start.
 
 ### Requirement 8: Isolate External Integrations Behind Interfaces
 

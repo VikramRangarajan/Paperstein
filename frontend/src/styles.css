@@ -372,7 +372,7 @@ details summary {
   }
 }
 
-/* Cluster downtime warning, shown above every page */
+/* Site-wide notice (e.g. submissions disabled), shown above every page */
 .banner-warning {
   background: var(--surface-2);
   color: var(--text);

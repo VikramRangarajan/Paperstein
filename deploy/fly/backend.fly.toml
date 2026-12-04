@@ -16,6 +16,7 @@ primary_region = "iad"
 
 [env]
   PAPERSTEIN_SIGNUP_ENABLED = "false"
+  PAPERSTEIN_SUBMISSIONS_ENABLED = "false"
 
 [http_service]
   internal_port = 8000

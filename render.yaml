@@ -18,6 +18,8 @@ services:
         generateValue: true
       - key: PAPERSTEIN_SIGNUP_ENABLED
         value: "false"
+      - key: PAPERSTEIN_SUBMISSIONS_ENABLED
+        value: "false"
 
   - type: web
     name: paperstein

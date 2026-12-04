@@ -1,7 +1,8 @@
 # Deploying the demo
 
 Two options: Render (no credit card, one blueprint) or Fly.io. Both run browse mode. The hosted
-site has no `kiro-cli`, so it is for browsing results: submitting a paper there fails with an error.
+site has no `kiro-cli`, so it is for browsing results: submitting a paper there is refused with a notice
+(`PAPERSTEIN_SUBMISSIONS_ENABLED=false`, already set in `render.yaml` and `backend.fly.toml`).
 
 ## Option A: Render + Neon (no credit card)
 

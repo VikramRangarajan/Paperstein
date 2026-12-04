@@ -11,6 +11,7 @@
 import type {
   AddMemberRequest,
   ChangePasswordRequest,
+  ConfigResponse,
   CurrentUserResponse,
   FeedItemResponse,
   HealthResponse,
@@ -154,6 +155,10 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 
 /** Typed wrappers, one per backend route, so views call a named method. */
 export const api = {
+  config(): Promise<ConfigResponse> {
+    return request<ConfigResponse>("/config");
+  },
+
   health(): Promise<HealthResponse> {
     return request<HealthResponse>("/health");
   },

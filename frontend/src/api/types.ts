@@ -214,6 +214,12 @@ export interface HealthResponse {
   status: string;
 }
 
+// GET /api/config
+export interface ConfigResponse {
+  submissions_enabled: boolean;
+  submissions_disabled_reason: string | null;
+}
+
 // GET /api/me
 export interface CurrentUserResponse {
   id: UUID;

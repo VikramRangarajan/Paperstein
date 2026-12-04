@@ -6,6 +6,7 @@
 
 import { api } from "../../api/client.ts";
 import type { MembershipResponse, MyProjectResponse } from "../../api/types.ts";
+import { submissionsDisabledReason } from "../config.ts";
 import { el, link, type Option, select } from "../dom.ts";
 import { buildForm, field, optionalText, trimmed } from "../field.ts";
 import type { SessionStore } from "../session.ts";
@@ -78,6 +79,18 @@ function defaultNavigate(path: string): void {
   globalThis.dispatchEvent(new PopStateEvent("popstate"));
 }
 
+/** The disabled-submissions message with its trailing "Home" turned into a link to `/`. */
+function homeMessage(reason: string): HTMLElement {
+  const suffix = "Home.";
+  const text = el("p", {}, []);
+  if (reason.endsWith(suffix)) {
+    text.append(reason.slice(0, -suffix.length), link("/", "Home"), ".");
+  } else {
+    text.append(reason);
+  }
+  return text;
+}
+
 /** Build the submit-a-project form; calls `onSubmitted` with the new project's id. */
 function buildSubmitForm(
   session: SessionStore,
@@ -113,6 +126,14 @@ function buildSubmitForm(
     },
     onDone: () => onSubmitted(createdId),
   });
+
+  const disabledReason = submissionsDisabledReason();
+  if (disabledReason !== null) {
+    return el("section", { class: "card" }, [
+      el("h2", {}, ["Submissions are closed"]),
+      el("p", {}, [homeMessage(disabledReason)]),
+    ]);
+  }
 
   const body: HTMLElement[] =
     teams.length === 0
