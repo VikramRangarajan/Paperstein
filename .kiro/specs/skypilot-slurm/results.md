@@ -33,23 +33,45 @@ writes `metrics.json`.
 ## Confirmation run (after #91)
 
 A second project (`e66f2762-d8ca-4ac0-8cea-2bea87671c86`) ran the same paper on the same
-setup to check the fork and reporting fixes. It completed with both experiments reproduced,
-and this time the agent also ran the unmodified code as a baseline.
+setup to check the fork and reporting fixes. It completed with both experiments reproduced.
+Its "baseline" runs followed upstream's own recipe from `classification-results.sh` (the same
+preprocessing and training command), with only the dead Google Drive download replaced by a
+working mirror; its "fixed" runs used the agent's `scripts/agnews_table1.sh`.
 
-| AG News accuracy | Paper | Baseline (before fixes) | Fixed (after fixes) |
-| ---------------- | ----- | ----------------------- | ------------------- |
-| Unigram          | 91.5  | 91.2                    | 91.4                |
-| Bigram           | 92.5  | 92.2                    | 92.3                |
+| AG News accuracy | Paper | Baseline (upstream recipe) | Fixed (agent's script) |
+| ---------------- | ----- | -------------------------- | ---------------------- |
+| Unigram          | 91.5  | 91.2                       | 91.4                   |
+| Bigram           | 92.5  | 92.2                       | 92.3                   |
 
 The agent reused the existing `Paperstein/fastText` fork, left `main` untouched, pushed
 [branch `paperstein/e66f2762-d8ca-4ac0-8cea-2bea87671c86`](https://github.com/Paperstein/fastText/tree/paperstein/e66f2762-d8ca-4ac0-8cea-2bea87671c86),
 and reported that URL in `write_report` itself.
 
+## Third run: paper numbers recorded by the agent (after #95)
+
+A third project (`bd33194f-8c11-415f-a47a-bb41d2dd4e8a`) ran after the agent could record the
+paper's own numbers (`paper_metrics`, #95) and the paper's title. It completed with both
+experiments reproduced, and the agent filled in all three columns itself. Both variants run
+the agent's `reproduce_agnews.sh`; the "baseline" keeps fastText's default learning rate (0.1)
+and the "fixed" run uses the paper's settings (learning rate 0.25, dim 10, 5 epochs, bigrams
+hashed into 10M buckets, seed 1).
+
+| AG News accuracy | Paper | Baseline (fastText default, lr 0.1) | Fixed (paper's settings, lr 0.25) |
+| ---------------- | ----- | ----------------------------------- | --------------------------------- |
+| Unigram          | 91.5  | 91.7                                | 91.5                              |
+| Bigram           | 92.5  | 92.4                                | 92.4                              |
+
+Code:
+[branch `paperstein/bd33194f-8c11-415f-a47a-bb41d2dd4e8a`](https://github.com/Paperstein/fastText/tree/paperstein/bd33194f-8c11-415f-a47a-bb41d2dd4e8a)
+(`reproduce_agnews.sh`, `REPRODUCE.md`). This is the public project on the demo feed.
+
 ## Caveats
 
 - No baseline runs in the first project. Upstream has no working AG News script, so the agent
   submitted only "fixed" runs, and "reproduced" means "matches the paper's numbers". The
-  confirmation run above does include baselines.
+  later runs include baselines, but what "baseline" means differs per run (see each table).
+- The agent judges "reproduced"; every number in the tables above is within 0.4 points of the
+  paper.
 - The first project's branch and report repo URL were set by hand. #91 makes the agent push to
   a per-project branch and report its URL itself, which the confirmation run verified.
 - Earlier attempts created extra forks `Paperstein/fastText-1` to `fastText-6`. They have
