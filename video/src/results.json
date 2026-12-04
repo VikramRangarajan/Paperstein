@@ -1,1 +1,62 @@
-[{"name":"fastText","status":"completed","reproduced":2,"total":2},{"name":"GCN","status":"completed","reproduced":3,"total":3}]
+[
+  {
+    "name": "Deep Sets",
+    "status": "completed",
+    "reproduced": 1,
+    "total": 1
+  },
+  {
+    "name": "Categorical Reparameterization with Gumbel-Softmax",
+    "status": "completed",
+    "reproduced": 1,
+    "total": 1
+  },
+  {
+    "name": "Lagrangian Neural Networks",
+    "status": "completed",
+    "reproduced": 0,
+    "total": 1
+  },
+  {
+    "name": "Variational Graph Auto-Encoders",
+    "status": "completed",
+    "reproduced": 4,
+    "total": 4
+  },
+  {
+    "name": "Deep Graph Infomax",
+    "status": "completed",
+    "reproduced": 0,
+    "total": 1
+  },
+  {
+    "name": "node2vec",
+    "status": "completed",
+    "reproduced": 1,
+    "total": 2
+  },
+  {
+    "name": "Hamiltonian Neural Networks",
+    "status": "completed",
+    "reproduced": 2,
+    "total": 3
+  },
+  {
+    "name": "SGC",
+    "status": "completed",
+    "reproduced": 3,
+    "total": 3
+  },
+  {
+    "name": "GCN",
+    "status": "completed",
+    "reproduced": 3,
+    "total": 3
+  },
+  {
+    "name": "fastText",
+    "status": "completed",
+    "reproduced": 2,
+    "total": 2
+  }
+]
