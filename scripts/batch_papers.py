@@ -2,8 +2,8 @@
 
 Usage: python scripts/batch_papers.py [--api URL] [--concurrency N] [--team NAME]
 Logs in with PAPERSTEIN_USER / PAPERSTEIN_PASSWORD (default: the seeded alice user).
-Writes one line per project to scripts/batch_results.jsonl. Papers whose project already
-completed or was rejected are skipped. Needs Python 3.10+ (e.g. backend/.venv/bin/python).
+Writes one line per project to scripts/batch_results.jsonl. Papers whose project is running,
+completed, or was rejected are skipped. Needs Python 3.10+ (e.g. backend/.venv/bin/python).
 """
 
 import argparse
@@ -31,6 +31,9 @@ def call(api: str, method: str, path: str, token: str | None = None, body: dict 
 
 
 def run_one(api: str, token: str, team_id: str, paper: dict) -> dict:
+    # Touch scripts/PAUSE to hold the next submission (e.g. to restart the backend).
+    while (HERE / "PAUSE").exists():
+        time.sleep(15)
     created = call(api, "POST", f"/api/teams/{team_id}/projects", token, paper)
     pid = created["id"]
     started = time.time()
@@ -75,11 +78,11 @@ def main() -> None:
     )["access_token"]
     teams = call(args.api, "GET", "/api/me/teams", token)
     team_id = next(t["team_id"] for t in teams if t["team_name"] == args.team)
-    # Skip papers that already finished well, so a rerun picks up where the last one stopped.
+    # Skip papers that finished well or are still in flight, so a rerun picks up where it stopped.
     done = {
         p["name"]
         for p in call(args.api, "GET", "/api/me/projects", token)
-        if p["status"] in ("completed", "rejected")
+        if p["status"] in ("completed", "rejected", "running", "submitted")
     }
     papers = [
         p

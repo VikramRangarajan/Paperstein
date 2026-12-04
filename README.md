@@ -111,6 +111,17 @@ team, and submit a paper. Watch the project page for activity, or
 `tail -f transcripts/<project_id>.md`. A small CPU paper such as fastText takes about ten
 minutes. For Slurm, see [Running experiments on a Slurm cluster](#running-experiments-on-a-slurm-cluster-skypilot).
 
+## Deploy, video, and submission
+
+- **Deploy:** `deploy/DEPLOY.md` covers Render (`render.yaml` blueprint, free tier) and Fly.io
+  (`deploy/fly/`). Both run browse mode over a copy of the local database;
+  `deploy/sanitize.sql` disables the seeded users first.
+- **Demo video:** `video/` is a [Revideo](https://re.video) project. `npm run results`,
+  `npm run screenshots`, `npm run narration`, and `npm run render` pull live numbers and
+  screenshots from a running Paperstein, generate a voice-over, and write
+  `video/out/paperstein-final.mp4`. See `video/README.md`.
+- **Submission text:** `docs/kiroween-submission.md`.
+
 ## Judging access
 
 Self-service sign-up is off by default: `POST /api/users` returns 403 and the sign-up page only
@@ -177,10 +188,21 @@ working directory by default). The orchestrator creates it, copies the agent def
 `.kiro/agents/` there, and runs `kiro-cli` with it as the working directory. The agent clones
 the repository into a subdirectory, and experiments run from the workspace root.
 
+Run only one backend per database. On startup the backend marks every project and run
+still in flight as interrupted, so starting a second one (for example the Compose
+`backend` next to a host backend) fails the first one's projects.
+
 Watch a run live with `tail -f transcripts/<project_id>.md` (the project page also shows the
 current activity and the transcript path). Optional settings, all in `.env.example`:
 `PAPERSTEIN_WORKSPACE_DIR`, `PAPERSTEIN_AGENT_DEF`, `PAPERSTEIN_TRANSCRIPT_DIR`,
-`PAPERSTEIN_MCP_ENDPOINT`.
+`PAPERSTEIN_MCP_ENDPOINT`, `PAPERSTEIN_AGENT_BUDGET_SECONDS` (end-to-end agent budget,
+default 3600), and `PAPERSTEIN_PARALLEL_RUNS` (experiments at once, default 1).
+
+To run a list of papers through a live backend (the test bed used to harden the
+pipeline), edit `scripts/papers.json` and run
+`backend/.venv/bin/python scripts/batch_papers.py --concurrency 2`. It skips papers that
+already completed, makes finished projects public, and `touch scripts/PAUSE` holds new
+submissions.
 
 ### Running experiments on a Slurm cluster (SkyPilot)
 
