@@ -206,7 +206,7 @@ Every tool takes `agent_token` and `project_id`, authorizes through `authenticat
 | --- | --- |
 | `write_analysis(content)` | Adds an `Analysis_Result` with the given JSON. |
 | `set_activity(activity)` | Sets `Project.activity`. Blank is an error. |
-| `declare_experiment(name, number, hyperparameters, config_found=True)` | Adds an `Experiment`; returns its id. *(In progress: PR feat/project-results-api adds `paper_metrics`.)* |
+| `declare_experiment(name, number, hyperparameters, config_found=True, paper_metrics=None)` | Adds an `Experiment` (with the paper's reported numbers in `paper_metrics`); returns its id. |
 | `submit_experiment(experiment_id, variant, setup, run, metrics_path)` | Adds and enqueues a `queued` run with a `RunSpec`; returns its id. The Experiment must belong to the Project. |
 | `get_experiment_result(run_id)` | Returns `status`, `metrics`, `log_path`, and `log_tail` (last 20 lines, or null). The run must belong to the Project. |
 | `record_fix(category, summary)` | Adds a `Fix_Record`. Summary must be non-empty and at most 500 characters. |
@@ -279,7 +279,7 @@ All routes are under `/api` except `/mcp`. "Auth" means a bearer JWT. The OpenAP
 | `GET /api/teams/{id}/projects` | List the Team's Projects | member |
 | `GET /api/projects/{id}` | Project detail | member (full); anyone authenticated for public (limited) |
 | `PATCH /api/projects/{id}`, `DELETE /api/projects/{id}` | Edit name or visibility; delete with cascade | Team leader |
-| `GET /api/projects/{id}/transcript` | Tail of the agent transcript. *(In progress: PR feat/project-results-api.)* | member |
+| `GET /api/projects/{id}/transcript` | Tail of the agent transcript (last 200,000 bytes). | member |
 | `GET /api/sessions/{session_id}` | Read an AgentSession | member of its Team |
 | `POST /api/teams/{id}/knowledge/papers` | Add a Paper (raw source or `public_project_id`) | member |
 | `POST /api/teams/{id}/knowledge/search` | Semantic search | member |
@@ -289,7 +289,7 @@ All routes are under `/api` except `/mcp`. "Auth" means a bearer JWT. The OpenAP
 
 Error contract: `422` for validation failures, `404` for unknown ids or paths, `400` for malformed ids, `401` for missing or invalid credentials, `403` for access violations and agent-token scope violations, `409` for a taken username.
 
-`GET /api/projects/{id}` (current `main`) returns `id`, `name`, `status`, `visibility`, `repository_reference`, `repo_url`, and for members `fix_records` (when `completed`), `error_message` (when `failed`), `rejection_reason` (when `rejected`), `report`, `activity`, and `transcript_path`. *(In progress: PR feat/project-results-api)* adds `paper_source_ref`, `analysis`, and `experiments[]` (each with `paper_metrics`, `config_found`, a `reproduced` flag taken from the Report, and its `runs`). A non-member reading a public Project gets `""`, `null`, and `[]` for those three.
+`GET /api/projects/{id}` returns `id`, `name`, `status`, `visibility`, `repository_reference`, `repo_url`, and for members `fix_records` (when `completed`), `error_message` (when `failed`), `rejection_reason` (when `rejected`), `report`, `activity`, and `transcript_path`. It also returns `paper_source_ref`, `analysis`, and `experiments[]` (each with `paper_metrics`, `config_found`, a `reproduced` flag taken from the Report, and its `runs`). A non-member reading a public Project gets `""`, `null`, and `[]` for those three.
 
 ## Data Models
 
@@ -333,7 +333,7 @@ type RunStatus = Literal["queued", "running", "succeeded", "failed"]
 - **Paper**: `source_ref`, `extracted_metadata`, `repository_reference_id`. **Repository_Reference**: `host_url`, `owner`, `name`.
 - **Analysis_Result**: `project_id`, `content` (JSONB). **Fix_Record**: `project_id`, `category`, `summary` (at most 500 characters), `created_at`.
 - **AgentSession**: `project_id`, `team_id`, `started_by_user_id`, `started_at`, `agent_metadata` (holds `mount_path`).
-- **Experiment**: `project_id`, `name`, `number`, `hyperparameters` (JSONB), `config_found`. *(In progress: PR feat/project-results-api adds `paper_metrics`, a JSONB map of metric name to the paper's number, default `{}`.)*
+- **Experiment**: `project_id`, `name`, `number`, `hyperparameters` (JSONB), `config_found`, `paper_metrics` (JSONB map of metric name to the paper's number, default `{}`).
 - **ExperimentRun**: `experiment_id`, `variant`, `status`, `metrics` (JSONB), `artifact_ref` (log file path), `run_spec` (JSONB, nullable), `created_at`, `finished_at`.
 - **Report**: `project_id` (unique), `reproduced`, `not_reproduced` (lists of Experiment ids), `repo_url`, `rejected_for_resources`, `rejection_reason`, `summary`, `created_at`.
 - **Knowledge_Base** (`team_id` unique), **KB_Node** (`knowledge_base_id`, `paper_id`, pgvector `embedding`), **KB_Edge** (`src_node_id`, `dst_node_id`, `relationship`, `weight`).

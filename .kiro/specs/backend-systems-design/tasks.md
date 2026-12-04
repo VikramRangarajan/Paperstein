@@ -353,7 +353,7 @@ These tasks describe what was built after the plan above, in merge order. PR num
   - Fork into an organization, one fork per repository, a branch per project, a reported repo URL,
     stale-schema detection, and recovery of interrupted projects and runs
   - _Requirements: 3, 6.8, 24_
-- [ ] 30. Project results API (PR `feat/project-results-api`, in progress)
+- [x] 30. Project results API (#95) and its UI (#96)
   - `Experiment.paper_metrics` and `declare_experiment(paper_metrics=...)`; project detail fields
     `paper_source_ref`, `analysis`, and `experiments[]` with runs and a `reproduced` flag;
     `GET /api/projects/{id}/transcript`

@@ -4,7 +4,7 @@
 
 This document specifies the backend of Paperstein, a hackathon-scale service that takes an academic paper (and/or its code repository), hands it to an autonomous coding agent, and gets back a cleaned-up repository plus a persisted Report. The agent reads the paper, finds or creates a repository, fixes the code, runs the paper's experiments, and decides for each one whether it reproduced. A paper that needs more compute than the deployment grants is rejected for resources instead of failing.
 
-**Status of this document.** The first version of this spec described a staged pipeline driven by the Backend (`analyzing → forking → fixing → verifying`) with the agent in a Docker container. The implementation took a simpler shape, and this version describes that shape. Requirements whose numbers survive keep their number; requirements that no longer hold are kept and marked "Superseded by ..." instead of being deleted. Items that are still in a pull request are marked "(in progress: PR ...)".
+**Status of this document.** The first version of this spec described a staged pipeline driven by the Backend (`analyzing → forking → fixing → verifying`) with the agent in a Docker container. The implementation took a simpler shape, and this version describes that shape. Requirements whose numbers survive keep their number; requirements that no longer hold are kept and marked "Superseded by ..." instead of being deleted.
 
 **How it works now.**
 
@@ -48,7 +48,7 @@ There is no project forking or reuse inside Paperstein: a Project has no source 
 - **Repository_Reference**: A persisted record of a source repository by host URL, owner, and name.
 - **Analysis_Result**: A persisted JSON document the Agent writes with `write_analysis`.
 - **Fix_Record**: A persisted record of one cleanup change the Agent reports with `record_fix`, with a category and a summary.
-- **Experiment**: A persisted paper-declared experiment for a Project: name, number, hyperparameters, and `config_found`. Created by `declare_experiment`. (In progress: PR feat/project-results-api adds `paper_metrics`, the numbers the paper reports.)
+- **Experiment**: A persisted paper-declared experiment for a Project: name, number, hyperparameters, `config_found`, and `paper_metrics` (the numbers the paper reports). Created by `declare_experiment`.
 - **ExperimentRun**: One execution of an Experiment: a variant (`baseline` for the acquired code, `fixed` for the cleaned code), a `metrics` map, a status (`queued`, `running`, `succeeded`, `failed`), a log file reference in `artifact_ref`, and an optional `run_spec`.
 - **RunSpec**: The workload the Agent supplies for a run: `setup` shell lines, `run` shell lines, and a `metrics_path`. The Agent never supplies resources.
 - **Resource_Envelope**: The server-owned compute grant per run: CPU count, memory (MB), and wall-clock seconds, read from `PAPERSTEIN_RUN_CPUS`, `PAPERSTEIN_RUN_MEMORY_MB`, and `PAPERSTEIN_RUN_WALLCLOCK_SECONDS`. The same numbers are written into the Agent's prompt.
@@ -223,7 +223,7 @@ Supersedes the original "opaque auth reference" requirement. A User no longer ha
 
 1. WHEN the Agent calls `declare_experiment` with a name, a number, and hyperparameters, THE Backend SHALL persist one Experiment for the authorized Project and return its id.
 2. THE Backend SHALL persist `config_found` from the call's argument, which defaults to `true`.
-3. (In progress: PR feat/project-results-api) WHEN the Agent calls `declare_experiment` with `paper_metrics` (a map of metric name to the number the paper reports), THE Backend SHALL persist it on the Experiment as `paper_metrics`. The argument is optional and defaults to an empty map.
+3. WHEN the Agent calls `declare_experiment` with `paper_metrics` (a map of metric name to the number the paper reports), THE Backend SHALL persist it on the Experiment as `paper_metrics`. The argument is optional and defaults to an empty map.
 
 ### Requirement 13: Run Baseline and Fixed Experiments with Metrics
 
@@ -370,8 +370,6 @@ Unchanged in intent. The implemented behavior:
 4. WHEN recovery fails any run or Project, THE Backend SHALL log a warning with the counts.
 
 ### Requirement 25: Return Project Results, Experiments, and the Transcript
-
-**(in progress: PR feat/project-results-api)** This requirement is not on `main` yet.
 
 **User Story:** As a team member, I want to see the paper, the analysis, and each experiment's runs with a reproduced flag, so that I can judge the result without reading the database.
 
