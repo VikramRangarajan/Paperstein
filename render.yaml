@@ -1,11 +1,7 @@
-# Render Blueprint: free Postgres + backend + frontend, browse mode (no agent).
-# New > Blueprint in the Render dashboard, point it at this repo, apply. See deploy/DEPLOY.md.
-databases:
-  - name: paperstein-db
-    plan: free
-    databaseName: paperstein
-    user: paperstein
-
+# Render Blueprint: backend + frontend on free web services, browse mode (no agent).
+# The database is Neon (free, no expiry), not Render's free Postgres, which is deleted after
+# 30 days. New > Blueprint in the Render dashboard, point it at this repo, apply. Render prompts
+# for DATABASE_URL and BACKEND_URL. See deploy/DEPLOY.md.
 services:
   - type: web
     name: paperstein-api
@@ -16,9 +12,8 @@ services:
     healthCheckPath: /api/health
     envVars:
       - key: DATABASE_URL
-        fromDatabase:
-          name: paperstein-db
-          property: connectionString
+        # The Neon connection string (postgresql://...?sslmode=require), pasted as is.
+        sync: false
       - key: JWT_SECRET
         generateValue: true
       - key: PAPERSTEIN_SIGNUP_ENABLED

@@ -3,32 +3,27 @@
 Two options: Render (no credit card, one blueprint) or Fly.io. Both run browse mode. The hosted
 site has no `kiro-cli`, so it is for browsing results: submitting a paper there fails with an error.
 
-## Option A: Render (simplest)
+## Option A: Render + Neon (no credit card)
 
-1. Render dashboard > New > Blueprint > pick this repository > Apply. `render.yaml` creates
-   the free Postgres, `paperstein-api`, and `paperstein` (the site). Render prompts for
-   `BACKEND_URL` on the site: enter the public URL of `paperstein-api` (for example
-   `https://paperstein-api.onrender.com`, shown on its dashboard page). Free web services cannot
-   receive private-network traffic, so the public URL is required. If you skip the prompt, set
-   `BACKEND_URL` later under the site's Environment tab and redeploy.
-2. Copy local data in (finished runs, knowledge base). Use the database's External URL from
-   the Render dashboard as `$DB_URL`:
+Neither service asks for a card. When Render's 750 free instance hours a month run out, free web
+services are suspended until the next month, so there is no surprise bill. Free services sleep
+after 15 minutes idle; the first request after that takes about a minute (the site wakes, then
+the API). The database is Neon, because Render's own free Postgres is deleted after 30 days.
 
-   ```bash
-   docker compose exec -T db pg_dump -U paperstein --no-owner --no-acl paperstein > /tmp/paperstein.sql
-   psql "$DB_URL" -c 'CREATE EXTENSION IF NOT EXISTS vector' && psql "$DB_URL" < /tmp/paperstein.sql
-   ```
-
-   Do this before the backend's first start, or drop its empty tables first
-   (`psql "$DB_URL" -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public'`).
-3. `psql "$DB_URL" -f deploy/sanitize.sql`: disables the seeded users (their password is
-   public) and prints the team ids.
-4. Create the judge account from the `paperstein-api` Shell tab, in the team that owns the
-   demo projects so its knowledge base is visible:
-   `python -m app.create_user --username judge --name "Kiroween judge" --team-id <team_id>`.
+1. Database: create a Neon project, copy its connection string
+   (`postgresql://...?sslmode=require`), and load the local data, as in Option B step 1 below
+   (`pg_dump`, `CREATE EXTENSION vector`, load, `sanitize.sql`).
+2. Render dashboard > New > Blueprint > pick this repository > Apply. `render.yaml` creates
+   `paperstein-api` and `paperstein` (the site) and prompts for two values:
+   - `DATABASE_URL` on `paperstein-api`: the Neon connection string, pasted as is.
+   - `BACKEND_URL` on `paperstein`: the public URL of `paperstein-api` (for example
+     `https://paperstein-api.onrender.com`, shown on its dashboard page). Free web services cannot
+     receive private-network traffic, so the public URL is required.
+   If you skip a prompt, set the value later under the service's Environment tab and redeploy.
+3. Judge account: if the local data already has a `judge` user, it comes across with its password.
+   Otherwise create one from the `paperstein-api` Shell tab, in the team that owns the demo
+   projects: `python -m app.create_user --username judge --name "Kiroween judge" --team-id <team_id>`.
    It prints the password once.
-
-Free Render services sleep after 15 minutes idle; the first request takes about a minute.
 
 ## Option B: Fly.io
 
@@ -37,6 +32,11 @@ agent (that needs `kiro-cli` and a cluster, see the README). Total hands-on time
 
 Prerequisites: `brew install flyctl && fly auth login`, and a free Postgres with pgvector
 (Neon or Supabase; both include the `vector` extension).
+
+Billing: without a card Fly gives $1 of credit that expires after 7 days. With a card the Free
+plan covers $5 of usage a month, but there is no hard stop: going over moves the organization to
+Pay As You Go and the whole month is billed at standard rates. The Free plan allows 3 machines in
+total and `fly deploy` creates 2 per app by default, so every deploy below passes `--ha=false`.
 
 ### 1. Database
 
@@ -62,7 +62,7 @@ IPv6-only) and keeps one machine running, because `.internal` traffic does not w
 fly launch --no-deploy --copy-config --config deploy/fly/backend.fly.toml --name <prefix>-api
 fly secrets set --config deploy/fly/backend.fly.toml \
   DATABASE_URL="$NEON_URL" JWT_SECRET="$(openssl rand -hex 32)"
-fly deploy . --config deploy/fly/backend.fly.toml
+fly deploy . --ha=false --config deploy/fly/backend.fly.toml
 ```
 
 ### 3. Frontend
@@ -71,7 +71,7 @@ Edit `BACKEND_URL` in `deploy/fly/frontend.fly.toml` to `http://<prefix>-api.int
 
 ```bash
 fly launch --no-deploy --copy-config --config deploy/fly/frontend.fly.toml --name <prefix>
-fly deploy . --config deploy/fly/frontend.fly.toml
+fly deploy . --ha=false --config deploy/fly/frontend.fly.toml
 ```
 
 The site is at `https://<prefix>.fly.dev`.
