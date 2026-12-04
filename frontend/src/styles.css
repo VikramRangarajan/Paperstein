@@ -574,3 +574,30 @@ button:disabled:hover {
 .list li .muted + .badge {
   margin-left: 0.2rem;
 }
+/* feed / project / team display */
+.actions.compact {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-left: auto;
+}
+.actions.compact select {
+  max-width: 10rem;
+}
+.submit-region {
+  margin-top: 2rem;
+}
+.member-row .member-name {
+  flex: 1 1 10rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.member-row {
+  gap: 0.75rem;
+}
+.paper-ref {
+  display: flex;
+  flex: 1 1 12rem;
+  flex-direction: column;
+  min-width: 0;
+}

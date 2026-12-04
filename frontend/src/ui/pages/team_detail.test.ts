@@ -30,6 +30,22 @@ describe("team detail page", () => {
     expect(buttons).toEqual([null, "Remove"]);
   });
 
+  test("titles the page with the team name", async () => {
+    stub();
+    const page = buildTeamDetailPage(signedInStore(), "t1", () => {});
+    await settle();
+    expect(page.querySelector("h1")?.textContent).toBe("Vision Lab");
+    expect(document.title).toBe("Vision Lab · Paperstein");
+    expect(page.textContent).toContain("You are a leader of this team.");
+  });
+
+  test("a plain member sees their role", async () => {
+    stub({ "GET /api/teams/t1": () => ({ status: 200, body: { ...TEAM, role: "member" } }) });
+    const page = buildTeamDetailPage(signedInStore(), "t1", () => {});
+    await settle();
+    expect(page.textContent).toContain("You are a member of this team.");
+  });
+
   test("links to the team's knowledge base", async () => {
     stub();
     const page = buildTeamDetailPage(signedInStore(), "t1", () => {});

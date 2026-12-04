@@ -27,6 +27,7 @@ const FULL: ProjectDetailResponse = {
   paper_source_ref: "arXiv:1607.01759",
   analysis: null,
   experiments: [],
+  can_manage: true,
 };
 
 const EXPERIMENT: Experiment = {
@@ -97,6 +98,66 @@ describe("project detail page", () => {
     expect(text).toContain("1 of 2 reproduced");
   });
 
+  test("names the page after the project and hides Manage for non-managers", async () => {
+    stub({ ...FULL, can_manage: false });
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {});
+    await settle();
+    expect(page.querySelector("h1")?.textContent).toBe("Attention");
+    expect(document.title).toBe("Attention · Paperstein");
+    expect(page.textContent).not.toContain("Manage");
+    expect(page.textContent).toContain("Public");
+    expect(page.querySelector(".page-head button")?.textContent).toBe("Reload");
+  });
+
+  test("shows the paper link with the remaining text muted, or a dash", async () => {
+    stub({ ...FULL, paper_source_ref: "Reproduce Table 1 of arXiv:1706.03762v2." });
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {});
+    await settle();
+    const paper = page.querySelector(".paper-ref") as HTMLElement;
+    expect(paper.querySelector("a")?.getAttribute("href")).toBe(
+      "https://arxiv.org/abs/1706.03762v2",
+    );
+    expect(paper.querySelector(".muted")?.textContent).toBe("Reproduce Table 1 of");
+
+    stub({ ...FULL, paper_source_ref: "see the appendix" });
+    const text = buildProjectDetailPage(signedInStore(), "p1", () => {});
+    await settle();
+    expect(text.querySelector(".paper-ref a")).toBeNull();
+    expect(text.querySelector(".paper-ref .muted")?.textContent).toBe("see the appendix");
+
+    stub({ ...FULL, paper_source_ref: "" });
+    const empty = buildProjectDetailPage(signedInStore(), "p1", () => {});
+    await settle();
+    expect(empty.querySelector(".paper-ref")).toBeNull();
+    expect(empty.textContent).toContain("Paper—");
+  });
+
+  test("hides the Paper column when the experiment has no paper metrics", async () => {
+    stub({
+      ...FULL,
+      experiments: [{ ...EXPERIMENT, paper_metrics: {} }],
+    });
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {});
+    await settle();
+    const heads = [...page.querySelectorAll(".experiment thead th")].map((h) => h.textContent);
+    expect(heads).toEqual(["Metric", "Baseline", "Fixed"]);
+    const first = page.querySelector(".experiment tbody tr") as HTMLElement;
+    expect(first.children).toHaveLength(3);
+  });
+
+  test("shows a Saved notice after saving changes", async () => {
+    stub(FULL, {
+      "PATCH /api/projects/p1": () => ({ status: 200, body: { id: "p1", name: "N" } }),
+    });
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {});
+    await settle();
+    submitFormOf(
+      [...page.querySelectorAll("button")].find((b) => b.textContent === "Save changes"),
+    );
+    await settle();
+    expect(page.querySelector(".status")?.textContent).toBe("Saved.");
+  });
+
   test("shows activity and transcript rows when present, omits them otherwise", async () => {
     stub({
       ...FULL,
@@ -110,7 +171,8 @@ describe("project detail page", () => {
     expect(text).toContain("Activity");
     expect(text).toContain("running baseline");
     expect(text).toContain("Transcript");
-    expect(text).toContain("transcripts/p1.md");
+    expect(text).not.toContain("transcripts/p1.md");
+    expect(page.querySelector("button")?.textContent).toBe("Reload");
 
     stub(FULL);
     const bare = buildProjectDetailPage(signedInStore(), "p1", () => {});
@@ -239,7 +301,9 @@ describe("project detail page", () => {
     stub({ ...FULL, paper_source_ref: "javascript:alert(1)", repo_url: null });
     const plain = buildProjectDetailPage(signedInStore(), "p1", () => {});
     await settle();
-    expect([...plain.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual([]);
+    expect([...plain.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual([
+      "https://github.com/a/b",
+    ]);
     expect(plain.textContent).toContain("javascript:alert(1)");
   });
 
@@ -303,7 +367,7 @@ describe("project detail page", () => {
     const text = page.textContent ?? "";
     expect(text).toContain("Reproduced");
     expect(text).toContain("Table 1");
-    expect(text).toContain("Nope, unknown");
+    expect(text).toContain("Nope, Experiment 2");
   });
 
   test("shows an empty results state", async () => {
@@ -322,9 +386,9 @@ describe("project detail page", () => {
     await settle();
     const analysis = page.querySelector(".analysis") as HTMLElement;
     expect([...analysis.querySelectorAll("h3")].map((h) => h.textContent)).toEqual([
-      "goal",
-      "steps",
-      "meta",
+      "Goal",
+      "Steps",
+      "Meta",
     ]);
     expect(analysis.querySelector("b")).toBeNull();
     expect(analysis.textContent).toContain("<b>x</b>");

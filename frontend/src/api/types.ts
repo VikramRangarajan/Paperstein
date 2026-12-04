@@ -100,6 +100,8 @@ export interface ProjectDetailResponse {
   analysis: Record<string, unknown> | null;
   // Always present, possibly empty.
   experiments: Experiment[];
+  // True only for the owning team's leader (who may edit/delete the project).
+  can_manage: boolean;
 }
 
 // GET /api/projects/{project_id}/transcript (403 non-member, 404 none)
@@ -119,6 +121,7 @@ export interface ProjectSummaryResponse {
 // GET /api/feed
 export interface FeedItemResponse {
   id: UUID;
+  name: string;
   status: ProjectStatus;
   kb_add_count: number;
 }

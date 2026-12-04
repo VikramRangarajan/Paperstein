@@ -9,7 +9,7 @@ import type { MemberResponse, TeamDetailResponse } from "../../api/types.ts";
 import { el, link } from "../dom.ts";
 import { buildForm, field, trimmed } from "../field.ts";
 import type { SessionStore } from "../session.ts";
-import { loadInto, runMutation } from "../view.ts";
+import { loadInto, runMutation, setTitle } from "../view.ts";
 
 interface TeamData {
   team: TeamDetailResponse;
@@ -46,8 +46,12 @@ function buildMembers(
       });
       controls.push(remove);
     }
-    return el("li", {}, [
-      el("span", {}, [member.name, " ", el("span", { class: "muted" }, [`@${member.username}`])]),
+    return el("li", { class: "member-row" }, [
+      el("span", { class: "member-name" }, [
+        member.name,
+        " ",
+        el("span", { class: "muted" }, [`@${member.username}`]),
+      ]),
       el("span", { class: "badge" }, [member.role]),
       ...controls,
     ]);
@@ -122,7 +126,8 @@ export function buildTeamDetailPage(
 ): HTMLElement {
   const token = session.accessToken;
   const region = el("div", {}, []);
-  const page = el("section", { class: "page" }, [el("h1", {}, ["Team"]), region]);
+  const heading = el("h1", {}, ["Team"]);
+  const page = el("section", { class: "page" }, [heading, region]);
 
   const load = async (): Promise<TeamData> => {
     const [team, members] = await Promise.all([
@@ -133,14 +138,18 @@ export function buildTeamDetailPage(
   };
 
   const render = (): void => {
-    void loadInto(region, load, (data) =>
-      el("div", {}, [
-        el("h2", {}, [`${data.team.name} — you are ${data.team.role}`]),
+    void loadInto(region, load, (data) => {
+      heading.textContent = data.team.name;
+      setTitle(data.team.name);
+      return el("div", {}, [
+        el("p", { class: "muted" }, [
+          `You are ${data.team.role === "leader" ? "a leader" : "a member"} of this team.`,
+        ]),
         el("p", {}, [link(`/teams/${teamId}/knowledge`, "Knowledge base")]),
         buildMembers(session, teamId, data.members, render),
         buildManage(session, data.team, render, () => navigate("/account")),
-      ]),
-    );
+      ]);
+    });
   };
   render();
   return page;

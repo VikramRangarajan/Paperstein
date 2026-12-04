@@ -30,6 +30,37 @@ describe("projects page", () => {
     expect(names).toEqual(["Attention", "ResNet"]);
   });
 
+  test("lists active projects first, then by name, and fetches once", async () => {
+    const { calls } = stub({
+      "GET /api/me/projects": () => ({
+        status: 200,
+        body: [
+          { id: "a", name: "Zeta", status: "running", team_id: "t-vis" },
+          { id: "b", name: "Beta", status: "completed", team_id: "ghost" },
+          { id: "c", name: "Alpha", status: "failed", team_id: "ghost" },
+          { id: "d", name: "Omega", status: "submitted", team_id: "t-vis" },
+        ],
+      }),
+    });
+    const page = buildProjectsPage(signedInStore());
+    await settle();
+    expect([...page.querySelectorAll(".list a")].map((a) => a.textContent)).toEqual([
+      "Omega",
+      "Zeta",
+      "Alpha",
+      "Beta",
+    ]);
+    const toggle = page.querySelector(".page-head button") as HTMLButtonElement;
+    toggle.dispatchEvent(new Event("click"));
+    await settle();
+    expect([...page.querySelectorAll(".group h3")].map((h) => h.textContent)).toEqual([
+      "Unknown team",
+      "Vision Lab",
+    ]);
+    expect(calls.filter(([url]) => url === "/api/me/projects")).toHaveLength(1);
+    expect(calls.filter(([url]) => url === "/api/me/teams")).toHaveLength(1);
+  });
+
   test("group-by-team toggles grouped rendering", async () => {
     stub();
     const page = buildProjectsPage(signedInStore());

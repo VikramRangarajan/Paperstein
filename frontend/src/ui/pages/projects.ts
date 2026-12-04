@@ -17,6 +17,13 @@ interface ProjectsData {
   teams: MembershipResponse[];
 }
 
+/** Submitted and running projects come first, then everything by name. */
+function sortProjects(projects: MyProjectResponse[]): MyProjectResponse[] {
+  const active = (p: MyProjectResponse): number =>
+    p.status === "submitted" || p.status === "running" ? 0 : 1;
+  return [...projects].sort((a, b) => active(a) - active(b) || a.name.localeCompare(b.name));
+}
+
 /** One project row linking to its detail page. */
 function projectRow(project: MyProjectResponse): HTMLElement {
   return el("li", {}, [link(`/projects/${project.id}`, project.name), statusBadge(project.status)]);
@@ -29,7 +36,7 @@ function renderFlat(projects: MyProjectResponse[]): Node {
       "No experiments on the slab yet. Submit a paper to raise one.",
     ]);
   }
-  return el("ul", { class: "list" }, projects.map(projectRow));
+  return el("ul", { class: "list" }, sortProjects(projects).map(projectRow));
 }
 
 /** Render projects grouped under their team's name. */
@@ -47,7 +54,11 @@ function renderGrouped(data: ProjectsData): Node {
     byTeam.set(project.team_id, bucket);
   }
   const groups = [...byTeam.entries()]
-    .map(([teamId, projects]) => ({ teamId, name: teamName.get(teamId) ?? teamId, projects }))
+    .map(([teamId, projects]) => ({
+      teamId,
+      name: teamName.get(teamId) ?? "Unknown team",
+      projects,
+    }))
     .sort((a, b) => a.name.localeCompare(b.name));
   return el(
     "div",
@@ -55,7 +66,7 @@ function renderGrouped(data: ProjectsData): Node {
     groups.map((group) =>
       el("div", { class: "group" }, [
         el("h3", {}, [link(`/teams/${group.teamId}`, group.name)]),
-        el("ul", { class: "list" }, group.projects.map(projectRow)),
+        el("ul", { class: "list" }, sortProjects(group.projects).map(projectRow)),
       ]),
     ),
   );
@@ -117,20 +128,30 @@ export function buildProjectsPage(
 ): HTMLElement {
   const token = session.accessToken;
   const listRegion = el("div", {}, []);
-  const submitRegion = el("div", {}, []);
+  const submitRegion = el("div", { class: "submit-region" }, []);
   let grouped = false;
 
+  let data: ProjectsData | undefined;
   const load = async (): Promise<ProjectsData> => {
     const [projects, teams] = await Promise.all([api.myProjects(token), api.myTeams(token)]);
-    return { projects, teams };
+    data = { projects, teams };
+    return data;
   };
+  const renderList = (value: ProjectsData): Node =>
+    grouped ? renderGrouped(value) : renderFlat(value.projects);
 
+  // One fetch fills both the list and the submit form.
   const refresh = (): void => {
-    void loadInto(listRegion, load, (data) =>
-      grouped ? renderGrouped(data) : renderFlat(data.projects),
-    );
-    void loadInto(submitRegion, load, (data) =>
-      buildSubmitForm(session, data.teams, (id) => navigate(`/projects/${id}`)),
+    void loadInto(
+      listRegion,
+      async () => {
+        const loaded = await load();
+        submitRegion.replaceChildren(
+          buildSubmitForm(session, loaded.teams, (id) => navigate(`/projects/${id}`)),
+        );
+        return loaded;
+      },
+      renderList,
     );
   };
 
@@ -138,10 +159,10 @@ export function buildProjectsPage(
   toggle.addEventListener("click", () => {
     grouped = !grouped;
     toggle.textContent = grouped ? "Show flat list" : "Group by team";
-    // Re-render only the list region from the already-chosen grouping.
-    void loadInto(listRegion, load, (data) =>
-      grouped ? renderGrouped(data) : renderFlat(data.projects),
-    );
+    // Re-render from the data already loaded; no new request.
+    if (data !== undefined) {
+      listRegion.replaceChildren(renderList(data));
+    }
   });
 
   const page = el("section", { class: "page" }, [

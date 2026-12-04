@@ -313,7 +313,8 @@ class ProjectDetailResponse(BaseModel):
     ``experiments`` (ordered by number then name) are results, readable by any
     reader of the Project. ``activity`` (the agent's current-activity line) and
     ``transcript_path`` (the live run transcript file) are team-private
-    operational fields: members only, ``None`` for a non-member.
+    operational fields: members only, ``None`` for a non-member. ``can_manage`` is
+    true exactly when the reader leads the owning Team, i.e. may PATCH/DELETE it.
     """
 
     id: UUID
@@ -331,6 +332,7 @@ class ProjectDetailResponse(BaseModel):
     paper_source_ref: str = ""
     analysis: dict[str, Any] | None = None
     experiments: list[ExperimentResponse] = Field(default_factory=list)
+    can_manage: bool = False
 
 
 class ProjectSummaryResponse(BaseModel):
@@ -520,7 +522,8 @@ async def get_project(
             Membership.team_id == project.team_id,
         )
     )
-    is_member = membership_result.scalars().first() is not None
+    membership = membership_result.scalars().first()
+    is_member = membership is not None
     if project.visibility == "private" and not is_member:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -555,6 +558,7 @@ async def get_project(
         paper_source_ref=paper_source_ref,
         analysis=analysis,
         experiments=experiments,
+        can_manage=membership is not None and membership.role == "leader",
     )
 
 

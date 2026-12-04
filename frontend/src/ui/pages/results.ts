@@ -5,7 +5,7 @@
 
 import type { Experiment, ExperimentRun, RunVariant } from "../../api/types.ts";
 import { el } from "../dom.ts";
-import { formatNumber } from "../format.ts";
+import { formatNumber, humanise } from "../format.ts";
 
 /** The most recent run of `variant`, or undefined (runs are oldest first). */
 function latestRun(runs: ExperimentRun[], variant: RunVariant): ExperimentRun | undefined {
@@ -32,7 +32,7 @@ function runCell(experiment: Experiment, variant: RunVariant, metric: string): H
   return cell;
 }
 
-/** Union of metric names across the paper's and every run's metrics. */
+/** The paper's metric names first, then any other metric present in the runs. */
 function metricNames(experiment: Experiment): string[] {
   const names = new Set(Object.keys(experiment.paper_metrics));
   for (const run of experiment.runs) {
@@ -53,20 +53,27 @@ function reproducedBadge(reproduced: boolean | null): HTMLElement {
     : el("span", { class: "badge not-reproduced" }, ["not reproduced · flatlined"]);
 }
 
-/** Metrics table: rows are metrics; columns are Paper, Baseline, Fixed. */
+/**
+ * Metrics table: rows are metrics; columns are Paper, Baseline, Fixed. The Paper
+ * column is hidden when the experiment has no paper metrics.
+ */
 function metricsTable(experiment: Experiment): HTMLElement {
+  const hasPaper = Object.keys(experiment.paper_metrics).length > 0;
   const rows = metricNames(experiment).map((name) =>
     el("tr", {}, [
       el("th", {}, [name]),
-      metricCell(experiment.paper_metrics[name]),
+      ...(hasPaper ? [metricCell(experiment.paper_metrics[name])] : []),
       runCell(experiment, "baseline", name),
       runCell(experiment, "fixed", name),
     ]),
   );
+  const labels = hasPaper
+    ? ["Metric", "Paper", "Baseline", "Fixed"]
+    : ["Metric", "Baseline", "Fixed"];
   const head = el(
     "tr",
     {},
-    ["Metric", "Paper", "Baseline", "Fixed"].map((label) => el("th", {}, [label])),
+    labels.map((label) => el("th", {}, [label])),
   );
   return el("table", { class: "metrics" }, [el("thead", {}, [head]), el("tbody", {}, rows)]);
 }
@@ -128,7 +135,7 @@ export function renderValue(value: unknown): HTMLElement {
 /** The Analysis section: top-level keys as headings. */
 export function renderAnalysis(analysis: Record<string, unknown>): HTMLElement {
   const blocks = Object.entries(analysis).flatMap(([key, value]) => [
-    el("h3", {}, [key]),
+    el("h3", {}, [humanise(key)]),
     renderValue(value),
   ]);
   return el("section", { class: "card analysis" }, [el("h2", {}, ["Analysis"]), ...blocks]);

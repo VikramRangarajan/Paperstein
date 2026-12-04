@@ -43,12 +43,19 @@ def anyio_backend() -> str:
 class _FakeRow:
     """A stand-in for a SQLAlchemy ``Row`` the feed query yields.
 
-    Exposes the ``id``, ``status``, and ``kb_add_count`` attributes the route
+    Exposes the ``id``, ``name``, ``status``, and ``kb_add_count`` attributes the route
     reads off each result row.
     """
 
-    def __init__(self, id: UUID, status: str, kb_add_count: int) -> None:  # noqa: A002
+    def __init__(
+        self,
+        id: UUID,  # noqa: A002
+        status: str,
+        kb_add_count: int,
+        name: str = "demo",
+    ) -> None:
         self.id = id
+        self.name = name
         self.status = status
         self.kb_add_count = kb_add_count
 
@@ -134,6 +141,13 @@ async def test_feed_returns_public_projects_in_rank_order() -> None:
 
 
 @pytest.mark.anyio
+async def test_feed_items_carry_the_project_name() -> None:
+    response = await _get_feed([_FakeRow(uuid4(), "completed", 1, name="fastText")])
+
+    assert [item["name"] for item in response.json()] == ["fastText"]
+
+
+@pytest.mark.anyio
 async def test_feed_tiebreaks_equal_counts_by_recency() -> None:
     # Both projects share kb_add_count 2; the route must preserve the SQL's
     # created_at-descending tiebreaker, i.e. the more recently created first.
@@ -168,7 +182,7 @@ async def test_feed_query_names_the_count_column() -> None:
         app.dependency_overrides.clear()
 
     (statement,) = session.statements
-    assert list(statement.selected_columns.keys()) == ["id", "status", "kb_add_count"]
+    assert list(statement.selected_columns.keys()) == ["id", "name", "status", "kb_add_count"]
 
 
 @pytest.mark.anyio

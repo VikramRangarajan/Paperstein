@@ -120,7 +120,7 @@ describe("renderRoute (signed in)", () => {
     const root = document.createElement("div");
     renderRoute(root, signedInStore(), routerAt("/projects/p1"));
     await settle();
-    expect(root.querySelector(".page h1")?.textContent).toBe("Project");
+    expect(root.querySelector(".page h1")?.textContent).toBe("P");
   });
 
   test("renders the account page on /account", async () => {
@@ -139,7 +139,7 @@ describe("renderRoute (signed in)", () => {
     const root = document.createElement("div");
     renderRoute(root, signedInStore(), routerAt("/teams/t1"));
     await settle();
-    expect(root.querySelector(".page h1")?.textContent).toBe("Team");
+    expect(root.querySelector(".page h1")?.textContent).toBe("T");
   });
 
   test("renders the knowledge base on /teams/:id/knowledge", () => {

@@ -45,12 +45,13 @@ router = APIRouter(tags=["feed"])
 class FeedItemResponse(BaseModel):
     """One entry in the Home_Feed (Req 20.1, 20.2).
 
-    ``id`` and ``status`` identify the public Project, and ``kb_add_count`` is
+    ``id``, ``name`` and ``status`` identify the public Project, and ``kb_add_count`` is
     the number of distinct Teams that have added its Paper to their
     Knowledge_Base — the value the feed is ranked by.
     """
 
     id: UUID
+    name: str
     status: ProjectStatus
     kb_add_count: int
 
@@ -76,15 +77,15 @@ async def get_feed(
     # Labelled so each result row exposes it as ``row.kb_add_count``.
     kb_add_count = func.count(func.distinct(Knowledge_Base.team_id)).label("kb_add_count")
     statement = (
-        select(Project.id, Project.status, kb_add_count)
+        select(Project.id, Project.name, Project.status, kb_add_count)
         .outerjoin(KB_Node, col(KB_Node.paper_id) == Project.paper_id)
         .outerjoin(Knowledge_Base, col(Knowledge_Base.id) == KB_Node.knowledge_base_id)
         .where(Project.visibility == "public")
-        .group_by(col(Project.id), col(Project.status), col(Project.created_at))
+        .group_by(col(Project.id), col(Project.name), col(Project.status), col(Project.created_at))
         .order_by(kb_add_count.desc(), col(Project.created_at).desc(), col(Project.id))
     )
     result = await session.execute(statement)
     return [
-        FeedItemResponse(id=row.id, status=row.status, kb_add_count=row.kb_add_count)
+        FeedItemResponse(id=row.id, name=row.name, status=row.status, kb_add_count=row.kb_add_count)
         for row in result.all()
     ]
