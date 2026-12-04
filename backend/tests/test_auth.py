@@ -96,9 +96,70 @@ async def _post(path: str, session: _FakeSession, json: object) -> httpx2.Respon
 
 # --- POST /api/users (sign-up) --------------------------------------------
 
+_SIGNUP_BODY = {"name": "Ada", "username": "ada", "password": "s3cretpw!"}
+_DISABLED = "Account creation is disabled during the Kiroween judging period."
+
+
+@pytest.fixture
+def signup_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PAPERSTEIN_SIGNUP_ENABLED", "true")
+
 
 @pytest.mark.anyio
-async def test_sign_up_creates_a_user_and_returns_its_identity() -> None:
+async def test_sign_up_is_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PAPERSTEIN_SIGNUP_ENABLED", raising=False)
+    store = _Store()
+
+    response = await _post("/api/users", _FakeSession(store), _SIGNUP_BODY)
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == _DISABLED
+    assert store.users == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("value", ["1", "true", "TRUE", "Yes", " yes "])
+async def test_sign_up_is_enabled_by_truthy_values(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("PAPERSTEIN_SIGNUP_ENABLED", value)
+    store = _Store()
+
+    response = await _post("/api/users", _FakeSession(store), _SIGNUP_BODY)
+
+    assert response.status_code == 201
+    assert len(store.users) == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("value", ["", "0", "false", "no", "on", "enabled", "2"])
+async def test_sign_up_stays_disabled_for_unknown_values(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("PAPERSTEIN_SIGNUP_ENABLED", value)
+    store = _Store()
+
+    response = await _post("/api/users", _FakeSession(store), _SIGNUP_BODY)
+
+    assert response.status_code == 403
+    assert store.users == []
+
+
+@pytest.mark.anyio
+async def test_login_works_while_sign_up_is_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PAPERSTEIN_SIGNUP_ENABLED", raising=False)
+    store = _Store()
+    store.users.append(User(name="Ada", username="ada", password_hash=hash_password("s3cretpw!")))
+
+    response = await _post(
+        "/api/sessions", _FakeSession(store), {"username": "ada", "password": "s3cretpw!"}
+    )
+
+    assert response.status_code == 200
+
+
+@pytest.mark.anyio
+async def test_sign_up_creates_a_user_and_returns_its_identity(signup_enabled: None) -> None:
     store = _Store()
     session = _FakeSession(store)
 
@@ -119,7 +180,7 @@ async def test_sign_up_creates_a_user_and_returns_its_identity() -> None:
 
 
 @pytest.mark.anyio
-async def test_sign_up_rejects_a_taken_username() -> None:
+async def test_sign_up_rejects_a_taken_username(signup_enabled: None) -> None:
     store = _Store()
     store.users.append(User(name="Existing", username="ada", password_hash=hash_password("x")))
     session = _FakeSession(store)
@@ -136,7 +197,7 @@ async def test_sign_up_rejects_a_taken_username() -> None:
 
 
 @pytest.mark.anyio
-async def test_sign_up_handles_the_unique_constraint_race() -> None:
+async def test_sign_up_handles_the_unique_constraint_race(signup_enabled: None) -> None:
     # The pre-check passes but commit loses the race and hits the DB unique
     # constraint; the route must translate that to a clean 409 and roll back.
     store = _Store()
@@ -153,7 +214,7 @@ async def test_sign_up_handles_the_unique_constraint_race() -> None:
 
 
 @pytest.mark.anyio
-async def test_sign_up_rejects_a_short_password() -> None:
+async def test_sign_up_rejects_a_short_password(signup_enabled: None) -> None:
     store = _Store()
     session = _FakeSession(store)
 
