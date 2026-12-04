@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import type { Experiment, ProjectDetailResponse, ProjectStatus } from "../../api/types.ts";
-import { settle, signedInStore, stubRoutes, submitFormOf } from "../test_support.ts";
+import {
+  type StubReply,
+  settle,
+  signedInStore,
+  stubRoutes,
+  submitFormOf,
+} from "../test_support.ts";
 import { buildProjectDetailPage } from "./project_detail.ts";
 
 const FULL: ProjectDetailResponse = {
@@ -480,5 +486,63 @@ describe("project detail page", () => {
       ?.dispatchEvent(new Event("click"));
     await settle();
     expect(page.textContent).toContain("unreachable");
+  });
+});
+
+describe("project detail auto-refresh", () => {
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const running: ProjectDetailResponse = { ...FULL, status: "running", report: null };
+
+  function sequence(replies: Array<{ status: number; body: unknown }>) {
+    let i = 0;
+    return stubRoutes({
+      "GET /api/projects/p1": () => replies[Math.min(i++, replies.length - 1)] as StubReply,
+    });
+  }
+
+  test("a running project refreshes in place until it finishes", async () => {
+    const { calls } = sequence([
+      { status: 200, body: running },
+      { status: 500, body: { detail: "blip" } },
+      { status: 200, body: running },
+      { status: 200, body: FULL },
+    ]);
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {}, 2);
+    document.body.append(page);
+    for (let i = 0; i < 100 && calls.length < 4; i += 1) {
+      await wait(5);
+    }
+    await settle();
+    expect(page.querySelector(".badge")?.textContent).toContain("completed");
+    const fetched = calls.length;
+    await wait(20);
+    expect(calls.length).toBe(fetched);
+    page.remove();
+  });
+
+  test("stops when the page is gone, and waits while a form has focus", async () => {
+    const { calls } = sequence([{ status: 200, body: running }]);
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {}, 15);
+    document.body.append(page);
+    await settle();
+    page.querySelector<HTMLInputElement>("input")?.focus();
+    await wait(40);
+    expect(calls.length).toBe(1);
+    page.remove();
+    await wait(40);
+    expect(calls.length).toBe(1);
+  });
+
+  test("a manual reload replaces the old refresh chain", async () => {
+    const { calls } = sequence([{ status: 200, body: running }]);
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {}, 100);
+    document.body.append(page);
+    await settle();
+    page.querySelector<HTMLButtonElement>(".page-head button")?.click();
+    await settle();
+    await wait(150);
+    page.remove();
+    // One load, one reload, one tick from the reload's chain; the first chain stopped.
+    expect(calls.length).toBe(3);
   });
 });
