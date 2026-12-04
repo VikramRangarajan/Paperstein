@@ -343,6 +343,8 @@ type RunStatus = Literal["queued", "running", "succeeded", "failed"]
 
 The Knowledge Base is a low-priority feature kept thin. Embeddings live in pgvector on `KB_Node.embedding`; relationships live in `KB_Edge`. `EmbeddingService` and `EdgeBuilder` are Protocols, and startup registers a network-free hashing embedder and a semantic edge builder. A Project's Paper is added to its Team's Knowledge Base when the Project is created. `LLM_API_KEY` is read only by an embedding provider that needs it.
 
+A Knowledge Base holds one KB_Node per paper: `add_paper_to_kb` reuses the existing node when a Paper with the same normalized `source_ref` (strip + casefold) is already in the KB, so resubmitting a paper creates a Project but no new node, and a manual duplicate add returns the existing node with `edge_count` 0. `kb_add_count` still counts distinct teams. Duplicates that predate this rule are left in place. `write_analysis` stores the analysis `title` into `Paper.extracted_metadata["title"]` when none is set.
+
 `GET /api/teams/{id}/knowledge` returns the graph (`KnowledgeGraphResponse`). `title` is `Paper.extracted_metadata["title"]` when a non-empty string, else null. `project_id` prefers a Project of the requesting Team for the Paper, then a public Project of another Team, else null. Nodes sort case-insensitively by title or `source_ref`. Queries use equality filters only (one per Paper and Paper's Projects).
 
 ## Correctness Properties

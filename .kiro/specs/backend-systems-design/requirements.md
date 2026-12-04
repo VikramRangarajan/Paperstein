@@ -306,6 +306,8 @@ Unchanged in intent. The implemented behavior:
 3. WHEN a member calls `POST /api/teams/{team_id}/knowledge/papers` with a paper source, THE Backend SHALL add the Paper as a KB_Node.
 4. WHEN a member calls the same route with a `public_project_id`, THE Backend SHALL add that public Project's Paper as a KB_Node.
 5. WHEN a Paper is added, THE Backend SHALL compute KB_Edges against existing nodes through the EdgeBuilder and persist them.
+5a. WHEN a Paper is added to a Knowledge_Base that already holds a KB_Node for a Paper with the same normalized `source_ref` (stripped, case-folded), THE Backend SHALL NOT create another KB_Node and SHALL return the existing node.
+5b. WHEN the Agent calls `write_analysis` with a non-empty string `title` (or `paper_title`) in `content`, THE Backend SHALL store it as the Project's Paper `extracted_metadata["title"]` unless the Paper already has a non-empty title.
 6. WHEN a member calls `POST /api/teams/{team_id}/knowledge/search`, THE Backend SHALL return KB_Nodes ranked by semantic relevance.
 7. IF the acting User is not a member of the Team, THEN THE Backend SHALL return `403` on all Knowledge Base routes.
 8. WHEN a member calls `GET /api/teams/{team_id}/knowledge`, THE Backend SHALL return `{nodes, edges}` for the Team's Knowledge_Base only, or empty lists when it has no KB_Nodes.

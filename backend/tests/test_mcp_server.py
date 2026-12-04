@@ -434,6 +434,41 @@ async def test_write_analysis_persists_content(store: Store) -> None:
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ({"title": "  Bag of Tricks "}, "Bag of Tricks"),
+        ({"paper_title": "Other"}, "Other"),
+        ({"title": "  ", "paper_title": "Fallback"}, "Fallback"),
+        ({"title": 3}, None),
+        ({}, None),
+    ],
+)
+async def test_write_analysis_stores_paper_title(
+    store: Store, content: dict[str, object], expected: str | None
+) -> None:
+    project = _seed_project(store)
+    await write_analysis(agent_token=_TOKEN, project_id=project.id, content=content)
+    assert store.papers[project.paper_id].extracted_metadata.get("title") == expected
+
+
+@pytest.mark.anyio
+async def test_write_analysis_keeps_existing_title(store: Store) -> None:
+    project = _seed_project(store)
+    store.papers[project.paper_id].extracted_metadata = {"title": "Original", "x": 1}
+    await write_analysis(agent_token=_TOKEN, project_id=project.id, content={"title": "New"})
+    assert store.papers[project.paper_id].extracted_metadata == {"title": "Original", "x": 1}
+
+
+@pytest.mark.anyio
+async def test_write_analysis_fills_blank_title_and_keeps_other_metadata(store: Store) -> None:
+    project = _seed_project(store)
+    store.papers[project.paper_id].extracted_metadata = {"title": "", "x": 1}
+    await write_analysis(agent_token=_TOKEN, project_id=project.id, content={"title": "New"})
+    assert store.papers[project.paper_id].extracted_metadata == {"title": "New", "x": 1}
+
+
+@pytest.mark.anyio
 async def test_write_analysis_wrong_token_raises(store: Store) -> None:
     project = _seed_project(store)
     with pytest.raises(ToolError, match="Agent token does not match the project"):

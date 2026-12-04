@@ -88,7 +88,8 @@ describe("knowledge page", () => {
     ]);
     expect(fake.rendered[0].edges).toHaveLength(2);
     const rows = [...page.querySelectorAll(".kb-papers button")].map((b) => b.textContent);
-    expect(rows[0]).toBe("Bag of Tricksauthor 1 · keyword 0 · semantic 1");
+    expect(rows[0]).toBe("Bag of Tricks1 shared author · 1 similar content");
+    expect(rows[2]).toBe("LonelyNo related papers");
     expect(page.querySelector(".kb-legend")?.textContent).toContain("Similar content");
     expect(page.textContent).toContain("Select a paper to see its details.");
     expect(page.textContent).not.toContain("n1");
