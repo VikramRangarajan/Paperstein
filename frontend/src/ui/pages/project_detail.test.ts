@@ -383,7 +383,7 @@ describe("project detail page", () => {
     reply = { status: 404, body: { detail: "none" } };
     show?.dispatchEvent(new Event("click"));
     await settle();
-    expect(page.textContent).toContain("Error 404");
+    expect(page.textContent).toContain("doesn't exist");
     reply = { status: 200, body: { path: "t.md", content: "x", truncated: false } };
     show?.dispatchEvent(new Event("click"));
     await settle();
@@ -399,6 +399,6 @@ describe("project detail page", () => {
       .find((b) => b.textContent === "Show transcript")
       ?.dispatchEvent(new Event("click"));
     await settle();
-    expect(page.textContent).toContain("offline");
+    expect(page.textContent).toContain("unreachable");
   });
 });

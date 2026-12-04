@@ -1,11 +1,40 @@
 import { describe, expect, test } from "bun:test";
 import { ApiError } from "../api/client.ts";
 import { el } from "./dom.ts";
-import { errorMessage, loadInto, runMutation, showError, showStatus } from "./view.ts";
+import {
+  errorMessage,
+  loadInto,
+  runMutation,
+  setTitle,
+  showError,
+  showStatus,
+  UNREACHABLE_MESSAGE,
+} from "./view.ts";
 
 describe("errorMessage", () => {
-  test("formats an ApiError with status and detail", () => {
-    expect(errorMessage(new ApiError(403, "nope"))).toBe("Error 403: nope");
+  test("maps network failures and 5xx to the unreachable message", () => {
+    expect(errorMessage(new ApiError(0, "x"))).toBe(UNREACHABLE_MESSAGE);
+    expect(errorMessage(new ApiError(502, "<html>"))).toBe(UNREACHABLE_MESSAGE);
+  });
+  test("maps 403 to the access message", () => {
+    expect(errorMessage(new ApiError(403, "nope"))).toBe("You don't have access to this.");
+  });
+  test("maps 404 and a malformed-id 400 to the not-found message", () => {
+    expect(errorMessage(new ApiError(404, "gone"))).toBe("That page doesn't exist.");
+    expect(errorMessage(new ApiError(400, "Malformed project identifier"))).toBe(
+      "That page doesn't exist.",
+    );
+  });
+  test("joins pydantic messages for a 422 without a status prefix", () => {
+    const detail = [{ msg: "too short" }, { msg: "bad value" }];
+    expect(errorMessage(new ApiError(422, detail))).toBe("too short; bad value");
+  });
+  test("uses the server detail for other errors", () => {
+    expect(errorMessage(new ApiError(400, "Name taken"))).toBe("Name taken");
+    expect(errorMessage(new ApiError(401, "Invalid credentials"))).toBe("Invalid credentials");
+  });
+  test("falls back to a generic line when there is no detail", () => {
+    expect(errorMessage(new ApiError(409, undefined))).toBe("Something went wrong.");
   });
   test("returns a plain Error's message", () => {
     expect(errorMessage(new Error("boom"))).toBe("boom");
@@ -20,11 +49,22 @@ describe("showError / showStatus", () => {
     const c = el("div");
     showError(c, new Error("bad"));
     expect(c.querySelector(".error")?.textContent).toBe("bad");
+    expect(c.querySelector(".error")?.getAttribute("role")).toBe("alert");
   });
   test("showStatus appends a .status line", () => {
     const c = el("div");
     showStatus(c, "working");
     expect(c.querySelector(".status")?.textContent).toBe("working");
+    expect(c.querySelector(".status")?.getAttribute("aria-live")).toBe("polite");
+  });
+});
+
+describe("setTitle", () => {
+  test("appends the app name, or resets to it", () => {
+    setTitle("Projects");
+    expect(document.title).toBe("Projects · Paperstein");
+    setTitle();
+    expect(document.title).toBe("Paperstein");
   });
 });
 
@@ -47,7 +87,7 @@ describe("loadInto", () => {
       () => Promise.reject(new ApiError(500, "down")),
       () => el("p", {}, ["unused"]),
     );
-    expect(region.querySelector(".error")?.textContent).toBe("Error 500: down");
+    expect(region.querySelector(".error")?.textContent).toBe(UNREACHABLE_MESSAGE);
   });
 });
 

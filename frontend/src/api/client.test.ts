@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { ApiError, api, describeDetail, request } from "./client.ts";
+import { ApiError, api, describeDetail, request, setUnauthorizedHandler } from "./client.ts";
 
 /** Install a fake `fetch` that records its call and returns a canned response. */
 function stubFetch(status: number, body: unknown): { calls: Array<[string, RequestInit]> } {
@@ -103,6 +103,56 @@ describe("request", () => {
       expect(error).toBeInstanceOf(ApiError);
       expect((error as ApiError).detail).toEqual({ oops: true });
     }
+  });
+});
+
+describe("request resilience", () => {
+  afterEach(() => setUnauthorizedHandler(null));
+
+  function stubText(status: number, text: string) {
+    globalThis.fetch = mock(() =>
+      Promise.resolve(new Response(text, { status })),
+    ) as unknown as typeof fetch;
+  }
+
+  test("a network failure becomes an ApiError with status 0", async () => {
+    globalThis.fetch = mock(() => Promise.reject(new TypeError("Failed to fetch"))) as never;
+    expect(request("/health")).rejects.toMatchObject({ status: 0 });
+  });
+
+  test("a non-JSON error body yields an ApiError without a parse error", async () => {
+    stubText(502, "<html>Bad Gateway</html>");
+    expect(request("/health")).rejects.toMatchObject({ status: 502, detail: undefined });
+  });
+
+  test("a non-JSON success body is reported as a 502", async () => {
+    stubText(200, "<html>oops</html>");
+    expect(request("/health")).rejects.toMatchObject({ status: 502 });
+  });
+
+  test("401 on an authenticated request calls the unauthorized handler", async () => {
+    let calls = 0;
+    setUnauthorizedHandler(() => {
+      calls += 1;
+    });
+    stubFetch(401, { detail: "Not authenticated" });
+    await request("/me", { token: "jwt" }).catch(() => undefined);
+    expect(calls).toBe(1);
+  });
+
+  test("401 without a token (bad login) does not call the handler", async () => {
+    let calls = 0;
+    setUnauthorizedHandler(() => {
+      calls += 1;
+    });
+    stubFetch(401, { detail: "Invalid credentials" });
+    await request("/sessions", { method: "POST", body: {} }).catch(() => undefined);
+    expect(calls).toBe(0);
+  });
+
+  test("401 with a token still throws when no handler is set", async () => {
+    stubFetch(401, { detail: "x" });
+    expect(request("/me", { token: "jwt" })).rejects.toMatchObject({ status: 401 });
   });
 });
 

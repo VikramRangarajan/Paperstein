@@ -29,6 +29,18 @@ describe("buildShell", () => {
     expect(onHome.querySelector('a[href="/"]')?.classList.contains("active")).toBe(true);
   });
 
+  test("team pages highlight Account", () => {
+    const shell = buildShell(USER, "/teams/t1/knowledge", document.createElement("div"), () => {});
+    const active = shell.querySelector("a.active");
+    expect(active?.getAttribute("href")).toBe("/account");
+    expect(active?.getAttribute("aria-current")).toBe("page");
+  });
+
+  test("a sibling path prefix does not highlight Projects", () => {
+    const shell = buildShell(USER, "/projectsx", document.createElement("div"), () => {});
+    expect(shell.querySelector("a.active")).toBeNull();
+  });
+
   test("the log-out button invokes the callback", () => {
     let signedOut = false;
     const shell = buildShell(USER, "/", document.createElement("div"), () => {

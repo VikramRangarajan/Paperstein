@@ -7,13 +7,33 @@
  * markup.
  */
 
-import { ApiError, describeDetail } from "../api/client.ts";
+import { ApiError, describeDetail, NETWORK_ERROR_STATUS } from "../api/client.ts";
 import { clear, el } from "./dom.ts";
 
-/** Turn any thrown value into a single-line message for display. */
+/** Friendly copy for each failure class. */
+export const UNREACHABLE_MESSAGE = "The lab is unreachable right now. Try again in a moment.";
+export const FORBIDDEN_MESSAGE = "You don't have access to this.";
+export const NOT_FOUND_MESSAGE = "That page doesn't exist.";
+
+/** Set the document title to `<title> · Paperstein` (or just the app name). */
+export function setTitle(title?: string): void {
+  document.title = title ? `${title} · Paperstein` : "Paperstein";
+}
+
+/** Turn any thrown value into a single-line, user-friendly message. */
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) {
-    return `Error ${error.status}: ${describeDetail(error.detail)}`;
+    const { status, detail } = error;
+    if (status === NETWORK_ERROR_STATUS || status >= 500) {
+      return UNREACHABLE_MESSAGE;
+    }
+    if (status === 403) {
+      return FORBIDDEN_MESSAGE;
+    }
+    if (status === 404 || (status === 400 && /malformed/i.test(describeDetail(detail)))) {
+      return NOT_FOUND_MESSAGE;
+    }
+    return detail === undefined ? "Something went wrong." : describeDetail(detail);
   }
   if (error instanceof Error) {
     return error.message;
@@ -21,14 +41,14 @@ export function errorMessage(error: unknown): string {
   return String(error);
 }
 
-/** Render an error line into `container`. */
+/** Render an error line into `container` (announced to screen readers). */
 export function showError(container: HTMLElement, error: unknown): void {
-  container.append(el("p", { class: "error" }, [errorMessage(error)]));
+  container.append(el("p", { class: "error", role: "alert" }, [errorMessage(error)]));
 }
 
-/** Render a transient status line into `container`. */
+/** Render a transient status line into `container` (polite live region). */
 export function showStatus(container: HTMLElement, message: string): void {
-  container.append(el("p", { class: "status" }, [message]));
+  container.append(el("p", { class: "status", "aria-live": "polite" }, [message]));
 }
 
 /**

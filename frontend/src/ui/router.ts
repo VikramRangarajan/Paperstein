@@ -44,11 +44,17 @@ function compile(pattern: string): (path: string) => Record<string, string> | nu
       return null;
     }
     const params: Record<string, string> = {};
+    let ok = true;
     names.forEach((name, index) => {
       // decodeURIComponent so a param is the real value, not percent-encoded.
-      params[name] = decodeURIComponent(match[index + 1]);
+      try {
+        params[name] = decodeURIComponent(match[index + 1]);
+      } catch {
+        // Malformed percent-escape (e.g. "%E0%A4%A"): treat as no match.
+        ok = false;
+      }
     });
-    return params;
+    return ok ? params : null;
   };
 }
 
@@ -80,6 +86,15 @@ export class Router {
   /** The current in-app path (tracked internally, seeded from the URL). */
   currentPath(): string {
     return this.path;
+  }
+
+  /** Swap the current path in place (no new history entry); notify unless `notify` is false. */
+  replace(path: string, notify = true): void {
+    this.path = path;
+    globalThis.history.replaceState({}, "", path);
+    if (notify) {
+      this.listener?.();
+    }
   }
 
   /** Push a new path (no reload) and notify the listener, unless unchanged. */
@@ -134,7 +149,7 @@ export class Router {
       return;
     }
     const href = anchor.getAttribute("href");
-    if (href === null || !href.startsWith("/")) {
+    if (href === null || !href.startsWith("/") || href.startsWith("//")) {
       return;
     }
     event.preventDefault();

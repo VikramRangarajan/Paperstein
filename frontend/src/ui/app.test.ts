@@ -169,6 +169,193 @@ describe("renderRoute (signed in)", () => {
   });
 });
 
+describe("session restore screens", () => {
+  function storedStore(): SessionStore {
+    const storage = new FakeStorage();
+    storage.setItem("paperstein.token", "jwt-persisted");
+    return new Store(storage);
+  }
+
+  test("shows Loading… (not the login form) while /me is in flight", async () => {
+    stubRoutes({});
+    const store = storedStore();
+    const root = document.createElement("div");
+    renderRoute(root, store, routerAt("/projects"));
+    expect(root.querySelector("[aria-live]")?.textContent).toBe("Loading…");
+    expect(root.querySelector("input")).toBeNull();
+    expect(document.title).toBe("Loading · Paperstein");
+  });
+
+  test("a network failure keeps the token and offers retry and log out", async () => {
+    globalThis.fetch = (() => Promise.reject(new TypeError("offline"))) as unknown as typeof fetch;
+    const store = storedStore();
+    const root = document.createElement("div");
+    await mountApp(root, store, routerAt("/"));
+    expect(store.accessToken).toBe("jwt-persisted");
+    expect(root.querySelector(".error")?.textContent).toContain("unreachable");
+    expect(document.title).toBe("Paperstein");
+
+    stubCommon();
+    const [retry, logOut] = [...root.querySelectorAll("button")];
+    retry?.dispatchEvent(new Event("click"));
+    await settle();
+    expect(root.querySelector(".layout")).not.toBeNull();
+    expect(logOut).toBeDefined();
+  });
+
+  test("log out from the failure screen clears the token", async () => {
+    stubRoutes({ "GET /api/me": () => ({ status: 502, body: "<html>" }) });
+    const store = storedStore();
+    const root = document.createElement("div");
+    await mountApp(root, store, routerAt("/"));
+    root.querySelectorAll("button")[1]?.dispatchEvent(new Event("click"));
+    expect(store.accessToken).toBe("");
+    expect(root.querySelector(".auth-page h2")?.textContent).toBe("Log in");
+  });
+
+  test("a 401 while restoring signs out and explains the expiry", async () => {
+    stubRoutes({ "GET /api/me": () => ({ status: 401, body: { detail: "bad" } }) });
+    const store = storedStore();
+    const root = document.createElement("div");
+    await mountApp(root, store, routerAt("/"));
+    expect(store.accessToken).toBe("");
+    expect(root.textContent).toContain("Your session expired. Please log in again.");
+  });
+});
+
+describe("deep links, expiry and navigation", () => {
+  const LOGIN = {
+    "POST /api/sessions": () => ({
+      status: 200,
+      body: { access_token: "jwt", token_type: "bearer", user: TEST_USER },
+    }),
+  };
+
+  function submitLogin(root: HTMLElement): void {
+    const inputs = root.querySelectorAll("input");
+    (inputs[0] as HTMLInputElement).value = "alice";
+    (inputs[1] as HTMLInputElement).value = "pw";
+    root.querySelector(".auth-page button")?.dispatchEvent(new Event("click"));
+  }
+
+  test("a protected URL opened signed out returns there after login", async () => {
+    stubCommon(LOGIN);
+    const root = document.createElement("div");
+    const router = routerAt("/account");
+    await mountApp(root, signedOutStore(), router);
+    expect(router.currentPath()).toBe("/login");
+    submitLogin(root);
+    await settle();
+    expect(router.currentPath()).toBe("/account");
+    expect(root.querySelector(".page h1")?.textContent).toBe("Account");
+    expect(document.title).toBe("Account · Paperstein");
+  });
+
+  test("an unknown signed-out URL goes to login without being remembered", async () => {
+    stubCommon(LOGIN);
+    const root = document.createElement("div");
+    const router = routerAt("/nope");
+    const store = signedOutStore();
+    await mountApp(root, store, router);
+    expect(router.currentPath()).toBe("/login");
+    expect(store.returnTo).toBeNull();
+    expect(root.querySelector(".auth-page h2")?.textContent).toBe("Log in");
+  });
+
+  test("logging out lands on /login and forgets the page", async () => {
+    stubCommon();
+    const store = signedInStore();
+    const root = document.createElement("div");
+    const router = routerAt("/account");
+    await mountApp(root, store, router);
+    await settle();
+    root.querySelector(".who button")?.dispatchEvent(new Event("click"));
+    await settle();
+    expect(router.currentPath()).toBe("/login");
+    expect(store.returnTo).toBeNull();
+  });
+
+  test("a 401 mid-session signs out and shows the expiry message", async () => {
+    let expired = false;
+    stubCommon({
+      ...LOGIN,
+      "GET /api/me/projects": () =>
+        expired ? { status: 200, body: [] } : { status: 401, body: { detail: "nope" } },
+    });
+    const store = signedInStore();
+    const root = document.createElement("div");
+    const router = routerAt("/projects");
+    await mountApp(root, store, router);
+    await settle();
+    expect(store.isSignedIn).toBe(false);
+    expect(router.currentPath()).toBe("/login");
+    expect(root.querySelector("[role=alert]")?.textContent).toBe(
+      "Your session expired. Please log in again.",
+    );
+    expired = true;
+    submitLogin(root);
+    await settle();
+    expect(router.currentPath()).toBe("/projects");
+  });
+
+  test("a late 401 after logging out is ignored", async () => {
+    stubCommon();
+    const store = signedOutStore();
+    await mountApp(document.createElement("div"), store, routerAt("/login"));
+    const { request } = await import("../api/client.ts");
+    stubRoutes({ "GET /api/me": () => ({ status: 401, body: { detail: "x" } }) });
+    await request("/me", { token: "old" }).catch(() => undefined);
+    expect(store.notice).toBeNull();
+  });
+
+  test("the logged-in 404 page links home and names itself", async () => {
+    stubCommon();
+    const root = document.createElement("div");
+    renderRoute(root, signedInStore(), routerAt("/nope"));
+    expect(root.querySelector(".page a[href='/']")?.textContent).toBe("Back to Home");
+    expect(root.querySelector(".page")?.textContent).toContain("That page doesn't exist.");
+    expect(document.title).toBe("Not found · Paperstein");
+  });
+
+  test("navigation moves focus to the h1 once per path and scrolls to top", async () => {
+    stubCommon();
+    const root = document.createElement("div");
+    document.body.append(root);
+    const router = routerAt("/");
+    const scrolls: number[] = [];
+    const original = globalThis.scrollTo;
+    globalThis.scrollTo = ((_x: number, y: number) => {
+      scrolls.push(y);
+    }) as typeof globalThis.scrollTo;
+    await mountApp(root, signedInStore(), router);
+    await settle();
+    const h1 = root.querySelector("h1");
+    expect(h1?.getAttribute("tabindex")).toBe("-1");
+    expect(document.activeElement).toBe(h1);
+    expect(scrolls).toEqual([0]);
+    // Re-rendering the same path (e.g. a session change) does not steal focus again.
+    router.navigate("/");
+    expect(scrolls).toEqual([0]);
+    router.navigate("/projects");
+    await settle();
+    expect(scrolls).toEqual([0, 0]);
+    globalThis.scrollTo = original;
+    root.remove();
+  });
+
+  test("titles the signed-out sign-up page", () => {
+    const root = document.createElement("div");
+    renderRoute(root, signedOutStore(), routerAt("/signup"));
+    expect(document.title).toBe("Sign up · Paperstein");
+  });
+
+  test("renders without a heading to focus", () => {
+    const root = document.createElement("div");
+    renderRoute(root, signedOutStore(), routerAt("/login"));
+    expect(document.title).toBe("Log in · Paperstein");
+  });
+});
+
 describe("restoreSession", () => {
   test("signs in when a persisted token resolves", async () => {
     stubRoutes({ "GET /api/me": () => ({ status: 200, body: TEST_USER }) });
@@ -177,6 +364,16 @@ describe("restoreSession", () => {
     const store: SessionStore = new Store(storage);
     await restoreSession(store);
     expect(store.isSignedIn).toBe(true);
+  });
+
+  test("keeps the token when /me fails for a non-401 reason", async () => {
+    stubRoutes({ "GET /api/me": () => ({ status: 503, body: { detail: "down" } }) });
+    const storage = new FakeStorage();
+    storage.setItem("paperstein.token", "jwt-keep");
+    const store: SessionStore = new Store(storage);
+    await restoreSession(store);
+    expect(store.accessToken).toBe("jwt-keep");
+    expect(store.restoreError).not.toBeNull();
   });
 
   test("clears an invalid token", async () => {
