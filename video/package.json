@@ -3,9 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "screenshots": "tsx scripts/screenshots.ts",
+    "results": "tsx scripts/results.ts",
     "narration": "tsx scripts/narration.ts",
-    "render": "tsx src/render.ts && tsx scripts/mux.ts",
-    "dev": "vite"
+    "render": "tsx src/render.ts && tsx scripts/mux.ts"
   },
   "dependencies": {
     "@revideo/2d": "0.11.0",

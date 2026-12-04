@@ -1,6 +1,5 @@
-import { Layout, Txt, makeScene2D } from "@revideo/2d";
-import { createRef } from "@revideo/core";
-import { C, FONT, card, frame, reveal } from "../theme";
+import { Layout } from "@revideo/2d";
+import { card, labScene, length, reveal, title } from "../theme";
 
 const items = [
   ["Specs", "EARS requirements, design, tasks. One task, one PR"],
@@ -10,15 +9,13 @@ const items = [
   ["Sub-agents", "Parallel PRs in separate git worktrees"],
 ];
 
-export default makeScene2D("kiro", function* (view) {
-  frame(view, "kiro");
-  const h = createRef<Txt>();
-  view.add(<Txt ref={h} text="Built with Kiro" y={-380} fontSize={72} fill={C.green} fontFamily={FONT} fontWeight={700} />);
+export default labScene("kiro", function* (view) {
+  yield* title(view, "Built with Kiro");
   const cards = items.map(([a, b]) => card(a, b));
   view.add(
-    <Layout layout direction="row" wrap="wrap" gap={40} width={1640} justifyContent="center" y={-60}>
+    <Layout layout direction="row" wrap="wrap" gap={40} width={1680} justifyContent="center" y={-20}>
       {cards.map((c) => c.node)}
     </Layout>,
   );
-  yield* reveal("kiro", cards.map((c) => c.ref()));
+  yield* reveal(cards.map((c) => c.ref()), length("kiro") - 3);
 });

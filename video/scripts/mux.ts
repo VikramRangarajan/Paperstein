@@ -6,7 +6,7 @@ import durations from "../src/durations.json" with { type: "json" };
 const ff = (...args: string[]) => execFileSync("ffmpeg", ["-y", "-loglevel", "error", ...args]);
 const padded = script.map(({ id }) => {
   const out = `/tmp/paperstein-pad-${id}.wav`;
-  ff("-i", `public/audio/${id}.wav`, "-af", `apad=whole_dur=${durations[id]}`, "-ar", "44100", "-ac", "1", out);
+  ff("-i", `public/audio/${id}.wav`, "-af", `apad=whole_dur=${(durations as Record<string, number>)[id]}`, "-ar", "44100", "-ac", "1", out);
   return out;
 });
 const inputs = padded.flatMap((p) => ["-i", p]);
