@@ -311,3 +311,18 @@ def test_json_serializer_still_rejects_unknown_types() -> None:
 def test_async_url_maps_libpq_ssl_options(url: str, expected: str) -> None:
     # asyncpg rejects libpq's sslmode/channel_binding, which hosted Postgres URLs carry.
     assert db._async_url(url) == expected
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("postgresql://u:p@ep-x-pooler.c-9.us-east-2.aws.neon.tech/x", {"statement_cache_size": 0}),
+        ("postgresql://u:p@ep-x.c-9.us-east-2.aws.neon.tech/x", {}),
+        ("postgresql://u:p@localhost:5432/x", {}),
+    ],
+)
+def test_connect_args_disable_statement_cache_only_for_neon_pooler(
+    url: str, expected: dict[str, object]
+) -> None:
+    # PgBouncer in transaction mode cannot keep asyncpg's prepared statements.
+    assert db._connect_args(url) == expected

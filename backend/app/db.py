@@ -77,6 +77,17 @@ def _encode_uuid(value: object) -> str:
     raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
 
+def _connect_args(url: str) -> dict[str, object]:
+    """Return asyncpg connect arguments for ``url``.
+
+    Neon's pooled hosts (``-pooler``) go through PgBouncer in transaction mode,
+    which cannot keep asyncpg's per-connection prepared statements, so their
+    cache is turned off there. Direct connections keep the default.
+    """
+    host = urlsplit(url).hostname or ""
+    return {"statement_cache_size": 0} if "-pooler." in host else {}
+
+
 def create_engine() -> AsyncEngine:
     """Create the async engine for the configured Postgres database.
 
@@ -86,7 +97,10 @@ def create_engine() -> AsyncEngine:
     asyncpg binary codec as well breaks inserts, because that codec rejects the
     text the ``Vector`` type has already produced.
     """
-    return create_async_engine(_async_url(get_database_url()), json_serializer=_json_serializer)
+    url = get_database_url()
+    return create_async_engine(
+        _async_url(url), json_serializer=_json_serializer, connect_args=_connect_args(url)
+    )
 
 
 def find_missing_columns(sync_conn: Connection) -> list[str]:

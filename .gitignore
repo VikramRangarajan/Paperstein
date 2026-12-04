@@ -30,3 +30,4 @@ dist/
 .agents/
 scripts/batch_results.jsonl
 scripts/PAUSE
+.neon
