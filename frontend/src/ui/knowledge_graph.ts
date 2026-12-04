@@ -113,17 +113,24 @@ export function createCytoscapeRenderer(headless = false): RendererFactory {
         ]);
         const { fontSize, maxWidth } = sizing();
         cy.nodes().style({ "font-size": fontSize, "text-max-width": `${maxWidth}px` });
-        cy.layout({
-          name: "cose",
-          animate: false,
-          fit: true,
-          padding: 40,
-          nodeRepulsion: () => 90000,
-          idealEdgeLength: () => 130,
-          nodeOverlap: 30,
-          numIter: 2000,
-          randomize: true,
-        }).run();
+        // A graph where nearly every pair is linked collapses into a blob under cose, so
+        // spread dense graphs on a circle.
+        const dense = edges.length > nodes.length * 1.5;
+        cy.layout(
+          dense
+            ? { name: "circle", animate: false, fit: true, padding: 60 }
+            : {
+                name: "cose",
+                animate: false,
+                fit: true,
+                padding: 40,
+                nodeRepulsion: () => 90000,
+                idealEdgeLength: () => 130,
+                nodeOverlap: 30,
+                numIter: 2000,
+                randomize: true,
+              },
+        ).run();
       },
       select(nodeId) {
         cy.elements().unselect();
