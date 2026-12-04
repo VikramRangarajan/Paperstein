@@ -10,6 +10,10 @@ dependencies), then the pure status machine, then the HTTP route surface, then t
 then report generation. The Knowledge Base and the real Docker/Kiro integrations are ordered
 late and marked optional, per the hackathon priority on the pipeline.
 
+**Status.** The plan below is the original one. The implementation later moved the pipeline into the agent
+(see Tasks 22 to 30 at the end). Tasks whose behavior was replaced stay checked, with a note saying what
+replaced them. Task 20.1 is done and Task 20.2 is superseded by `.kiro/specs/skypilot-slurm`.
+
 Every external seam (`AgentRunner`/`KiroCliAgentRunner`, `ContainerService`, `WorkerPool`,
 `EmbeddingService`, `EdgeBuilder`) lives behind a `Protocol` with a fake used in tests, so the
 pipeline and verification logic are tested deterministically without Docker, GitHub, or a model
@@ -103,7 +107,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
 - [x] 5. Dependency injection: user resolution and team guards
   - [x] 5.1 Implement `app/deps.py` current-user resolver and team guards
     - `get_current_user` resolving the opaque `X-Auth-Reference` header to a seeded `User` (demo
-      stub); `require_team_member` (403 when no Membership in `team_id`); `require_team_leader`
+      stub; superseded by Task 22, which resolves a JWT bearer token); `require_team_member` (403 when no Membership in `team_id`); `require_team_leader`
       (403 unless the Membership `role` is `leader`); reuse the `get_session` dependency
     - _Requirements: 9.2, 10.4, 11.3, 11.5, 14.6_
   - [x]* 5.2 Write property test for private access invariant
@@ -114,7 +118,8 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     - **Validates: Requirements 10.1, 10.3**
 
 - [x] 6. Project status machine
-  - [x] 6.1 Implement `advance_status` transition helper
+  - [x] 6.1 Implement `advance_status` transition helper (the legal set is now
+    `submitted → running → completed | failed | rejected`; see Task 25)
     - Define the legal `ProjectStatus` transition set and an `advance_status(project, target)`
       helper that asserts the target is a legal successor and that `completed`/`failed`/`rejected`
       are absorbing; persist the transition via the session
@@ -172,7 +177,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     - `403` non-member session read; empty feed with no public projects
     - _Requirements: 18.3, 20.5_
 
-- [x] 10. Internal per-project experiment-submission route
+- [x] 10. Internal per-project experiment-submission route (still present; the agent now uses MCP, Task 26)
   - [x] 10.1 Implement `POST /api/internal/experiments`
     - Gate by the per-project agent token minted at container launch; enqueue only
       `ExperimentRun`s for Experiments already declared for that specific project; `403` on
@@ -207,7 +212,7 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       canned outcomes (including cap-exceeded); wire DI overrides so tests substitute them
     - _Requirements: 8.4, 8.5, 8.6_
 
-- [x] 14. Serialized experiment queue and worker execution
+- [x] 14. Serialized experiment queue and worker execution (still current)
   - [x] 14.1 Implement `app/pipeline/queue.py` `ExperimentQueue`
     - In-process `asyncio.Queue` with a single consumer task and lock so exactly one
       `ExperimentRun` is `running` at any instant; `enqueue(run_id)` drives one run at a time
@@ -222,7 +227,8 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
     - **Property 8: Experiments execute strictly sequentially**
     - **Validates: Requirements 4.1, 4.2**
 
-- [x] 15. Pipeline orchestrator
+- [x] 15. Pipeline orchestrator (superseded by Task 25: the orchestrator is now a thin launcher and the
+  steps below happen inside the agent; sub-tasks stay checked as history)
   - [x] 15.1 Implement `app/pipeline/orchestrator.py` driving the DAG
     - Background `asyncio` task: `submitted → analyzing` (fail before invoking the agent when
       `KIRO_API_KEY` is absent/empty), invoke `AgentRunner`, persist `Analysis_Result` and one
@@ -239,7 +245,8 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       agent-reported GPU/too-heavy judgement → `rejected` with `rejection_reason`; keep the
       agent-pipeline budget independent of the per-experiment cap
     - _Requirements: 2.4, 2.5, 3.4, 4.6, 15.1, 15.3, 15.4_
-  - [x] 15.3 Implement the verification loop (gate + bounded retries)
+  - [x] 15.3 Implement the verification loop (gate + bounded retries) (superseded: no backend loop
+    exists; the agent verifies and `verify.reproduced` remains as a helper)
     - `fixing → verifying`; re-run the smaller experiments on fixed code producing `fixed`-variant
       `ExperimentRun`s; compare each via `verify.reproduced`; on mismatch let the agent fix and
       re-run, bounded by a configured max retry count; `verifying → completed` when all within
@@ -252,7 +259,8 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       cap exceeded → `rejected` (not `failed`); no-repo-linked search/scaffold path
     - _Requirements: 2.4, 2.5, 2.6, 3.4, 3.5, 4.6, 15.1, 15.2, 15.4_
 
-- [x] 16. Report generation on terminal state
+- [x] 16. Report generation (now written by `write_report` and by a resource-breach rejection; a
+  `failed` Project has no Report)
   - [x] 16.1 Implement report persistence at terminal state
     - When a Project reaches a terminal state, persist exactly one `Report`: which experiments
       reproduced vs not (from per-metric comparisons), the cleaned repo URL, and — when
@@ -291,29 +299,73 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       add; `403` non-member search
     - _Requirements: 14.4, 14.5, 14.7_
 
-- [ ] 20. Real integrations (LOW PRIORITY — late, optional)
-  - [ ]* 20.1 Implement `KiroCliAgentRunner` behind `AgentRunner`
-    - Launch Kiro CLI headless (`--no-interactive`, prompt, `KIRO_API_KEY`), write the per-project
-      agent config JSON (MCP `submit_experiment` with the per-project token, scoped fs/exec
-      permissions, `GITHUB_TOKEN` for `gh`/`git`), parse structured output into `AgentResult`;
-      enforce the agent-pipeline budget → `failed`
-    - _Requirements: 8.1, 8.8, 8.9_
-  - [ ]* 20.2 Implement Docker `ContainerService` + `LocalDockerWorkerPool`
-    - Drive the host Docker socket to build images and run one agent container per project and one
-      worker container per experiment under the per-experiment wall-clock + memory caps
-      (→ `rejected` on breach); `teardown` in a `finally`
-    - _Requirements: 8.2, 13.4, 15.2_
+- [x] 20. Real integrations (LOW PRIORITY — late, optional)
+  - [x]* 20.1 Implement `KiroCliAgentRunner` behind `AgentRunner`
+    - Done (PRs #75 to #77, #80). It launches `kiro-cli chat --no-interactive --agent paperstein`
+      with the rendered prompt, `cwd` set to the per-project workspace, and `KIRO_API_KEY` and
+      `GITHUB_TOKEN` in the subprocess environment only. The per-project config is the copied agent
+      definition with the MCP URL set to the backend. It does not parse structured output: the agent
+      reports through MCP tools (Task 26) and the transcript is streamed to a file. The end-to-end
+      budget fails the Project on timeout.
+    - _Requirements: 2.4, 8.1, 23_
+  - [x]* 20.2 ~~Implement Docker `ContainerService` + `LocalDockerWorkerPool`~~ **Superseded by the
+    SkyPilot spec** (`.kiro/specs/skypilot-slurm`). The agent runs as a host subprocess and workers are
+    `SubprocessWorkerPool` (local) or `SkyPilotWorkerPool` (Slurm). No Docker `ContainerService` was
+    built; the Protocol remains unused (Requirement 8.5).
+    - _Requirements: 8.2, 13.4, 15.2, 13.6, 13.7_
 
 - [x] 21. Final checkpoint - full suite green at 100% coverage
   - Ensure all tests pass, ask the user if questions arise.
+
+## Work added after the original plan
+
+These tasks describe what was built after the plan above, in merge order. PR numbers are from `git log`.
+
+- [x] 22. Real authentication (#64, #65, #67)
+  - bcrypt password hashing and HS256 JWTs (`app/security.py`), `Authorization: Bearer` resolution in
+    `get_current_user`, `POST /api/users` and `POST /api/sessions`; `JWT_SECRET` is required at startup
+  - _Requirements: 9, 21_
+- [x] 23. Account, team, and project management routes (#62, #68, #69, #70)
+  - `/api/me*`, team detail, rename, delete, and member add/remove, project update and delete
+    (leader only), cascade deletes
+  - _Requirements: 5.8, 10, 11.5, 21.7_
+- [x] 24. Local CPU worker and run-spec contract (#73, #74, #75)
+  - `SubprocessWorkerPool`, `RunSpec` on `ExperimentRun`, `ResourceEnvelope`, per-run log files, and an
+    end-to-end CPU pipeline test
+  - _Requirements: 13.1, 13.2, 13.4, 13.7_
+- [x] 25. Agent-driven orchestrator and the collapsed status model (#77)
+  - `ProjectStatus` becomes `submitted → running → completed | failed | rejected`; the orchestrator
+    only launches the agent, enforces credentials and the budget, and fails a Project the agent left
+    non-terminal
+  - _Requirements: 2, 3, 4, 14, 15, 16_
+- [x] 26. In-process MCP server (#76)
+  - Seven token-gated tools at `/mcp` sharing `app/agent_auth.py` with the internal route
+  - _Requirements: 12, 13.1, 13.5, 17, 22_
+- [x] 27. Per-project workspaces and the real agent path (#80, #90)
+  - `workspace.py`, agent definition provisioning, MCP endpoint override, transcript streaming
+  - _Requirements: 22.6, 23_
+- [x] 28. SkyPilot worker pool for Slurm (#78, #81 to #89)
+  - `SkyPilotWorkerPool`, infra and accelerator config, enforced time limit, uv bootstrap, metrics
+    through the job log, per-run cluster teardown, opt-in live test, usage-telemetry fix, and a verified
+    fastText run on Scholar (see `.kiro/specs/skypilot-slurm`)
+  - _Requirements: 8.2, 13.6, 15.2_
+- [x] 29. Forks, startup checks, and recovery (#79, #88, #91, #92, #93)
+  - Fork into an organization, one fork per repository, a branch per project, a reported repo URL,
+    stale-schema detection, and recovery of interrupted projects and runs
+  - _Requirements: 3, 6.8, 24_
+- [x] 30. Project results API (#95) and its UI (#96)
+  - `Experiment.paper_metrics` and `declare_experiment(paper_metrics=...)`; project detail fields
+    `paper_source_ref`, `analysis`, and `experiments[]` with runs and a `reproduced` flag;
+    `GET /api/projects/{id}/transcript`
+  - _Requirements: 12.3, 25_
 
 ## Notes
 
 - Tasks marked with `*` are optional (tests and the late/real-integration work) and can be skipped
   for a faster MVP; the pipeline with fakes is the hackathon priority.
-- The Knowledge Base (task 19) and the real Docker/Kiro integrations (task 20) are intentionally
-  ordered late and marked optional, per the design's explicit low-priority call-out for the KB and
-  the note that the real Docker/Kiro path is exercised manually for the demo rather than run 100×.
+- The Knowledge Base (task 19) and the real integrations (task 20) were ordered late and marked
+  optional. The Kiro CLI path is exercised manually for the demo, not in CI, because CI has no Kiro
+  CLI or credits.
 - Each task references specific requirement sub-clauses for traceability, and each builds on prior
   tasks, ending wired into the app — no orphaned code.
 - All eight correctness properties have a dedicated Hypothesis property test (tasks 4.6, 4.7, 5.2,

@@ -2,303 +2,381 @@
 
 ## Introduction
 
-This document specifies the requirements for the backend systems design of Paperstein, a hackathon-scale service that takes an academic paper (and/or its associated code repository), hands it to an autonomous coding agent that reads the paper, acquires a repository, and fixes the code, then reproduces the paper's experiments and verifies that the fixed code still reproduces the original results within tolerance. The output is a cleaned-up repository plus a persisted Report describing which experiments reproduced, which did not, and — when the paper could not run on the demo deployment — that it was rejected for lack of compute resources.
+This document specifies the backend of Paperstein, a hackathon-scale service that takes an academic paper (and/or its code repository), hands it to an autonomous coding agent, and gets back a cleaned-up repository plus a persisted Report. The agent reads the paper, finds or creates a repository, fixes the code, runs the paper's experiments, and decides for each one whether it reproduced. A paper that needs more compute than the deployment grants is rejected for resources instead of failing.
 
-The coding Agent owns all paper analysis and all repository/git work. There is no separate LLM service and no separate repository service: the Agent reads the paper and produces the Analysis_Result as its first step, acquires or creates a repository via `gh` and `git` inside its own per-project container, fixes the code, and reports each change back to the Backend. The Agent authenticates with `KIRO_API_KEY` and uses `GITHUB_TOKEN` for its `gh`/`git` operations. The Backend never forks, clones, commits, or pushes; it persists the records the Agent reports.
+**Status of this document.** The first version of this spec described a staged pipeline driven by the Backend (`analyzing → forking → fixing → verifying`) with the agent in a Docker container. The implementation took a simpler shape, and this version describes that shape. Requirements whose numbers survive keep their number; requirements that no longer hold are kept and marked "Superseded by ..." instead of being deleted.
 
-The specification is organized around a higher-level ownership model. The ownership and access boundary is the Team; the actor is the User. Every valuable artifact — projects, analysis results, fix records, experiments, experiment runs, reports, agent sessions, and the knowledge base — is owned by a Team. A User belongs to many Teams and acts within the context of one Team at a time. Access is determined by whether the acting User is a member of the owning Team (and, for leader-only actions, the Team's leader). Attribution — which User performed an action — is recorded as a User reference stamped on the created record.
+**How it works now.**
 
-The former "Job" concept is folded into the Project. A Project is created once per paper, is owned by a Team, and carries the lifecycle state machine (`submitted` → `analyzing` → `forking` → `fixing` → `verifying` → `completed`/`failed`/`rejected`) that previously lived on the Job. Analysis results, fix records, experiments, experiment runs, reports, and agent sessions all associate to a Project. The pipeline extracts the paper's experiments, runs them on both the acquired (baseline) and fixed code, and verifies that each compared metric is reproduced within a relative tolerance. A `rejected` terminal state denotes a capability gap — the reproduction is possible in principle but needs more than the CPU-only demo deployment can provide (a GPU, too much memory, or too much wall-clock time) — and is distinct from `failed` (an error); it carries a rejection_reason.
+- The Project has a small lifecycle: `submitted → running → completed | failed | rejected`.
+- One long-running coding agent, the headless Kiro CLI (`kiro-cli chat --no-interactive`), does the whole job. The Backend runs it as a **local subprocess** on the host, with a per-project **workspace directory** as its working directory. There is no agent container.
+- The agent reports back only through **MCP tools** served in-process by the Backend at `/mcp` (`write_analysis`, `set_activity`, `declare_experiment`, `submit_experiment`, `get_experiment_result`, `record_fix`, `write_report`). Each call carries a per-project agent token.
+- Experiments run through the **WorkerPool** interface. Two implementations exist: `SubprocessWorkerPool` (local CPU subprocess, the default) and `SkyPilotWorkerPool` (a SkyPilot job on a Slurm cluster, selected with `WORKER_BACKEND=skypilot`; see `.kiro/specs/skypilot-slurm`). A single in-process queue runs one experiment at a time.
+- Whether an experiment reproduced is the **agent's verdict**, delivered with `write_report`.
+- Forks go to **one fork per upstream repository** in a configurable GitHub organization, with **one branch per project** (`paperstein/<project_id>`).
+- On startup the Backend fails the Projects and runs that a previous process left in flight.
+- Authentication is real: password sign-up, login, and JWT bearer tokens.
 
-There is no project forking or reuse: a Project has no source project reference and no fork count, and there is no reuse endpoint. What a User does with a public Project is add its Paper to their own team's Knowledge_Base and view the public Project's cleaned repository URL. Public Projects are discoverable through a global home feed, which ranks them by the number of distinct teams that have added the project's Paper to their Knowledge_Base.
+The ownership and access boundary is the Team; the actor is the User. Every artifact (projects, analysis results, fix records, experiments, runs, reports, agent sessions, the knowledge base) is owned by a Team. A User belongs to many Teams. Access depends on whether the acting User is a member of the owning Team (and, for leader-only actions, the Team's leader). Attribution is a User reference stamped on the created record.
 
-The scope of this specification covers the persistent data model (users, teams, memberships, projects, papers, repository references, analysis results, fix records, agent sessions, experiments, experiment runs, reports, and the per-team knowledge base), the HTTP API surface exposed under `/api/*`, and the backend architecture that coordinates the analyze → acquire → fix → verify → report pipeline. The backend is built on Python 3.14, FastAPI, Uvicorn, and SQLModel, backed by Postgres in every environment via `DATABASE_URL`. The coding Agent runs as Kiro CLI headless mode behind a thin typed interface, authenticated by `KIRO_API_KEY`, and is substitutable in tests; the container runtime and experiment workers are likewise isolated behind interfaces. The Knowledge_Base is a lower-priority capability for this hackathon but its acceptance criteria are specified precisely.
+A `rejected` terminal state is a capability gap: the reproduction is possible in principle but needs more than the deployment grants (a GPU, too much memory, or too much wall-clock time). It is distinct from `failed` (an error) and carries a `rejection_reason`.
 
-Authentication is opaque for this specification: a User carries an opaque external auth reference, and no auth provider, token, or session is modeled. Full authentication wiring and a personal per-user knowledge base are noted as future extensions and are explicit non-goals here. Other non-goals: frontend implementation, deployment pipelines, durable pipeline state (the orchestrator and experiment queue are in-process), and the specific prompt engineering or fix heuristics used by the Agent beyond their inputs and outputs.
+There is no project forking or reuse inside Paperstein: a Project has no source project reference and no fork count. What a User does with a public Project is add its Paper to their own team's Knowledge_Base and view its repository URL. Public Projects appear in a global home feed ranked by how many distinct teams added the Project's Paper to their Knowledge_Base.
+
+**Scope.** The persistent data model, the HTTP API under `/api/*`, the MCP tool surface at `/mcp`, and the backend architecture that launches the agent, queues experiments, and records the outcome. The backend is Python 3.14, FastAPI, Uvicorn, and SQLModel on Postgres (`DATABASE_URL`). The agent, the worker pool, and the knowledge-base embedding are each behind a typed interface that tests replace with fakes.
+
+**Non-goals.** Frontend implementation; deployment pipelines; durable pipeline state (the agent subprocess and the experiment queue live in the backend process, and a restart fails whatever was in flight, see Requirement 24); one backend per database (a second backend sharing a database would fail the first one's in-flight work on startup); a personal per-user knowledge base; the prompt wording and fix heuristics the agent uses beyond their inputs and outputs.
 
 ## Glossary
 
-- **Backend**: The FastAPI application that exposes the `/api/*` HTTP surface, persists data to Postgres, and coordinates the analyze → acquire → fix → verify → report pipeline.
-- **User**: A persisted actor identified by a unique identifier (`uid`), a name, and an opaque external auth reference. A User belongs to many Teams. The User is the unit of attribution, never of ownership.
-- **Auth_Reference**: The opaque external auth subject associated with a User. Its internal structure is not modeled by the Backend; it is treated as an opaque value.
-- **Team**: The ownership and access boundary. A Team owns Projects and exactly one Knowledge_Base, and has one or more members. A solo User is represented as a Team of one.
-- **Membership**: A persisted association between a User and a Team carrying a Role. The same User may hold `leader` in one Team and `member` in another because the Role lives on the Membership.
-- **Role**: The authority a Membership grants, one of: `leader`, `member`. Each Team has exactly one Membership with Role `leader`.
-- **Owning_Team**: The Team that owns a given artifact (Project, Analysis_Result, Fix_Record, AgentSession, Experiment, ExperimentRun, Report, or Knowledge_Base).
-- **Agent** (also **AgentRunner**): The autonomous coding agent (Kiro CLI headless mode behind the AgentRunner interface) that reads the paper and produces the Analysis_Result, acquires or creates a repository via `gh` and `git`, fixes the code, and reports results — all inside a per-project container. The Agent authenticates with `KIRO_API_KEY` and uses `GITHUB_TOKEN` for its `gh`/`git` operations. AgentRunner is the typed interface behind which the Agent runs; it is substitutable by a fake in tests.
-- **Project**: A team-owned unit of work created once per Paper. A Project holds an identifier, a name, an associated Paper, metadata, a Visibility, a `created_by_user_id` attribution reference, an optional acquired repository URL, and the Project_Status lifecycle. Analysis_Result, Fix_Records, Experiments, ExperimentRuns, a Report, and AgentSessions associate to a Project. The Project replaces the former Job concept.
-- **Project_Status**: The lifecycle state of a Project, one of: `submitted`, `analyzing`, `forking`, `fixing`, `verifying`, `completed`, `failed`, `rejected`.
-- **Visibility**: The discoverability of a Project, one of: `public`, `private`. Public Projects appear in the Home_Feed and expose their cleaned repository URL; private Projects do not.
-- **rejection_reason**: A persisted human-readable description of the capability gap that caused a Project to reach the `rejected` state (for example, that the experiments require a GPU, or that an experiment run exceeded the configured wall-clock timeout or memory ceiling). Distinct from an error message.
-- **Paper**: A persisted record of the academic paper, including a source reference (URL or uploaded reference) — the arXiv source archive (e-print zip/tarball) where applicable — extracted metadata, and an optional Repository_Reference.
-- **Repository_Reference**: A persisted record identifying a source code repository by its host URL, owner, and name.
-- **Analysis_Result**: A persisted record holding the structured output the Agent produces when it reads the paper, describing what the code is intended to do and what the repository should contain.
-- **Fix_Record**: A persisted record describing a single cleanup change the Agent reports for the acquired repository, associated with a Project, including a category and a human-readable summary.
-- **Experiment**: A persisted record of a single paper-declared experiment associated with a Project, holding a name or number, hyperparameters, and whether a matching repository config was found (config_found).
-- **ExperimentRun**: A persisted record of one execution of an Experiment, holding a variant (`baseline` for the acquired code or `fixed` for the reproduced code), a mapping of named metrics to numeric values, a status, and an artifact/stdout reference.
-- **Report**: A persisted per-Project summary of which Experiments reproduced and which did not (derived from the per-metric ExperimentRun comparisons), the cleaned repository URL, and — when the Project was rejected — that it was rejected for resources together with the rejection_reason.
-- **AgentSession**: A team-owned record scoped to a Project, holding a `session_id`, the owning `project_id` and `team_id`, a `started_by_user_id` attribution reference, a start datetime, and `agent_metadata` describing the coding-agent run.
-- **Knowledge_Base**: The single per-team graph whose nodes are Papers and whose edges are identified relationships between Papers, backed by semantic search / RAG. Populated from the Papers in the Team's Projects, Papers a member manually adds, and the Papers of public Projects a member references.
-- **KB_Node**: A Paper represented as a node in a Knowledge_Base.
-- **KB_Edge**: An identified relationship between two Papers represented as an edge in a Knowledge_Base, derived from authors, keywords, and/or semantic embeddings.
-- **EmbeddingService**: The isolated interface and its provider implementation that produces vector embeddings of Paper text for the Knowledge_Base. Its provider and model are read from the environment; the provider may need `LLM_API_KEY`, which may be unused depending on the provider.
-- **EdgeBuilder**: The isolated interface that computes candidate KB_Edges between a newly added Paper and existing Papers from authors, keywords, and/or semantic embeddings.
-- **ContainerService**: The isolated interface that builds images and runs the per-project Agent container and the per-experiment worker containers against the host Docker runtime; substitutable by a fake in tests.
-- **WorkerPool**: The isolated interface that executes an ExperimentRun in a worker container under the configured resource caps; substitutable by a fake in tests.
-- **Home_Feed**: A global, unowned query over all Projects with Visibility `public`, ranked primarily by kb_add_count with recency as a tiebreaker.
-- **kb_add_count**: For a public Project, the number of distinct Teams that have added the Project's Paper to their Knowledge_Base. Used to rank the Home_Feed.
-- **Database**: The Postgres instance reached through the `DATABASE_URL` environment variable.
-- **DATABASE_URL**: The environment variable holding the Postgres connection string in the form `postgresql://...`.
-- **KIRO_API_KEY**: The environment variable holding the credential the Agent uses to authenticate the Kiro CLI headless runtime.
-- **GITHUB_TOKEN**: The environment variable holding the credential the Agent uses for its `gh` and `git` operations inside its container.
-- **LLM_API_KEY**: The environment variable holding the credential the Knowledge_Base EmbeddingService provider may need. It is not a pipeline credential and may be unused depending on the chosen embedding provider.
-- **API_Client**: Any HTTP client (such as the frontend) that calls the `/api/*` surface on behalf of an acting User.
+- **Backend**: The FastAPI application that serves `/api/*` and `/mcp`, persists data to Postgres, launches the agent, and runs the experiment queue.
+- **User**: A persisted actor with a unique `id`, a display `name`, a unique `username`, and a bcrypt `password_hash`. A User belongs to many Teams. The User is the unit of attribution, never of ownership.
+- **Access_Token**: A signed JWT (HS256) whose `sub` is a User id and which expires 12 hours after issue. Signed with `JWT_SECRET`.
+- **Team**: The ownership and access boundary. A Team owns Projects and exactly one Knowledge_Base, and has one or more members.
+- **Membership**: A persisted association between a User and a Team carrying a Role.
+- **Role**: `leader` or `member`. Each Team has exactly one `leader` Membership.
+- **Owning_Team**: The Team that owns a given artifact.
+- **Agent** (also **AgentRunner**): The coding agent. The production AgentRunner is `KiroCliAgentRunner`, which spawns the headless Kiro CLI as a subprocess with the custom agent `paperstein` (`.kiro/agents/paperstein.json`). `AgentRunner` is the typed interface; tests substitute a fake.
+- **Workspace**: The per-project directory `<PAPERSTEIN_WORKSPACE_DIR>/<project_id>` (default `workspaces/`). It is the Agent's working directory and the working directory of every experiment run for that Project. The Backend copies the agent definition into `<workspace>/.kiro/agents/` with the `paperstein` MCP server URL set to the Backend's configured MCP endpoint.
+- **Agent_Token**: A per-project secret minted when the pipeline launches, stored in `project_metadata['agent_token']`, and presented on every MCP tool call (and on the internal route).
+- **MCP_Tools**: The agent-facing tools served at `/mcp`: `write_analysis`, `set_activity`, `declare_experiment`, `submit_experiment`, `get_experiment_result`, `record_fix`, `write_report`.
+- **Project**: A team-owned unit of work created once per Paper, with a name, a Paper, metadata, a Visibility, a `created_by_user_id`, an optional `repo_url`, an optional `activity` line, an optional `transcript_path`, and a Project_Status.
+- **Project_Status**: One of `submitted`, `running`, `completed`, `failed`, `rejected`. `submitted` moves only to `running`; `running` moves to `completed`, `failed`, or `rejected`; the last three are absorbing.
+- **Visibility**: `public` or `private`.
+- **rejection_reason**: A human-readable description of the capability gap that rejected a Project.
+- **Paper**: A persisted record with a source reference (URL or uploaded reference), extracted metadata, and an optional Repository_Reference.
+- **Repository_Reference**: A persisted record of a source repository by host URL, owner, and name.
+- **Analysis_Result**: A persisted JSON document the Agent writes with `write_analysis`.
+- **Fix_Record**: A persisted record of one cleanup change the Agent reports with `record_fix`, with a category and a summary.
+- **Experiment**: A persisted paper-declared experiment for a Project: name, number, hyperparameters, `config_found`, and `paper_metrics` (the numbers the paper reports). Created by `declare_experiment`.
+- **ExperimentRun**: One execution of an Experiment: a variant (`baseline` for the acquired code, `fixed` for the cleaned code), a `metrics` map, a status (`queued`, `running`, `succeeded`, `failed`), a log file reference in `artifact_ref`, and an optional `run_spec`.
+- **RunSpec**: The workload the Agent supplies for a run: `setup` shell lines, `run` shell lines, and a `metrics_path`. The Agent never supplies resources.
+- **Resource_Envelope**: The server-owned compute grant per run: CPU count, memory (MB), and wall-clock seconds, read from `PAPERSTEIN_RUN_CPUS`, `PAPERSTEIN_RUN_MEMORY_MB`, and `PAPERSTEIN_RUN_WALLCLOCK_SECONDS`. The same numbers are written into the Agent's prompt.
+- **Report**: The persisted per-Project summary: the Experiment ids that reproduced and did not, the repository URL, whether the Project was rejected for resources and why, and a summary.
+- **AgentSession**: A team-owned record scoped to a Project: `started_by_user_id`, `started_at`, and `agent_metadata` (holds the workspace path).
+- **Transcript**: A markdown file the Backend writes while the Agent runs, holding the Agent subprocess's combined stdout and stderr. Its path is stored on the Project as `transcript_path`.
+- **Knowledge_Base**, **KB_Node**, **KB_Edge**, **EmbeddingService**, **EdgeBuilder**: The per-team paper graph with semantic search, as originally specified. `LLM_API_KEY` is read only by the embedding provider.
+- **WorkerPool**: The interface that executes one ExperimentRun in a Workspace and returns an ExperimentOutcome. Implementations: `SubprocessWorkerPool` and `SkyPilotWorkerPool`.
+- **ContainerService**: A Protocol in `app/pipeline/containers.py` for building images and running agent and worker containers. No implementation exists and nothing in the pipeline calls it (see Requirement 8).
+- **Home_Feed**, **kb_add_count**: As originally specified.
+- **KIRO_API_KEY**, **GITHUB_TOKEN**, **JWT_SECRET**, **DATABASE_URL**: Environment variables. `KIRO_API_KEY` authenticates the headless CLI; `GITHUB_TOKEN` is used by the Agent's `gh` and `git`; both are passed to the Agent subprocess environment only and never stored or logged.
+- **API_Client**: Any HTTP client calling `/api/*` on behalf of an acting User.
 
 ## Requirements
 
 ### Requirement 1: Submit a Paper for Processing
 
-**User Story:** As a team member, I want to submit a paper and its repository reference within my team, so that Paperstein creates a team-owned project and begins analyzing and fixing the code.
+**User Story:** As a team member, I want to submit a paper and its repository reference within my team, so that Paperstein creates a team-owned project and starts the agent.
 
 #### Acceptance Criteria
 
-1. WHEN an API_Client sends a submission request containing a paper source reference between 1 and 2048 characters within the context of a Team, THE Backend SHALL create a Project with Project_Status `submitted`, a unique identifier, Owning_Team set to that Team, and `created_by_user_id` set to the acting User, and persist the Project to the Database.
-2. WHEN the Backend creates a Project from a submission request containing a Repository_Reference, THE Backend SHALL persist the Repository_Reference and associate the Repository_Reference with the created Project.
-3. WHEN the Backend creates a Project, THE Backend SHALL return a `201` status code with the Project identifier and the Project_Status in the response.
-4. IF a submission request omits both a paper source reference and a Repository_Reference, THEN THE Backend SHALL reject the request with a `422` status code and a descriptive error message, and SHALL create no Project.
-5. IF a submission request contains a repository URL that does not match the pattern `https://github.com/{owner}/{name}`, THEN THE Backend SHALL reject the request with a `422` status code and a descriptive error message, and SHALL create no Project.
+1. WHEN an API_Client sends `POST /api/teams/{team_id}/projects` with a `name` (1 to 200 characters) and a paper source reference of 1 to 2048 characters, and the acting User is a member of the Team, THE Backend SHALL create a Project with Project_Status `submitted`, a unique identifier, Owning_Team set to that Team, and `created_by_user_id` set to the acting User, and persist it to the Database.
+2. WHEN the submission contains a Repository_Reference, THE Backend SHALL persist it and associate it with the created Project's Paper.
+3. WHEN the Backend creates a Project, THE Backend SHALL return a `201` status code with the Project identifier and the Project_Status, and SHALL launch the pipeline for that Project as a background task.
+4. IF a submission omits both a paper source reference and a repository URL, THEN THE Backend SHALL reject the request with a `422` status code and SHALL create no Project.
+5. IF a submission contains a repository URL that does not match `https://github.com/{owner}/{name}`, THEN THE Backend SHALL reject the request with a `422` status code and SHALL create no Project.
 6. IF persisting the Project fails, THEN THE Backend SHALL return a `500` status code and SHALL leave no partial Project data in the Database.
 
-### Requirement 2: Analyze the Paper with the Agent
+### Requirement 2: Run the Agent-Driven Pipeline
 
-**User Story:** As a team member, I want Paperstein's coding agent to read the paper and analyze it, so that the cleanup and reproduction are informed by what the code is supposed to do.
+**User Story:** As a team member, I want one agent to analyze, fix, run, and judge the paper's code, so that I get a cleaned repository and a verdict without driving each step.
+
+Status model: `submitted → running → completed | failed | rejected`. Requirement 2 originally described a separate `analyzing` state; the Backend no longer analyzes anything itself.
 
 #### Acceptance Criteria
 
-1. WHEN a Project with Project_Status `submitted` whose paper source reference is persisted enters processing, THE Backend SHALL set the Project_Status to `analyzing` and persist the change to the Database.
-2. WHILE a Project has Project_Status `analyzing`, THE Backend SHALL invoke the Agent to read the paper source archive associated with the Project and produce an Analysis_Result as the Agent's first step.
-3. WHEN the Agent returns an Analysis_Result for a Project, THE Backend SHALL persist the Analysis_Result associated with the Project.
-4. IF the Agent's end-to-end run (analysis, repository acquisition, and fixup together) does not complete within a configurable agent wall-clock budget with a default of 1 hour (3600 seconds), THEN THE Backend SHALL set the Project_Status to `failed` and persist a timeout error message associated with the Project. This agent-pipeline budget is independent of the per-experiment wall-clock cap in Requirement 13.
-5. IF the Agent returns an Analysis_Result that is malformed or incomplete, THEN THE Backend SHALL set the Project_Status to `failed` and persist an error message associated with the Project, and SHALL persist no Analysis_Result.
-6. IF the `KIRO_API_KEY` environment variable is absent or empty when the pipeline starts, THEN THE Backend SHALL set the Project_Status to `failed` and persist an error message associated with the Project, and SHALL NOT invoke the Agent.
+1. WHEN the pipeline starts for a Project with Project_Status `submitted`, THE Backend SHALL stamp `pipeline_started_at` into `project_metadata` and set the Project_Status to `running` through the single status gate (`advance_status`).
+2. WHILE a Project has Project_Status `running`, THE Backend SHALL create the Workspace, install the agent definition into it, mint the Agent_Token, record an AgentSession, and invoke the Agent exactly once.
+3. WHEN the Agent calls `write_analysis`, THE Backend SHALL persist the given document as an Analysis_Result for the Project. (Replaces the original criterion that the Backend persists an Analysis_Result the Agent returns.)
+4. IF the Agent's whole run does not finish within a configurable end-to-end wall-clock budget (default 3600 seconds), THEN THE Backend SHALL cancel the Agent, set the Project_Status to `failed`, and persist a timeout error message. This budget is independent of the per-experiment cap in Requirement 13.
+5. IF the Agent run raises an error (for example `kiro-cli` is missing), THEN THE Backend SHALL set a non-terminal Project to `failed` with an error message from which the values of `KIRO_API_KEY` and `GITHUB_TOKEN` are redacted.
+6. IF `KIRO_API_KEY` or `GITHUB_TOKEN` is absent or empty after the Project enters `running`, THEN THE Backend SHALL set the Project_Status to `failed`, persist an error message naming the missing variable, and SHALL NOT mint a token or invoke the Agent.
+7. IF the agent definition cannot be found or copied into the Workspace, THEN THE Backend SHALL set the Project_Status to `failed` with a descriptive error message and SHALL NOT invoke the Agent.
+8. WHEN the Agent run returns, IF the Project has not reached a terminal state, THEN THE Backend SHALL set the Project_Status to `failed` with a message that the run ended without a report, so that no Project stays `running`.
+9. Superseded: the original criterion that a malformed Analysis_Result fails the Project. The Backend no longer receives an analysis from the Agent's return value; `write_analysis` accepts any JSON object.
 
 ### Requirement 3: Acquire the Target Repository
 
-**User Story:** As a team member, I want Paperstein's agent to acquire a repository before changing anything, so that the original source repository is never modified.
+**User Story:** As a team member, I want the agent to work on a fork, so that the original repository is never modified.
 
 #### Acceptance Criteria
 
-1. WHEN a Project completes analysis successfully, THE Backend SHALL set the Project_Status to `forking` and persist the change to the Database.
-2. WHILE a Project has Project_Status `forking`, THE Backend SHALL have the Agent acquire a repository via `gh` and `git` inside the Agent's container following the decision tree: WHERE the paper links a repository, clone it; WHERE no repository is linked, search online and clone a repository if one is found; WHERE no repository exists, create a new repository and scaffold it; WHERE the linked source repository is private, create a new private repository and copy the files into it.
-3. WHEN the Agent reports the acquired repository, THE Backend SHALL persist the acquired repository URL on the Project, persist a Repository_Reference for any source repository the Agent acted on, and set the Project_Status to `fixing`.
-4. IF the Agent reports that the repository-acquisition step failed, THEN THE Backend SHALL set the Project_Status to `failed`, persist an error message that includes the reported cause, and leave the original source repository unmodified.
-5. IF the `GITHUB_TOKEN` environment variable is absent or empty when repository acquisition begins, THEN THE Backend SHALL set the Project_Status to `failed`, persist an error message associated with the Project, and SHALL NOT invoke the Agent's repository-acquisition step.
+1. WHILE a Project has Project_Status `running`, THE Agent SHALL acquire the repository with `gh` and `git` in a subdirectory of the Workspace. The Backend does not clone, fork, commit, or push, and does not change Project_Status for this step. (Supersedes the original `forking` status.)
+2. THE Agent prompt SHALL instruct the Agent to keep one fork per upstream repository in the GitHub organization named by `PAPERSTEIN_GITHUB_ORG` (default `Paperstein`): reuse `<org>/<repo>` if it exists, fork with `--org` otherwise, and create a new repository in the organization when the paper has none.
+3. THE Agent prompt SHALL instruct the Agent to work on the branch `paperstein/<project_id>`, to push that branch, and never to commit to or push `main`.
+4. WHEN the Agent calls `write_report` with a `repo_url`, THE Backend SHALL store it on the Project and in the Report, provided it starts with `https://github.com/`; otherwise THE Backend SHALL return a tool error and change nothing.
+5. IF `GITHUB_TOKEN` is absent or empty when the pipeline starts, THEN THE Backend SHALL fail the Project as in Requirement 2.6.
+6. Superseded: the original criteria that the Backend persists a Repository_Reference reported by the Agent and sets a `fixing` status. The Repository_Reference now comes from the submission (Requirement 1.2).
 
 ### Requirement 4: Apply Cleanup Fixes to the Acquired Repository
 
-**User Story:** As a team member, I want Paperstein's agent to clean up the acquired repository, so that my team receives code that installs, reads, and runs.
+**User Story:** As a team member, I want the agent to clean up the repository, so that my team receives code that installs, reads, and runs.
 
 #### Acceptance Criteria
 
-1. WHEN a Project completes repository acquisition successfully, THE Backend SHALL set the Project_Status to `fixing` and persist the change to the Database.
-2. WHILE a Project has Project_Status `fixing`, THE Backend SHALL have the Agent fix the acquired code in the Agent's container and report each change, informed by the Analysis_Result associated with the Project.
-3. WHEN the Agent reports a cleanup change, THE Backend SHALL persist a Fix_Record associated with the Project containing a category in the set {`dependencies`, `structure`, `documentation`, `entry_point`, `reproducibility`} and a non-empty summary of at most 500 characters.
-4. WHEN the Agent reports that fixup is complete, THE Backend SHALL advance the Project through verification and set the Project_Status to `verifying` and persist the change to the Database.
-5. WHEN the Agent reports zero applicable cleanup changes, THE Backend SHALL persist zero Fix_Records for the Project and continue the pipeline.
-6. IF a fix operation fails, THEN THE Backend SHALL set the Project_Status to `failed`, retain the Fix_Records already persisted for the Project, and persist an error message that indicates which fix operation failed.
+1. WHILE a Project has Project_Status `running`, THE Agent SHALL fix the code in its Workspace and report each change by calling `record_fix`.
+2. WHEN the Agent calls `record_fix` with a category in {`dependencies`, `structure`, `documentation`, `entry_point`, `reproducibility`} and a non-empty summary of at most 500 characters, THE Backend SHALL persist a Fix_Record for the Project.
+3. IF `record_fix` is called with an empty summary or a summary longer than 500 characters, THEN THE Backend SHALL return a tool error and persist nothing.
+4. WHEN the Agent reports no fixes, THE Backend SHALL persist no Fix_Records and continue.
+5. Superseded: the original criteria that the Backend sets `fixing` and `verifying` statuses and fails the Project when a fix operation fails. A fix is something the Agent does in its own workspace; if the Agent cannot continue it fails the run (Requirement 2) or writes a report.
 
 ### Requirement 5: Retrieve Project Status and Results
 
-**User Story:** As a team member, I want to check the status and results of my team's projects, so that I know when a cleaned-up repository is ready and what was changed.
+**User Story:** As a team member, I want to check my team's projects, so that I know when a cleaned repository is ready and what changed.
 
 #### Acceptance Criteria
 
-1. WHEN an API_Client requests a Project by its identifier and the acting User is a member of the Project's Owning_Team, THE Backend SHALL return the Project identifier, the Project_Status (one of `submitted`, `analyzing`, `forking`, `fixing`, `verifying`, `completed`, `failed`, `rejected`), and the associated Repository_Reference within 2 seconds.
-2. WHEN the Backend returns a Project that has an acquired repository URL present, THE Backend SHALL include the acquired repository URL in the response.
-3. WHEN an API_Client requests a Project that has Project_Status `completed`, THE Backend SHALL include the list of Fix_Records associated with the Project in the response, returning an empty list when the Project has no Fix_Records.
-4. WHEN an API_Client requests a Project that has Project_Status `failed`, THE Backend SHALL include the persisted error message associated with the Project in the response.
-5. WHEN an API_Client requests a Project that has Project_Status `rejected`, THE Backend SHALL include the persisted rejection_reason associated with the Project in the response.
-6. IF an API_Client requests a Project identifier that does not exist in the Database, THEN THE Backend SHALL return a `404` status code and SHALL leave the Database unmodified.
-7. IF an API_Client requests a malformed Project identifier, THEN THE Backend SHALL return a `400` status code with a descriptive error message.
-8. WHEN an API_Client requests the collection of Projects, THE Backend SHALL return each Project owned by a Team of which the acting User is a member with its identifier and Project_Status, and SHALL return an empty collection when no such Project exists.
+1. WHEN an API_Client requests `GET /api/projects/{project_id}` and the acting User is a member of the Owning_Team, THE Backend SHALL return the Project id, name, Project_Status (one of `submitted`, `running`, `completed`, `failed`, `rejected`), Visibility, and the Repository_Reference.
+2. WHEN the Project has a `repo_url`, THE Backend SHALL include it.
+3. WHEN the Project has Project_Status `completed`, THE Backend SHALL include its Fix_Records, returning an empty list when there are none.
+4. WHEN the Project has Project_Status `failed`, THE Backend SHALL include its error message.
+5. WHEN the Project has Project_Status `rejected`, THE Backend SHALL include its rejection_reason.
+6. IF the Project id does not exist, THEN THE Backend SHALL return `404`.
+7. IF the Project id is malformed, THEN THE Backend SHALL return `400`.
+8. WHEN an API_Client requests `GET /api/teams/{team_id}/projects` as a member, THE Backend SHALL return each Project of that Team with its id, name, and Project_Status, and an empty collection when there are none. `GET /api/me/projects` lists the acting User's Projects across Teams.
+9. WHEN a member requests a Project, THE Backend SHALL include the Report if one exists, `activity` (the Agent's current-activity line), and `transcript_path`. A non-member reading a public Project receives only id, name, status, Visibility, Repository_Reference, and `repo_url`.
 
 ### Requirement 6: Persist Data in Postgres
 
-**User Story:** As a developer, I want all application state stored in Postgres, so that the system runs identically across every environment.
+**User Story:** As a developer, I want all application state in Postgres, so that the system runs the same in every environment.
 
 #### Acceptance Criteria
 
-1. WHEN the Backend starts, THE Backend SHALL read the Database connection string from the `DATABASE_URL` environment variable.
-2. IF the `DATABASE_URL` environment variable is unset or empty when the Backend starts, THEN THE Backend SHALL fail to start and report the error message "DATABASE_URL required".
-3. IF the `DATABASE_URL` environment variable does not begin with `postgresql://` when the Backend starts, THEN THE Backend SHALL fail to start and report an error message stating that a Postgres connection string is required.
-4. WHEN the Backend persists a User, Team, Membership, Project, Paper, Repository_Reference, Analysis_Result, Fix_Record, AgentSession, Experiment, ExperimentRun, Report, Knowledge_Base, KB_Node, or KB_Edge, THE Backend SHALL store the record in the Database so that the record is retrievable by its unique identifier.
-5. IF persisting a record fails, THEN THE Backend SHALL leave no partial record in the Database, leave previously persisted records unchanged, and report a descriptive error message.
-6. THE Backend SHALL assign each Project a unique identifier distinct from the identifier of every other Project.
-7. WHEN the Backend creates a Project, THE Backend SHALL record the Project creation timestamp in UTC with a precision of at least one second.
+1. WHEN the Backend starts, THE Backend SHALL read `DATABASE_URL`.
+2. IF `DATABASE_URL` is unset or empty, THEN THE Backend SHALL fail to start with the message "DATABASE_URL required".
+3. IF `DATABASE_URL` does not begin with `postgresql://`, THEN THE Backend SHALL fail to start with a message that a Postgres connection string is required.
+4. WHEN the Backend persists any entity in the data model, THE Backend SHALL store it so that it is retrievable by its unique identifier.
+5. IF persisting a record fails, THEN THE Backend SHALL leave no partial record and report a descriptive error.
+6. THE Backend SHALL assign each Project a unique UUID.
+7. WHEN the Backend creates a Project, THE Backend SHALL record `created_at` in UTC with at least one-second precision.
+8. WHEN the Backend starts, THE Backend SHALL enable the `vector` extension, create any missing tables, and fail to start with a message naming the missing columns if an existing table does not match the models.
 
 ### Requirement 7: Expose a Typed HTTP API Surface
 
-**User Story:** As a frontend developer, I want a predictable typed API under `/api/*`, so that I can integrate the UI against stable contracts.
+**User Story:** As a frontend developer, I want a predictable typed API under `/api/*`, so that I can build the UI against stable contracts.
 
 #### Acceptance Criteria
 
-1. THE Backend SHALL expose all application endpoints under the `/api/` path prefix.
-2. WHEN an API_Client sends a request with a malformed JSON body, THE Backend SHALL return a `422` status code with a descriptive error message and SHALL leave no partial state in the Database.
-3. THE Backend SHALL return a machine-readable OpenAPI schema describing the path, method, request shape, and response shape of every `/api/*` endpoint.
-4. WHEN an API_Client requests the health check endpoint while the Database connection is reachable, THE Backend SHALL return a `200` status code within 2 seconds.
-5. IF the Database connection is not reachable when an API_Client requests the health check endpoint, THEN THE Backend SHALL return a `503` status code with a descriptive error message.
-6. IF an API_Client requests a path under `/api/` that is not a defined endpoint, THEN THE Backend SHALL return a `404` status code.
+1. THE Backend SHALL expose every user-facing endpoint under `/api/`. The MCP server is mounted separately at `/mcp`.
+2. WHEN a request has a malformed JSON body or fails validation, THE Backend SHALL return `422` and leave no partial state.
+3. THE Backend SHALL serve a machine-readable OpenAPI schema for the `/api/*` endpoints.
+4. WHEN the Database is reachable, `GET /api/health` SHALL return `200` within 2 seconds.
+5. IF the Database is not reachable, THEN `GET /api/health` SHALL return `503` with a descriptive message.
+6. IF a request targets an undefined path under `/api/`, THEN THE Backend SHALL return `404`.
 
 ### Requirement 8: Isolate External Integrations Behind Interfaces
 
-**User Story:** As a developer, I want the coding agent, the container runtime, the experiment workers, and the embedding provider behind typed interfaces, so that they are easy to test and swap.
+**User Story:** As a developer, I want the agent, the experiment workers, and the embedding provider behind typed interfaces, so that they are easy to test and swap.
 
 #### Acceptance Criteria
 
-1. THE Backend SHALL access the coding agent only through the AgentRunner interface.
-2. THE Backend SHALL build images and run Agent and worker containers only through the ContainerService interface, and SHALL execute ExperimentRuns only through the WorkerPool interface.
-3. THE Backend SHALL produce Paper embeddings and compute KB_Edges only through the EmbeddingService and EdgeBuilder interfaces.
-4. WHERE a test configuration supplies a substitute AgentRunner, THE Backend SHALL use the substitute for every access to the coding agent.
-5. WHERE a test configuration supplies a substitute ContainerService, THE Backend SHALL use the substitute for every container operation.
-6. WHERE a test configuration supplies a substitute WorkerPool, THE Backend SHALL use the substitute for every ExperimentRun execution.
-7. WHERE a test configuration supplies a substitute EmbeddingService, THE Backend SHALL use the substitute for every embedding operation.
-8. WHEN the Agent completes a run successfully, THE AgentRunner SHALL return a structured result containing an Analysis_Result, the acquired repository URL, the extracted Experiments, and the reported Fix_Records.
-9. IF the Agent cannot complete a run, THEN THE AgentRunner SHALL return a structured result carrying an error message or, for a capability gap, a rejection_reason, and SHALL produce no partial Analysis_Result.
+1. THE Backend SHALL access the coding agent only through the AgentRunner interface, resolved through the provider seam in `app/pipeline/providers.py`.
+2. THE Backend SHALL execute ExperimentRuns only through the WorkerPool interface, selected at startup by `WORKER_BACKEND`: `subprocess` (default) for `SubprocessWorkerPool`, `skypilot` for `SkyPilotWorkerPool`. IF `WORKER_BACKEND` has any other value, THEN THE Backend SHALL fail to start.
+3. THE Backend SHALL produce Paper embeddings and KB_Edges only through the EmbeddingService and EdgeBuilder interfaces.
+4. WHERE a test supplies a substitute AgentRunner, WorkerPool, or EmbeddingService, THE Backend SHALL use it for every corresponding operation.
+5. The ContainerService Protocol (build image, run agent container, run worker container, teardown) is still defined and still registrable through `use_container_service`, but it has no implementation and the pipeline never calls it. It is retained as an unused seam. (Supersedes the original criterion that all container operations go through it.)
+6. THE `AgentRunner.run` return value SHALL NOT carry the pipeline's results. `KiroCliAgentRunner` returns a placeholder `AgentResult`; the Project's data arrives through the MCP_Tools and its terminal state is read from the Database.
 
-### Requirement 9: Represent Users with Opaque Auth Identity
+### Requirement 9: Represent Users with Credentials
 
-**User Story:** As a developer, I want users modeled with an opaque external auth reference, so that the system can attribute actions without coupling to an auth provider during the hackathon.
+**User Story:** As a user, I want to sign up and log in with a password, so that only I can act as me.
+
+Supersedes the original "opaque auth reference" requirement. A User no longer has an `auth_reference`; authentication is implemented (see Requirement 21).
 
 #### Acceptance Criteria
 
-1. WHEN the Backend creates a User, THE Backend SHALL persist the User with a unique `uid`, a name, and an Auth_Reference, and assign a `uid` distinct from the `uid` of every other User.
-2. THE Backend SHALL treat the Auth_Reference as an opaque value and SHALL NOT model an auth provider, token, or session.
-3. WHEN the Backend records an action that creates or starts a team-owned artifact, THE Backend SHALL stamp the acting User identifier on the record as attribution.
+1. WHEN the Backend creates a User, THE Backend SHALL persist a unique `id`, a `name`, a unique `username`, and a bcrypt `password_hash`.
+2. THE Backend SHALL NOT return a User's `password_hash` in any response.
+3. WHEN the Backend records an action that creates or starts a team-owned artifact, THE Backend SHALL stamp the acting User's id on the record.
 4. THE Backend SHALL permit a single User to hold Membership in more than one Team.
 
 ### Requirement 10: Manage Teams and Memberships
 
-**User Story:** As a team leader, I want to manage who belongs to my team and with what role, so that the right people have access to our team's projects and knowledge base.
+**User Story:** As a team leader, I want to manage who belongs to my team and with what role.
 
 #### Acceptance Criteria
 
-1. WHEN the Backend creates a Team, THE Backend SHALL persist the Team with a unique identifier and create exactly one Membership with Role `leader` for the creating User.
-2. THE Backend SHALL persist each Membership as an association of a `user_id`, a `team_id`, and a Role in the set {`leader`, `member`}.
-3. THE Backend SHALL maintain exactly one Membership with Role `leader` for each Team.
-4. WHERE an API_Client requests a Membership change for a Team, THE Backend SHALL apply the change only when the acting User holds Role `leader` in that Team, and SHALL otherwise reject the request with a `403` status code.
-5. THE Backend SHALL allow a single User to hold Role `leader` in one Team and Role `member` in another Team through separate Memberships.
-6. WHEN the Backend creates a Team for a single User with no other members, THE Backend SHALL represent that User as a Team of one with that User holding Role `leader`.
+1. WHEN the Backend creates a Team (`POST /api/teams`), THE Backend SHALL persist it with a unique id, create exactly one Membership with Role `leader` for the creating User, and create the Team's Knowledge_Base.
+2. THE Backend SHALL persist each Membership as a `user_id`, a `team_id`, and a Role in {`leader`, `member`}.
+3. THE Backend SHALL maintain exactly one `leader` Membership per Team.
+4. WHEN an API_Client renames or deletes a Team, or adds a member, THE Backend SHALL apply the change only if the acting User is the Team's leader, and SHALL otherwise return `403`. Deleting a Team cascades to its owned rows. A leader may remove any non-leader member, a non-leader may remove only themselves, and the leader cannot be removed.
+5. THE Backend SHALL allow one User to be `leader` of one Team and `member` of another.
+6. WHEN a Team has a single User, THE Backend SHALL represent that User as the Team's leader (a Team of one).
 
 ### Requirement 11: Own Projects by Team with Visibility and Access Control
 
-**User Story:** As a team member, I want our projects owned by the team with controlled visibility, so that only our team can see private work while public work is shareable.
+**User Story:** As a team member, I want our projects owned by the team with controlled visibility.
 
 #### Acceptance Criteria
 
-1. WHEN the Backend creates a Project, THE Backend SHALL set the Owning_Team to the acting User's current Team and set `created_by_user_id` to the acting User.
-2. WHEN the Backend creates a Project, THE Backend SHALL set the Project Visibility to a value in the set {`public`, `private`}, defaulting to `private` when no Visibility is supplied.
-3. WHEN an API_Client requests a private Project, THE Backend SHALL return the Project only when the acting User is a member of the Project's Owning_Team, and SHALL otherwise return a `403` status code.
-4. WHERE a Project has Visibility `public`, THE Backend SHALL allow any acting User to read the Project.
-5. WHEN an API_Client requests to modify a Project, THE Backend SHALL apply the modification only when the acting User is a member of the Project's Owning_Team, and SHALL otherwise reject the request with a `403` status code.
+1. WHEN the Backend creates a Project, THE Backend SHALL set the Owning_Team to the path Team and `created_by_user_id` to the acting User.
+2. WHEN the Backend creates a Project, THE Backend SHALL set Visibility to `private`.
+3. WHEN an API_Client requests a private Project and the acting User is not a member of its Owning_Team, THE Backend SHALL return `403`.
+4. WHERE a Project has Visibility `public`, THE Backend SHALL allow any authenticated User to read the discovery-safe fields listed in Requirement 5.9.
+5. WHEN an API_Client updates (`PATCH /api/projects/{id}`, `name` and/or `visibility`) or deletes (`DELETE /api/projects/{id}`) a Project, THE Backend SHALL apply the change only if the acting User is the leader of the Project's Owning_Team, and SHALL otherwise return `403`. (Narrows the original "any member" rule to the leader.) Deleting a Project cascades to its analyses, fix records, report, agent sessions, experiments, and runs.
 
 ### Requirement 12: Extract Experiments and Map Them to Repository Configs
 
-**User Story:** As a team member, I want Paperstein to identify the paper's experiments and map them to the repository's configs, so that the right experiments can be run and compared.
+**User Story:** As a team member, I want the paper's experiments identified and mapped to the repository's configs.
 
 #### Acceptance Criteria
 
-1. WHEN the Agent analyzes the paper, THE Backend SHALL persist one Experiment per paper-declared experiment associated with the Project, each with its name or number and its hyperparameters.
-2. WHEN the Agent maps the paper's experiments to the acquired repository, THE Backend SHALL record for each Experiment whether a matching config was found by persisting a `config_found` value on the Experiment.
-3. WHERE an Experiment has `config_found` set to true, THE Backend SHALL treat that Experiment as eligible for baseline runs.
+1. WHEN the Agent calls `declare_experiment` with a name, a number, and hyperparameters, THE Backend SHALL persist one Experiment for the authorized Project and return its id.
+2. THE Backend SHALL persist `config_found` from the call's argument, which defaults to `true`.
+3. WHEN the Agent calls `declare_experiment` with `paper_metrics` (a map of metric name to the number the paper reports), THE Backend SHALL persist it on the Experiment as `paper_metrics`. The argument is optional and defaults to an empty map.
 
 ### Requirement 13: Run Baseline and Fixed Experiments with Metrics
 
-**User Story:** As a team member, I want experiments run on both the original and fixed code, so that their results can be compared.
+**User Story:** As a team member, I want experiments run on the original and the fixed code, so that their results can be compared.
 
 #### Acceptance Criteria
 
-1. THE Backend SHALL execute ExperimentRuns of variant `baseline` on the acquired code and ExperimentRuns of variant `fixed` on the reproduced code.
-2. WHEN the Backend records an ExperimentRun, THE Backend SHALL capture a mapping of metric names to numeric values, a status, and an artifact or stdout reference on the ExperimentRun.
-3. THE Backend SHALL execute ExperimentRuns strictly sequentially on the single CPU node such that at no instant are two ExperimentRuns executing at once.
-4. THE Backend SHALL bound each ExperimentRun by a configurable per-experiment wall-clock timeout with a default of 1 hour (3600 seconds) and a configurable memory ceiling. This per-experiment wall-clock cap is independent of the agent-pipeline wall-clock budget in Requirement 2.
+1. WHEN the Agent calls `submit_experiment` with an Experiment id declared for its Project, a variant (`baseline` or `fixed`), `setup` lines, `run` lines, and a `metrics_path`, THE Backend SHALL persist a `queued` ExperimentRun carrying that RunSpec and enqueue it. THE Backend SHALL NOT accept resource settings from the Agent.
+2. WHEN a run finishes, THE Backend SHALL persist its `metrics` map, status, `finished_at`, and `artifact_ref`, which is the path of a per-run log file. THE Backend SHALL NOT store log text in the Database.
+3. THE Backend SHALL execute ExperimentRuns strictly one at a time, through a single consumer of an in-process queue, so that at no instant are two runs `running`. A failing run SHALL NOT stop the consumer.
+4. THE Backend SHALL run each ExperimentRun in the Project's Workspace under the Resource_Envelope. The queue additionally bounds each worker call by a configurable wall-clock cap (default 3600 seconds), independent of the end-to-end budget in Requirement 2.4.
+5. WHEN the Agent calls `get_experiment_result` for a run of its own Project, THE Backend SHALL return the run's status, metrics, `log_path`, and the last 20 lines of the log (or null when the log is unreadable). The Backend SHALL NOT return the full log inline. A run of another Project SHALL be a tool error.
+6. WHERE `WORKER_BACKEND=skypilot`, THE Backend SHALL run each ExperimentRun as a SkyPilot job against `SKYPILOT_INFRA` (for example `slurm/scholar`), with an optional GPU from `SKYPILOT_ACCELERATOR`, a time limit enforced on the cluster, and a per-run cluster that is torn down afterwards. Requirements for that path are in `.kiro/specs/skypilot-slurm`.
+7. WHERE `WORKER_BACKEND=subprocess` (the default), THE Backend SHALL run each RunSpec line through a shell in the Workspace as a local subprocess. On Linux it SHALL apply the memory ceiling with `RLIMIT_AS`; on macOS the ceiling is not enforced.
 
 ### Requirement 14: Verify the Fixed Code Within Relative Tolerance
 
-**User Story:** As a team member, I want the fixed code verified against the original results, so that I know the cleanup preserved the paper's reported outcomes.
+**User Story:** As a team member, I want to know whether the fixed code reproduces the original results.
 
 #### Acceptance Criteria
 
-1. WHEN the baseline ExperimentRuns finish and fixup completes, THE Backend SHALL set the Project_Status to `verifying` and re-run the smaller Experiments on the fixed code.
-2. WHEN the Backend compares a `fixed` ExperimentRun to its `baseline` counterpart, THE Backend SHALL mark the Experiment reproduced if and only if every compared metric satisfies `abs(fixed - baseline) <= rtol * abs(baseline)` for a configurable relative tolerance `rtol` with a default of `0.02`.
-3. IF a verification comparison fails and retries remain, THEN THE Backend SHALL let the Agent fix the introduced bug and re-run the affected Experiments, bounded by a configured maximum retry count.
-4. WHEN verification concludes with all compared metrics within tolerance or retries exhausted without an unrecoverable error, THE Backend SHALL set the Project_Status to `completed` and persist the change to the Database.
+1. Superseded: the original criteria that the Backend sets a `verifying` status, re-runs experiments, and retries bug fixes with a bounded count. The Backend runs no verification loop. The Agent compares metrics, debugs through `get_experiment_result`, and re-submits runs itself; the prompt tells it to compare within a small tolerance.
+2. THE Backend SHALL provide `reproduced(metrics_fixed, metrics_baseline, rtol=0.02)`, which is true if and only if every baseline metric satisfies `abs(fixed - baseline) <= rtol * abs(baseline)`; a baseline metric missing from the fixed run counts as not reproduced. This function is used to classify experiments for a Report written without an Agent verdict (Requirement 16.2) and by the dev seed.
+3. Superseded: the original criterion that verification concluding sets `completed`. A Project becomes `completed` when the Agent calls `write_report` (Requirement 16).
 
-### Requirement 15: Reject Papers That Exceed Demo Resources
+### Requirement 15: Reject Papers That Exceed the Compute Budget
 
-**User Story:** As a cost-constrained operator, I want papers that need more than the demo deployment can provide to be cleanly rejected, so that they do not fail or hang.
+**User Story:** As an operator, I want papers that need more than the deployment provides to be rejected cleanly.
 
 #### Acceptance Criteria
 
-1. IF the Agent determines during analysis that the experiments require a GPU or are otherwise too heavy for the CPU-only demo deployment, THEN THE Backend SHALL set the Project_Status to `rejected` and persist a rejection_reason associated with the Project.
-2. IF an ExperimentRun exceeds the configurable per-experiment wall-clock cap (default 1 hour, 3600 seconds) or the configurable memory ceiling of Requirement 13, THEN THE Backend SHALL set the Project_Status to `rejected` and persist a rejection_reason associated with the Project.
-3. THE Backend SHALL treat `rejected` as a terminal state distinct from `failed` that denotes a capability gap rather than an error.
+1. WHEN the Agent calls `write_report` with `rejected_for_resources=true`, THE Backend SHALL record the `rejection_reason`, set the Project_Status to `rejected`, and persist the Report.
+2. IF an ExperimentRun exceeds the wall-clock cap or the memory ceiling, or the worker reports a resource breach, THEN THE Backend SHALL mark the run `failed` and, if the Project is `running`, set it to `rejected` with a `rejection_reason` and persist the Report. IF the Project is already terminal, THEN THE Backend SHALL record the reason without changing the status.
+3. THE Backend SHALL treat `rejected` as a terminal state distinct from `failed`, denoting a capability gap.
 4. THE Backend SHALL NOT present a `rejected` Project as `failed`.
 
 ### Requirement 16: Produce a Reproduction Report
 
-**User Story:** As a team member, I want a report of what reproduced and what did not, so that I can see the outcome of the pipeline at a glance.
+**User Story:** As a team member, I want a report of what reproduced and what did not.
 
 #### Acceptance Criteria
 
-1. WHEN a Project reaches a terminal state, THE Backend SHALL persist exactly one Report associated with the Project.
-2. WHEN the Backend persists a Report, THE Backend SHALL record which Experiments reproduced and which did not, derived from the per-metric ExperimentRun comparisons, together with the cleaned repository URL.
-3. WHERE a Project reached the `rejected` state, THE Backend SHALL record in the Report that the Project was rejected for resources together with the rejection_reason.
-4. WHEN an API_Client requests a Project's Report through the `/api/*` surface, THE Backend SHALL return the persisted Report.
+1. THE Backend SHALL persist at most one Report per Project (unique on `project_id`), and SHALL write it when the Agent calls `write_report` and when a resource breach rejects the Project. A Project that ends `failed` has no Report. (Narrows the original "every terminal state".)
+2. WHEN the Agent calls `write_report` with `rejected_for_resources=false`, THE Backend SHALL set the Project_Status to `completed` and record the Agent's `reproduced` and `not_reproduced` Experiment id lists and `summary` verbatim. WHEN a Report is written without an Agent verdict (a resource breach), THE Backend SHALL derive the lists with `reproduced` from the persisted runs, omitting an Experiment that has no `fixed` run or no `baseline` run.
+3. WHERE a Project is `rejected`, THE Report SHALL record `rejected_for_resources=true` and the `rejection_reason`.
+4. WHEN an API_Client requests a Project it may read in full, THE Backend SHALL return its Report if one exists.
+5. IF `write_report` is called when the target transition is illegal from the Project's current status (for example the Project is already terminal), THEN THE Backend SHALL return a tool error and change nothing.
 
-### Requirement 17: Expose a Per-Project Internal Experiment-Submission Endpoint
+### Requirement 17: Gate Agent Access with a Per-Project Token
 
-**User Story:** As a developer, I want the agent to submit experiment runs securely, so that only the agent for a given project can enqueue that project's declared experiments.
+**User Story:** As a developer, I want only the agent for a project to act on that project.
+
+The Agent now uses MCP_Tools (Requirement 22). The internal HTTP route from the first version still exists and shares the same gate.
 
 #### Acceptance Criteria
 
-1. THE Backend SHALL expose an internal `/api/*` endpoint through which the Agent enqueues ExperimentRuns.
-2. THE Backend SHALL gate the internal experiment-submission endpoint by a per-project agent token minted when that Project's Agent container launches.
-3. WHEN the Agent submits an experiment through the internal endpoint with a token that matches the Project, THE Backend SHALL enqueue only ExperimentRuns for Experiments already declared for that specific Project.
-4. IF the submitted token does not match the Project, OR the referenced experiment is not declared for the Project, THEN THE Backend SHALL reject the request with a `403` status code.
+1. THE Backend SHALL still serve `POST /api/internal/experiments`, which enqueues a run of a declared Experiment and returns `202` with the run id. It takes no RunSpec, so its runs use the pool's default command. The Agent does not call it in the current design.
+2. THE Backend SHALL mint the Agent_Token when the pipeline launches (Requirement 2.2) and compare presented tokens with a constant-time comparison. A Project with no token, or a blank token, SHALL match no presented token.
+3. IF the Project does not exist, THEN THE Backend SHALL return `404` on the route and a tool error from an MCP tool.
+4. IF the token does not match the Project, OR the referenced Experiment is not declared for the Project, THEN THE Backend SHALL return `403` on the route and a tool error from an MCP tool.
 
 ### Requirement 18: Record Team-Owned Agent Sessions Scoped to a Project
 
-**User Story:** As a team member, I want coding-agent sessions recorded against our team and project, so that we can track and attribute the work the Agent performed.
+**User Story:** As a team member, I want agent runs recorded against our team and project.
 
 #### Acceptance Criteria
 
-1. WHEN the Backend starts an AgentSession, THE Backend SHALL persist the AgentSession with a unique `session_id`, the `project_id` of the scoped Project, the `team_id` of the Project's Owning_Team, a `started_by_user_id` set to the acting User, and a `started_at` datetime recorded in UTC.
+1. WHEN the pipeline launches the Agent, THE Backend SHALL persist an AgentSession with a unique id, the `project_id`, the `team_id` of the Owning_Team, `started_by_user_id` set to the submitting User, `started_at` in UTC, and `agent_metadata` containing the Workspace path.
 2. THE Backend SHALL associate each AgentSession with exactly one Project.
-3. WHEN an API_Client requests an AgentSession, THE Backend SHALL return the AgentSession only when the acting User is a member of the AgentSession's Owning_Team, and SHALL otherwise return a `403` status code.
-4. WHEN the Backend persists an AgentSession, THE Backend SHALL persist the `agent_metadata` describing the coding-agent run associated with the AgentSession.
+3. WHEN an API_Client requests `GET /api/sessions/{session_id}` and is not a member of the session's Owning_Team, THE Backend SHALL return `403`. A malformed id returns `400` and an unknown id returns `404`.
 
 ### Requirement 19: Maintain a Team Knowledge Base with Semantic Search
 
-**User Story:** As a team member, I want a knowledge base of our papers and their relationships, so that I can semantically search across our team's research and see how papers relate.
+Unchanged in intent. The implemented behavior:
 
 #### Acceptance Criteria
 
-1. WHEN the Backend creates a Team, THE Backend SHALL create exactly one Knowledge_Base owned by that Team.
-2. WHEN a Paper becomes associated with a Project owned by a Team, THE Backend SHALL add the Paper as a KB_Node to that Team's Knowledge_Base.
-3. WHEN a member of a Team manually adds a Paper to the Team's Knowledge_Base, THE Backend SHALL add the Paper as a KB_Node to that Team's Knowledge_Base.
-4. WHEN a member of a Team adds a public Project's Paper to the Team's Knowledge_Base by referencing the public Project, THE Backend SHALL add that Paper as a KB_Node to that Team's Knowledge_Base and SHALL allow the member to view the public Project's cleaned repository URL.
-5. WHEN the Backend adds a Paper to a Knowledge_Base, THE Backend SHALL compute KB_Edges between the added Paper and the existing Papers derived from authors, keywords, and/or semantic embeddings, and persist each identified relationship as a KB_Edge between the two KB_Nodes.
-6. WHEN an API_Client submits a semantic search query against a Team's Knowledge_Base and the acting User is a member of that Team, THE Backend SHALL return KB_Nodes ranked by semantic relevance to the query.
-7. IF an API_Client submits a semantic search query against a Knowledge_Base owned by a Team of which the acting User is not a member, THEN THE Backend SHALL reject the request with a `403` status code.
+1. WHEN the Backend creates a Team, THE Backend SHALL create exactly one Knowledge_Base owned by it.
+2. WHEN a Project is created, THE Backend SHALL add its Paper to the Owning_Team's Knowledge_Base as a KB_Node, in the same transaction.
+3. WHEN a member calls `POST /api/teams/{team_id}/knowledge/papers` with a paper source, THE Backend SHALL add the Paper as a KB_Node.
+4. WHEN a member calls the same route with a `public_project_id`, THE Backend SHALL add that public Project's Paper as a KB_Node.
+5. WHEN a Paper is added, THE Backend SHALL compute KB_Edges against existing nodes through the EdgeBuilder and persist them.
+6. WHEN a member calls `POST /api/teams/{team_id}/knowledge/search`, THE Backend SHALL return KB_Nodes ranked by semantic relevance.
+7. IF the acting User is not a member of the Team, THEN THE Backend SHALL return `403` on both routes.
 
 ### Requirement 20: Serve a Global Home Feed of Public Projects
 
-**User Story:** As a user, I want a home feed of popular public projects, so that I can discover reproductions that other teams found worth adding to their knowledge bases.
+#### Acceptance Criteria
+
+1. WHEN an authenticated API_Client requests `GET /api/feed`, THE Backend SHALL return every Project with Visibility `public` across all Teams.
+2. THE Backend SHALL rank them by `kb_add_count` descending.
+3. WHEN two Projects have equal `kb_add_count`, THE Backend SHALL order the more recently created first.
+4. THE Backend SHALL exclude every private Project.
+5. WHEN no Project is public, THE Backend SHALL return an empty feed.
+
+### Requirement 21: Authenticate Users with Passwords and JWT Bearer Tokens
+
+**User Story:** As a user, I want to sign up and log in, so that every request is made as me.
 
 #### Acceptance Criteria
 
-1. WHEN an API_Client requests the Home_Feed, THE Backend SHALL return every Project with Visibility `public` across all Teams.
-2. WHEN the Backend returns the Home_Feed, THE Backend SHALL rank the Projects in descending order of kb_add_count, where kb_add_count is the number of distinct Teams that have added the Project's Paper to their Knowledge_Base.
-3. WHEN two Projects in the Home_Feed have equal kb_add_count, THE Backend SHALL order the Projects with the more recently created Project first.
-4. THE Backend SHALL exclude every Project with Visibility `private` from the Home_Feed.
-5. WHEN no Project has Visibility `public`, THE Backend SHALL return an empty Home_Feed.
+1. WHEN an API_Client calls `POST /api/users` with a `name` (1 to 200 characters), a `username` (1 to 100), and a `password` (8 to 200), THE Backend SHALL store a bcrypt hash of the password and return `201` with the User's identity.
+2. IF the username is already taken, THEN THE Backend SHALL return `409`.
+3. WHEN an API_Client calls `POST /api/sessions` with a correct username and password, THE Backend SHALL return a JWT Access_Token and the User's identity.
+4. IF the username is unknown or the password is wrong, THEN THE Backend SHALL return `401` with the same message in both cases.
+5. WHEN a request carries `Authorization: Bearer <token>` with a valid, unexpired signature, THE Backend SHALL resolve it to its User. IF the token is absent, invalid, expired, or names a User that no longer exists, THEN THE Backend SHALL return `401`.
+6. IF `JWT_SECRET` is unset or empty, THEN THE Backend SHALL fail to start.
+7. THE Backend SHALL provide account routes for the acting User: `GET /api/me`, `GET /api/me/teams`, `GET /api/me/projects`, `PATCH /api/me` (name), `PUT /api/me/password`, and `DELETE /api/me`.
+
+### Requirement 22: Expose Token-Gated MCP Tools to the Agent
+
+**User Story:** As the agent, I want a small tool surface to report everything I do, so that the Project fills in as I work.
+
+#### Acceptance Criteria
+
+1. THE Backend SHALL serve the MCP_Tools over streamable HTTP at `/mcp`, in-process, with the MCP app's lifespan composed into the Backend's lifespan.
+2. WHEN any tool is called, THE Backend SHALL authorize the call with `agent_token` and `project_id` through the shared gate (Requirement 17), and SHALL scope every row it reads or writes to that Project.
+3. THE Backend SHALL NOT accept `KIRO_API_KEY` or `GITHUB_TOKEN` in any tool argument or return them in any result.
+4. WHEN the Agent calls `set_activity` with a non-blank line, THE Backend SHALL store it on the Project's `activity`. IF the line is blank, THEN THE Backend SHALL return a tool error. `activity` never changes the Project_Status.
+5. THE Backend SHALL persist each tool call independently and immediately, in its own database session.
+6. THE Backend SHALL write the Agent's output, line by line as it arrives, to a Transcript file, and store the file's path on the Project before the Agent starts producing output. The directory is `PAPERSTEIN_TRANSCRIPT_DIR`.
+
+### Requirement 23: Run the Agent as a Headless Subprocess in a Per-Project Workspace
+
+**User Story:** As an operator, I want the agent to run on the host with its own directory per project, so that no container runtime is needed.
+
+#### Acceptance Criteria
+
+1. THE Backend SHALL launch the Agent as `kiro-cli chat --no-interactive` with `--agent paperstein`, with the Workspace as the working directory, and with the rendered prompt as the argument.
+2. THE Backend SHALL build the Workspace path only from the base directory and the Project UUID.
+3. THE Backend SHALL pass `KIRO_API_KEY` and `GITHUB_TOKEN` through the subprocess environment only, and SHALL NOT write them to the Database, the Transcript header, or the prompt.
+4. THE Backend SHALL render a prompt that carries the paper reference, the project id, the Agent_Token, the MCP endpoint, the Resource_Envelope (including the accelerator and whether runs are remote), the GitHub organization, and the branch name. The MCP endpoint is `PAPERSTEIN_MCP_ENDPOINT` when set.
+5. THE Backend SHALL point the `paperstein` MCP server in the Workspace's copy of the agent definition at the same MCP endpoint, so that an Agent reports to the Backend that launched it.
+
+### Requirement 24: Recover Work Interrupted by a Backend Restart
+
+**User Story:** As an operator, I want a restart not to leave projects `running` forever.
+
+#### Acceptance Criteria
+
+1. WHEN the Backend starts, before the experiment queue starts, THE Backend SHALL set every ExperimentRun with status `queued` or `running` to `failed` and stamp `finished_at`.
+2. WHEN the Backend starts, THE Backend SHALL move every `running` Project whose `project_metadata` has `pipeline_started_at` to `failed` through the status gate, with the error message "Interrupted: the backend restarted before this project finished."
+3. THE Backend SHALL leave a `running` Project without `pipeline_started_at` unchanged, because rows written directly (the dev seed) were never launched.
+4. WHEN recovery fails any run or Project, THE Backend SHALL log a warning with the counts.
+
+### Requirement 25: Return Project Results, Experiments, and the Transcript
+
+**User Story:** As a team member, I want to see the paper, the analysis, and each experiment's runs with a reproduced flag, so that I can judge the result without reading the database.
+
+#### Acceptance Criteria
+
+1. WHEN a member requests `GET /api/projects/{project_id}`, THE Backend SHALL also return `paper_source_ref` (the Paper's source reference) and `analysis` (the Analysis_Result content, or null when none was written).
+2. WHEN a member requests a Project, THE Backend SHALL return `experiments[]`, each with its id, name, number, hyperparameters, `paper_metrics`, `config_found`, its `runs` (id, variant, status, metrics, `created_at`, `finished_at`), and a `reproduced` flag.
+3. THE Backend SHALL set an Experiment's `reproduced` flag from the Report: true when the Experiment id is in `reproduced`, false when it is in `not_reproduced`, and null when there is no Report or the id is in neither list. Experiments are ordered by number then name, and each Experiment's runs by `created_at`.
+4. WHEN a member requests `GET /api/projects/{project_id}/transcript`, THE Backend SHALL return `path`, `content` (at most the last 200,000 bytes of the Transcript file, decoded as UTF-8), and `truncated` (true when the file was longer). IF the Project has no `transcript_path` or the file is missing, THEN THE Backend SHALL return `404`. IF the acting User is not a member of the Owning_Team, THEN THE Backend SHALL return `403`. A malformed id returns `400`.
+5. WHEN a non-member reads a public Project, THE Backend SHALL return `""` for `paper_source_ref`, null for `analysis`, and `[]` for `experiments`.
