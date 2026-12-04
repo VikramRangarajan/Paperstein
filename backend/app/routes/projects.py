@@ -31,17 +31,18 @@ an explicit typed response model (Req 5.1–5.5, 16.4). The id is parsed from th
 path so a malformed id yields ``400`` (Req 5.7) and a well-formed but unknown id
 yields ``404`` (Req 5.6). Access follows visibility: a ``private`` Project is
 readable only by a member of its Owning_Team (``403`` otherwise), a ``public``
-Project by any resolved User (Req 11.3, 11.4). A member of the Owning_Team
-(whether the Project is private or public) sees the full payload: the id,
-status, the associated Repository_Reference, the acquired ``repo_url`` when
-present (Req 5.2), the Fix_Records when ``completed`` (empty list when none,
+Project by any resolved User (Req 11.3, 11.4).
+
+The results of a Project are readable by every reader the access rule admits:
+the id, status, the associated Repository_Reference, the acquired ``repo_url``
+when present (Req 5.2), the Fix_Records when ``completed`` (empty list when none,
 Req 5.3), the ``error_message`` when ``failed`` (Req 5.4), the
-``rejection_reason`` when ``rejected`` (Req 5.5), and the persisted Report when
-one exists (Req 16.4). A non-member reading a ``public`` Project (public
-discovery) sees only the discovery-safe subset (id, status, the associated
-Repository_Reference, and the acquired ``repo_url`` when present), with the
-team-private operational diagnostics (``error_message``, ``rejection_reason``,
-``fix_records``, ``report``, ``activity``, ``transcript_path``) withheld (Req 11.4).
+``rejection_reason`` when ``rejected`` (Req 5.5), the persisted Report when one
+exists (Req 16.4), and the ``paper_source_ref``, ``analysis`` and ``experiments``.
+So a non-member reading a ``public`` Project sees the same results as a member.
+Only the team-private operational fields (``activity`` and ``transcript_path``)
+are members-only and stay ``None`` for a non-member (Req 11.4); the transcript
+route is likewise members-only.
 
 ``GET /api/teams/{team_id}/projects`` is member-guarded and lists the team's
 Projects as id/status summaries, returning an empty collection when none
@@ -307,12 +308,12 @@ class ProjectDetailResponse(BaseModel):
     ``completed`` (an empty list when none) and is ``None`` otherwise (Req 5.3).
     ``error_message`` is populated when the Project ``failed`` (Req 5.4) and
     ``rejection_reason`` when it was ``rejected`` (Req 5.5). ``report`` is the
-    persisted Report when one exists, else ``None`` (Req 16.4). ``activity`` (the
-    agent's current-activity line) and ``transcript_path`` (the live run
-    transcript file) are team-private operational fields: members only, as are
-    ``paper_source_ref``, ``analysis`` (the Analysis_Result content, ``None``
-    when absent) and ``experiments`` (ordered by number then name); a non-member
-    sees ``""``, ``None`` and ``[]`` for them.
+    persisted Report when one exists, else ``None`` (Req 16.4). ``paper_source_ref``,
+    ``analysis`` (the Analysis_Result content, ``None`` when absent) and
+    ``experiments`` (ordered by number then name) are results, readable by any
+    reader of the Project. ``activity`` (the agent's current-activity line) and
+    ``transcript_path`` (the live run transcript file) are team-private
+    operational fields: members only, ``None`` for a non-member.
     """
 
     id: UUID
@@ -490,18 +491,15 @@ async def get_project(
     by a member of its Owning_Team (otherwise ``403``), while a ``public``
     Project is readable by any resolved User.
 
-    The acting User's Membership in the Owning_Team is resolved once. A member
-    (of a private or public Project) receives the full payload: the Project id,
-    status, and the associated Repository_Reference, plus the acquired
-    ``repo_url`` when present (Req 5.2), the list of Fix_Records when
-    ``completed`` (an empty list when none, Req 5.3), the ``error_message`` when
-    ``failed`` (Req 5.4), the ``rejection_reason`` when ``rejected`` (Req 5.5),
-    and the persisted Report when one exists (Req 16.4). A non-member reading a
-    ``public`` Project (public discovery) receives only the discovery-safe
-    subset (id, status, the associated Repository_Reference, and the acquired
-    ``repo_url`` when present); the team-private operational diagnostics
-    (``error_message``, ``rejection_reason``, ``fix_records``, ``report``) are
-    withheld (Req 11.4).
+    The acting User's Membership in the Owning_Team is resolved once. Results
+    are public to every reader who passes the access check: the Project id,
+    status, Repository_Reference, ``repo_url`` when present (Req 5.2), the
+    Fix_Records when ``completed`` (empty list when none, Req 5.3), the
+    ``error_message`` when ``failed`` (Req 5.4), the ``rejection_reason`` when
+    ``rejected`` (Req 5.5), the persisted Report when one exists (Req 16.4), and
+    ``paper_source_ref``, ``analysis`` and ``experiments``. Only ``activity``
+    and ``transcript_path`` are team-private: they are returned to members and
+    withheld (``None``) from a non-member of a public Project (Req 11.4).
 
     Raises:
         HTTPException: ``400`` on a malformed id, ``404`` on an unknown id, or
@@ -531,24 +529,6 @@ async def get_project(
 
     repository_reference = await _get_repository_reference(session, project.paper_id)
 
-    if not is_member:
-        # Public discovery read: expose only the discovery-safe fields and keep
-        # the team-private operational diagnostics hidden (Req 11.4).
-        return ProjectDetailResponse(
-            id=project.id,
-            name=project.name,
-            status=project.status,
-            visibility=project.visibility,
-            repository_reference=repository_reference,
-            repo_url=project.repo_url,
-            fix_records=None,
-            error_message=None,
-            rejection_reason=None,
-            report=None,
-            activity=None,
-            transcript_path=None,
-        )
-
     fix_records = (
         await _get_fix_records(session, project.id) if project.status == "completed" else None
     )
@@ -570,8 +550,8 @@ async def get_project(
         error_message=error_message,
         rejection_reason=rejection_reason,
         report=report,
-        activity=project.activity,
-        transcript_path=project.transcript_path,
+        activity=project.activity if is_member else None,
+        transcript_path=project.transcript_path if is_member else None,
         paper_source_ref=paper_source_ref,
         analysis=analysis,
         experiments=experiments,

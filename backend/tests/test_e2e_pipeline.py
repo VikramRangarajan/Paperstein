@@ -594,13 +594,13 @@ async def test_non_member_read_follows_project_visibility(
 
     # Non-member is refused the private Project (Req 11.3) ...
     assert private_read.status_code == 403
-    # ... but may read the public one, seeing the discovery-safe subset (Req 11.4).
+    # ... but may read the public one, seeing its results (Req 11.4).
     assert public_read.status_code == 200
     public_payload = public_read.json()
     assert public_payload["status"] == "submitted"
-    # Team-private operational diagnostics are withheld from the non-member.
-    assert public_payload["report"] is None
-    assert public_payload["error_message"] is None
+    # Team-private operational fields are withheld from the non-member.
+    assert public_payload["activity"] is None
+    assert public_payload["transcript_path"] is None
 
 
 @pytest.mark.anyio

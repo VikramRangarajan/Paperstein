@@ -98,10 +98,28 @@ real pipeline code run over the local worker without Kiro, run
 
 **Run the real agent.** This needs `kiro-cli`, `git`, `gh`, a `KIRO_API_KEY`, and a
 `GITHUB_TOKEN` scoped to your fork organization. Run the backend on the host with only the
-database in Compose (see [Running the real agent](#running-the-real-agent)), sign up, create a
+database in Compose (see [Running the real agent](#running-the-real-agent)), create an account
+with `python -m app.create_user` (see [Judging access](#judging-access)), log in, create a
 team, and submit a paper. Watch the project page for activity, or
 `tail -f transcripts/<project_id>.md`. A small CPU paper such as fastText takes about ten
 minutes. For Slurm, see [Running experiments on a Slurm cluster](#running-experiments-on-a-slurm-cluster-skypilot).
+
+## Judging access
+
+Self-service sign-up is off by default: `POST /api/users` returns 403 and the sign-up page only
+shows a notice. Set `PAPERSTEIN_SIGNUP_ENABLED=true` (also accepts `1`/`yes`) to turn the API
+back on; the local Compose stack sets it for you, a public deployment should not. The example
+users from `app.seed` exist only in local databases, since the seed refuses non-local hosts.
+
+The operator creates the judge account, optionally adding it to an existing team as a member:
+
+```bash
+cd backend && python -m app.create_user --username judge --name "Kiroween judge" --team-id <team>
+```
+
+The command works against whatever `DATABASE_URL` points at. It prints the username and password
+once to stdout. Set `PAPERSTEIN_NEW_USER_PASSWORD` to choose the password, otherwise a random one
+is generated. It refuses an existing username or a missing team.
 
 ## Stack
 

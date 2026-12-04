@@ -59,6 +59,7 @@ describe("renderRoute (signed out)", () => {
     const root = document.createElement("div");
     renderRoute(root, signedOutStore(), routerAt("/signup"));
     expect(root.querySelector(".auth-page h2")?.textContent).toBe("Sign up");
+    expect(root.textContent).toContain("Account creation is disabled");
   });
 
   test("falls back to login for any other path when signed out", () => {
@@ -266,27 +267,6 @@ describe("mountApp", () => {
     await settle();
     // Signed in → navigated to "/" and the shell is shown.
     expect(router.currentPath()).toBe("/");
-    expect(root.querySelector(".layout")).not.toBeNull();
-  });
-
-  test("the sign-up page's success navigates into the app", async () => {
-    stubCommon({
-      "POST /api/users": () => ({ status: 201, body: TEST_USER }),
-      "POST /api/sessions": () => ({
-        status: 200,
-        body: { access_token: "jwt", token_type: "bearer", user: TEST_USER },
-      }),
-    });
-    const store = signedOutStore();
-    const root = document.createElement("div");
-    const router = routerAt("/signup");
-    await mountApp(root, store, router);
-    const inputs = root.querySelectorAll("input");
-    (inputs[0] as HTMLInputElement).value = "Ada";
-    (inputs[1] as HTMLInputElement).value = "ada";
-    (inputs[2] as HTMLInputElement).value = "s3cretpw!";
-    root.querySelector(".auth-page button")?.dispatchEvent(new Event("click"));
-    await settle();
     expect(root.querySelector(".layout")).not.toBeNull();
   });
 

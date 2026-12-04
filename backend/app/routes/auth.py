@@ -12,6 +12,7 @@ returned — the only user-shaped payload a client receives is its own identity
 via :class:`~app.routes.me.CurrentUserResponse`.
 """
 
+import os
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -26,6 +27,19 @@ from app.routes.me import CurrentUserResponse
 from app.security import create_access_token, hash_password, verify_password
 
 router = APIRouter(tags=["auth"])
+
+SIGNUP_DISABLED_DETAIL = "Account creation is disabled during the Kiroween judging period."
+_TRUTHY = frozenset({"1", "true", "yes"})
+
+
+def signup_enabled() -> bool:
+    """Return whether self-service sign-up is on.
+
+    Controlled by ``PAPERSTEIN_SIGNUP_ENABLED``: only ``1``/``true``/``yes``
+    (case-insensitive, surrounding whitespace ignored) enable it. Unset or any
+    other value leaves it disabled, so a public deployment is closed by default.
+    """
+    return os.environ.get("PAPERSTEIN_SIGNUP_ENABLED", "").strip().lower() in _TRUTHY
 
 
 class SignUpRequest(BaseModel):
@@ -70,9 +84,12 @@ async def sign_up(
     than creating a duplicate).
 
     Raises:
-        HTTPException: ``409`` when the username already exists; ``422`` (from
-            the request model) on a blank/short field.
+        HTTPException: ``403`` when sign-up is disabled (the default); ``409``
+            when the username already exists; ``422`` (from the request model)
+            on a blank/short field.
     """
+    if not signup_enabled():
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=SIGNUP_DISABLED_DETAIL)
     existing = await session.execute(select(User).where(User.username == payload.username))
     if existing.scalars().first() is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="Username already taken")
