@@ -6,7 +6,7 @@
 
 import { api } from "../../api/client.ts";
 import type { MemberResponse, TeamDetailResponse } from "../../api/types.ts";
-import { clear, el } from "../dom.ts";
+import { clear, el, link } from "../dom.ts";
 import { field } from "../field.ts";
 import type { SessionStore } from "../session.ts";
 import { loadInto, runMutation } from "../view.ts";
@@ -135,6 +135,7 @@ export function buildTeamDetailPage(
     void loadInto(region, load, (data) =>
       el("div", {}, [
         el("h2", {}, [`${data.team.name} — you are ${data.team.role}`]),
+        el("p", {}, [link(`/teams/${teamId}/knowledge`, "Knowledge base")]),
         buildMembers(session, teamId, data.members, render),
         buildManage(session, data.team, render, () => navigate("/account")),
       ]),

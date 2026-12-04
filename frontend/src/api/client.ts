@@ -14,6 +14,9 @@ import type {
   CurrentUserResponse,
   FeedItemResponse,
   HealthResponse,
+  KnowledgePaperAddRequest,
+  KnowledgePaperAddResponse,
+  KnowledgeSearchResultResponse,
   LoginRequest,
   MemberResponse,
   MembershipResponse,
@@ -29,6 +32,7 @@ import type {
   TeamDetailResponse,
   TeamUpdateRequest,
   TokenResponse,
+  TranscriptResponse,
   UpdateProfileRequest,
   UUID,
 } from "./types.ts";
@@ -213,6 +217,34 @@ export const api = {
 
   deleteProject(token: string, projectId: string): Promise<void> {
     return request<void>(`/projects/${projectId}`, { method: "DELETE", token });
+  },
+
+  getTranscript(token: string, projectId: string): Promise<TranscriptResponse> {
+    return request<TranscriptResponse>(`/projects/${projectId}/transcript`, { token });
+  },
+
+  addKnowledgePaper(
+    token: string,
+    teamId: UUID,
+    body: KnowledgePaperAddRequest,
+  ): Promise<KnowledgePaperAddResponse> {
+    return request<KnowledgePaperAddResponse>(`/teams/${teamId}/knowledge/papers`, {
+      method: "POST",
+      token,
+      body,
+    });
+  },
+
+  searchKnowledge(
+    token: string,
+    teamId: UUID,
+    query: string,
+  ): Promise<KnowledgeSearchResultResponse[]> {
+    return request<KnowledgeSearchResultResponse[]>(`/teams/${teamId}/knowledge/search`, {
+      method: "POST",
+      token,
+      body: { query },
+    });
   },
 
   getFeed(token: string): Promise<FeedItemResponse[]> {

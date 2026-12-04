@@ -234,4 +234,22 @@ describe("api wrappers", () => {
     expect(result.status).toBe("ok");
     expect(calls[0][0]).toBe("/api/health");
   });
+
+  test("getTranscript GETs the transcript path", async () => {
+    const { calls } = stubFetch(200, { path: "t", content: "c", truncated: false });
+    const result = await api.getTranscript("jwt", "proj-1");
+    expect(result.content).toBe("c");
+    expect(calls[0][0]).toBe("/api/projects/proj-1/transcript");
+  });
+
+  test("addKnowledgePaper / searchKnowledge POST to the team knowledge paths", async () => {
+    const add = stubFetch(201, { node_id: "n" });
+    await api.addKnowledgePaper("jwt", "t1", { source_ref: "arXiv:1" });
+    expect(add.calls[0][0]).toBe("/api/teams/t1/knowledge/papers");
+    expect(add.calls[0][1].method).toBe("POST");
+    const search = stubFetch(200, []);
+    await api.searchKnowledge("jwt", "t1", "q");
+    expect(search.calls[0][0]).toBe("/api/teams/t1/knowledge/search");
+    expect(JSON.parse(search.calls[0][1].body as string)).toEqual({ query: "q" });
+  });
 });

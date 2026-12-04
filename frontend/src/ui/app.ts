@@ -18,6 +18,7 @@ import { clear, el } from "./dom.ts";
 import { buildLoginPage, buildSignUpPage } from "./login.ts";
 import { buildAccountPage } from "./pages/account.ts";
 import { buildFeedPage } from "./pages/feed.ts";
+import { buildKnowledgePage } from "./pages/knowledge.ts";
 import { buildProjectDetailPage } from "./pages/project_detail.ts";
 import { buildProjectsPage } from "./pages/projects.ts";
 import { buildTeamDetailPage } from "./pages/team_detail.ts";
@@ -34,7 +35,8 @@ export function buildRouter(): Router {
     .add("/projects")
     .add("/projects/:id")
     .add("/account")
-    .add("/teams/:id");
+    .add("/teams/:id")
+    .add("/teams/:id/knowledge");
 }
 
 /**
@@ -91,6 +93,8 @@ function buildPage(
       return buildAccountPage(session, navigate);
     case "/teams/:id":
       return buildTeamDetailPage(session, params.id, navigate);
+    case "/teams/:id/knowledge":
+      return buildKnowledgePage(session, params.id);
     default:
       return buildFeedPage(session);
   }

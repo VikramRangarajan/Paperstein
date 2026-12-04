@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import type { ProjectDetailResponse } from "../../api/types.ts";
+import type { Experiment, ProjectDetailResponse } from "../../api/types.ts";
 import { settle, signedInStore, stubRoutes } from "../test_support.ts";
 import { buildProjectDetailPage } from "./project_detail.ts";
 
@@ -24,6 +24,53 @@ const FULL: ProjectDetailResponse = {
   },
   activity: null,
   transcript_path: null,
+  paper_source_ref: "arXiv:1607.01759",
+  analysis: null,
+  experiments: [],
+};
+
+const EXPERIMENT: Experiment = {
+  id: "e1",
+  name: "Table 1",
+  number: 1,
+  hyperparameters: { lr: 0.1, layers: [1, 2], opt: { name: "sgd" } },
+  config_found: true,
+  paper_metrics: { acc: 0.91, f1: 0.5 },
+  reproduced: true,
+  runs: [
+    {
+      id: "r1",
+      variant: "baseline",
+      status: "succeeded",
+      metrics: { acc: 0.5 },
+      created_at: "",
+      finished_at: "",
+    },
+    {
+      id: "r2",
+      variant: "baseline",
+      status: "succeeded",
+      metrics: { acc: 0.6123456, loss: 1 },
+      created_at: "",
+      finished_at: "",
+    },
+    {
+      id: "r3",
+      variant: "baseline",
+      status: "failed",
+      metrics: {},
+      created_at: "",
+      finished_at: null,
+    },
+    {
+      id: "r4",
+      variant: "fixed",
+      status: "succeeded",
+      metrics: { acc: 0.9 },
+      created_at: "",
+      finished_at: "",
+    },
+  ],
 };
 
 function stub(
@@ -156,5 +203,186 @@ describe("project detail page", () => {
       calls.some(([url, init]) => url === "/api/projects/p1" && init.method === "DELETE"),
     ).toBe(true);
     expect(navigated).toBe("/projects");
+  });
+
+  test("links the paper (arXiv and URL) and repo, plain text otherwise", async () => {
+    stub({
+      ...FULL,
+      report: {
+        ...(FULL.report as NonNullable<typeof FULL.report>),
+        repo_url: "https://github.com/bot/r",
+      },
+    });
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {});
+    await settle();
+    const hrefs = [...page.querySelectorAll("a")].map((a) => a.getAttribute("href"));
+    expect(hrefs).toContain("https://arxiv.org/abs/1607.01759");
+    expect(hrefs).toContain("https://github.com/bot/b");
+    expect(hrefs).toContain("https://github.com/bot/r");
+
+    stub({ ...FULL, paper_source_ref: "javascript:alert(1)", repo_url: null });
+    const plain = buildProjectDetailPage(signedInStore(), "p1", () => {});
+    await settle();
+    expect([...plain.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual([]);
+    expect(plain.textContent).toContain("javascript:alert(1)");
+  });
+
+  test("results show badges, metrics from latest succeeded runs, and failed status", async () => {
+    stub({
+      ...FULL,
+      experiments: [
+        EXPERIMENT,
+        {
+          ...EXPERIMENT,
+          id: "e2",
+          name: "Pending",
+          reproduced: null,
+          config_found: false,
+          runs: [],
+          hyperparameters: {},
+        },
+        {
+          ...EXPERIMENT,
+          id: "e3",
+          name: "Nope",
+          reproduced: false,
+          runs: [
+            {
+              id: "x",
+              variant: "fixed",
+              status: "running",
+              metrics: {},
+              created_at: "",
+              finished_at: null,
+            },
+          ],
+        },
+      ],
+      report: {
+        ...(FULL.report as NonNullable<typeof FULL.report>),
+        reproduced: ["e1"],
+        not_reproduced: ["e3", "unknown"],
+      },
+    });
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {});
+    await settle();
+    const blocks = [...page.querySelectorAll(".experiment")];
+    expect(blocks.map((b) => b.querySelector(".badge")?.textContent)).toEqual([
+      "reproduced",
+      "pending",
+      "not reproduced",
+    ]);
+    const rows = [...blocks[0].querySelectorAll("tbody tr")].map((tr) =>
+      [...tr.children].map((c) => c.textContent),
+    );
+    expect(rows).toEqual([
+      ["acc", "0.91", "0.6123 (latest run: failed)", "0.9"],
+      ["f1", "0.5", "— (latest run: failed)", "—"],
+      ["loss", "—", "1 (latest run: failed)", "—"],
+    ]);
+    expect(blocks[0].textContent).toContain("sgd");
+    expect(blocks[1].textContent).toContain("No config found");
+    expect(blocks[1].textContent).toContain("None recorded");
+    expect(blocks[2].textContent).toContain("(latest run: running)");
+    const text = page.textContent ?? "";
+    expect(text).toContain("Reproduced");
+    expect(text).toContain("Table 1");
+    expect(text).toContain("Nope, unknown");
+  });
+
+  test("shows an empty results state", async () => {
+    stub(FULL);
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {});
+    await settle();
+    expect(page.querySelector(".results .empty")?.textContent).toContain("No experiments");
+  });
+
+  test("renders analysis as headings, text, lists, and nested lists safely", async () => {
+    stub({
+      ...FULL,
+      analysis: { goal: "<b>x</b>", steps: ["a", "b"], meta: { n: 3, ok: true, none: null } },
+    });
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {});
+    await settle();
+    const analysis = page.querySelector(".analysis") as HTMLElement;
+    expect([...analysis.querySelectorAll("h3")].map((h) => h.textContent)).toEqual([
+      "goal",
+      "steps",
+      "meta",
+    ]);
+    expect(analysis.querySelector("b")).toBeNull();
+    expect(analysis.textContent).toContain("<b>x</b>");
+    expect(analysis.querySelectorAll("ul li").length).toBe(2);
+    expect(analysis.querySelector("dl dt")?.textContent).toBe("n");
+    expect(analysis.textContent).toContain("true");
+    expect(analysis.textContent).toContain("—");
+  });
+
+  test("Reload re-fetches without any automatic refresh", async () => {
+    const { calls } = stub(FULL);
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {});
+    await settle();
+    const count = () => calls.filter(([u]) => u === "/api/projects/p1").length;
+    expect(count()).toBe(1);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(count()).toBe(1);
+    (page.querySelector("button.small") as HTMLButtonElement).dispatchEvent(new Event("click"));
+    await settle();
+    expect(count()).toBe(2);
+  });
+
+  test("transcript loads only on click, with truncation note", async () => {
+    const { calls } = stub(
+      { ...FULL, transcript_path: "t.md" },
+      {
+        "GET /api/projects/p1/transcript": () => ({
+          status: 200,
+          body: { path: "t.md", content: "hello log", truncated: true },
+        }),
+      },
+    );
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {});
+    await settle();
+    expect(calls.some(([u]) => u.endsWith("/transcript"))).toBe(false);
+    const show = [...page.querySelectorAll("button")].find(
+      (b) => b.textContent === "Show transcript",
+    );
+    show?.dispatchEvent(new Event("click"));
+    await settle();
+    expect(page.querySelector("pre.transcript")?.textContent).toBe("hello log");
+    expect(page.textContent).toContain("Transcript truncated.");
+  });
+
+  test("transcript shows a 403 message, other errors, and no truncation note", async () => {
+    let reply: { status: number; body: unknown } = { status: 403, body: { detail: "no" } };
+    stub({ ...FULL, transcript_path: "t.md" }, { "GET /api/projects/p1/transcript": () => reply });
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {});
+    await settle();
+    const show = [...page.querySelectorAll("button")].find(
+      (b) => b.textContent === "Show transcript",
+    );
+    show?.dispatchEvent(new Event("click"));
+    await settle();
+    expect(page.textContent).toContain("Only team members");
+    reply = { status: 404, body: { detail: "none" } };
+    show?.dispatchEvent(new Event("click"));
+    await settle();
+    expect(page.textContent).toContain("Error 404");
+    reply = { status: 200, body: { path: "t.md", content: "x", truncated: false } };
+    show?.dispatchEvent(new Event("click"));
+    await settle();
+    expect(page.textContent).not.toContain("truncated");
+  });
+
+  test("a non-ApiError transcript failure is shown", async () => {
+    stub({ ...FULL, transcript_path: "t.md" });
+    const page = buildProjectDetailPage(signedInStore(), "p1", () => {});
+    await settle();
+    globalThis.fetch = (() => Promise.reject(new Error("offline"))) as unknown as typeof fetch;
+    [...page.querySelectorAll("button")]
+      .find((b) => b.textContent === "Show transcript")
+      ?.dispatchEvent(new Event("click"));
+    await settle();
+    expect(page.textContent).toContain("offline");
   });
 });
