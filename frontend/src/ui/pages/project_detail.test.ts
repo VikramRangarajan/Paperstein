@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import type { Experiment, ProjectDetailResponse } from "../../api/types.ts";
+import type { Experiment, ProjectDetailResponse, ProjectStatus } from "../../api/types.ts";
 import { settle, signedInStore, stubRoutes } from "../test_support.ts";
 import { buildProjectDetailPage } from "./project_detail.ts";
 
@@ -117,6 +117,22 @@ describe("project detail page", () => {
     await settle();
     expect(bare.textContent ?? "").not.toContain("Activity");
     expect(bare.textContent ?? "").not.toContain("Transcript");
+  });
+
+  test("shows the activity row for submitted projects and hides it once finished", async () => {
+    for (const status of ["submitted", "running"] as ProjectStatus[]) {
+      stub({ ...FULL, status, activity: "Analyzing paper" });
+      const page = buildProjectDetailPage(signedInStore(), "p1", () => {});
+      await settle();
+      expect(page.textContent ?? "").toContain("Analyzing paper");
+    }
+    for (const status of ["completed", "failed", "rejected"] as ProjectStatus[]) {
+      stub({ ...FULL, status, activity: "Analyzing paper and cloning fastText fork" });
+      const page = buildProjectDetailPage(signedInStore(), "p1", () => {});
+      await settle();
+      expect(page.textContent ?? "").not.toContain("Activity");
+      expect(page.textContent ?? "").not.toContain("Analyzing paper");
+    }
   });
 
   test("shows error and rejection rows when present", async () => {
