@@ -11,6 +11,8 @@ driven in-process through httpx2's ASGI transport; the real SQL runs against the
 Postgres service container in CI.
 """
 
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -22,6 +24,9 @@ from app import deps
 from app.db import get_session
 from app.main import app
 from app.models import (
+    Analysis_Result,
+    Experiment,
+    ExperimentRun,
     Fix_Record,
     Membership,
     Paper,
@@ -494,3 +499,207 @@ async def test_list_team_projects_empty_collection() -> None:
 
     assert response.status_code == 200
     assert response.json() == []
+
+
+_EXP_A = UUID(int=11)
+_EXP_B = UUID(int=12)
+_EXP_C = UUID(int=13)
+
+
+@pytest.mark.anyio
+async def test_get_project_member_gets_results_fields() -> None:
+    project = _project(status="completed")
+    paper = Paper(id=_PAPER_ID, source_ref="arxiv:2401.1", repository_reference_id=None)
+    analysis = Analysis_Result(project_id=_PROJECT_ID, content={"goal": "x"})
+    # Unsorted on purpose: number then name decides the order.
+    exps = [
+        Experiment(
+            id=_EXP_B, project_id=_PROJECT_ID, name="b", number=2, paper_metrics={"acc": 0.9}
+        ),
+        Experiment(id=_EXP_C, project_id=_PROJECT_ID, name="a", number=2),
+        Experiment(
+            id=_EXP_A, project_id=_PROJECT_ID, name="z", number=1, hyperparameters={"lr": 0.1}
+        ),
+    ]
+    report = Report(
+        project_id=_PROJECT_ID,
+        reproduced=[_EXP_A],
+        not_reproduced=[_EXP_B],
+        summary="s",
+    )
+    response = await _get_project(
+        {
+            Project: [project],
+            Paper: [paper],
+            Analysis_Result: [analysis],
+            Experiment: exps,
+            Fix_Record: [],
+            Report: [report],
+        }
+    )
+
+    body = response.json()
+    assert body["paper_source_ref"] == "arxiv:2401.1"
+    assert body["analysis"] == {"goal": "x"}
+    assert [(e["name"], e["number"]) for e in body["experiments"]] == [("z", 1), ("a", 2), ("b", 2)]
+    assert [e["reproduced"] for e in body["experiments"]] == [True, None, False]
+    first = body["experiments"][0]
+    assert first["id"] == str(_EXP_A)
+    assert first["hyperparameters"] == {"lr": 0.1}
+    assert first["config_found"] is False
+    assert first["paper_metrics"] == {}
+    assert first["runs"] == []
+    assert body["experiments"][2]["paper_metrics"] == {"acc": 0.9}
+
+
+@pytest.mark.anyio
+async def test_get_project_experiment_runs_ordered_by_created_at() -> None:
+    project = _project(status="completed")
+    paper = Paper(id=_PAPER_ID, source_ref="arxiv:1", repository_reference_id=None)
+    experiment = Experiment(id=_EXP_A, project_id=_PROJECT_ID, name="e", number=1)
+    early = datetime(2026, 1, 1, tzinfo=UTC)
+    late = datetime(2026, 1, 2, tzinfo=UTC)
+    runs = [
+        ExperimentRun(
+            experiment_id=_EXP_A,
+            variant="fixed",
+            status="succeeded",
+            metrics={"acc": 0.9},
+            created_at=late,
+            finished_at=late,
+        ),
+        ExperimentRun(experiment_id=_EXP_A, variant="baseline", status="failed", created_at=early),
+    ]
+    response = await _get_project(
+        {
+            Project: [project],
+            Paper: [paper],
+            Experiment: [experiment],
+            ExperimentRun: runs,
+            Fix_Record: [],
+            Report: [],
+        }
+    )
+
+    body = response.json()
+    assert body["analysis"] is None
+    experiment_body = body["experiments"][0]
+    assert experiment_body["reproduced"] is None
+    got = experiment_body["runs"]
+    assert [r["variant"] for r in got] == ["baseline", "fixed"]
+    assert got[0]["finished_at"] is None
+    assert got[1]["metrics"] == {"acc": 0.9}
+    assert got[1]["status"] == "succeeded"
+    assert got[1]["finished_at"].startswith("2026-01-02")
+
+
+@pytest.mark.anyio
+async def test_get_project_missing_paper_gives_empty_source_ref() -> None:
+    response = await _get_project({Project: [_project()], Paper: [], Report: []})
+    assert response.json()["paper_source_ref"] == ""
+
+
+@pytest.mark.anyio
+async def test_get_project_public_non_member_does_not_get_results_fields() -> None:
+    project = _project(visibility="public", status="completed")
+    paper = Paper(id=_PAPER_ID, source_ref="arxiv:1", repository_reference_id=None)
+    response = await _get_project(
+        {
+            Project: [project],
+            Paper: [paper],
+            Membership: [],
+            Analysis_Result: [Analysis_Result(project_id=_PROJECT_ID, content={"a": 1})],
+            Experiment: [Experiment(project_id=_PROJECT_ID, name="e", number=1)],
+        }
+    )
+    body = response.json()
+    assert body["paper_source_ref"] == ""
+    assert body["analysis"] is None
+    assert body["experiments"] == []
+
+
+async def _get_transcript(rows: dict[type, list[Any]], project_id: str = str(_PROJECT_ID)):
+    if Membership not in rows:
+        rows = {
+            **rows,
+            Membership: [Membership(id=uuid4(), user_id=_USER_ID, team_id=_TEAM_ID, role="member")],
+        }
+    app.dependency_overrides[get_session] = _override_session(_FakeSession(rows))
+    app.dependency_overrides[deps.get_current_user] = _override_current_user()
+    try:
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
+            return await client.get(f"/api/projects/{project_id}/transcript")
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.anyio
+async def test_transcript_returns_whole_small_file(tmp_path: Path) -> None:
+    path = tmp_path / "t.md"
+    path.write_text("hello \u2603", encoding="utf-8")
+    response = await _get_transcript({Project: [_project(transcript_path=str(path))]})
+    assert response.status_code == 200
+    assert response.json() == {"path": str(path), "content": "hello \u2603", "truncated": False}
+
+
+@pytest.mark.anyio
+async def test_transcript_truncates_to_last_200000_bytes(tmp_path: Path) -> None:
+    path = tmp_path / "t.md"
+    path.write_bytes(b"a" * 50 + b"b" * 200_000)
+    response = await _get_transcript({Project: [_project(transcript_path=str(path))]})
+    body = response.json()
+    assert body["truncated"] is True
+    assert body["content"] == "b" * 200_000
+
+
+@pytest.mark.anyio
+async def test_transcript_exactly_at_limit_is_not_truncated(tmp_path: Path) -> None:
+    path = tmp_path / "t.md"
+    path.write_bytes(b"c" * 200_000)
+    response = await _get_transcript({Project: [_project(transcript_path=str(path))]})
+    assert response.json()["truncated"] is False
+
+
+@pytest.mark.anyio
+async def test_transcript_invalid_utf8_is_replaced(tmp_path: Path) -> None:
+    path = tmp_path / "t.md"
+    path.write_bytes(b"ok\xff")
+    response = await _get_transcript({Project: [_project(transcript_path=str(path))]})
+    assert response.json()["content"] == "ok\ufffd"
+
+
+@pytest.mark.anyio
+async def test_transcript_without_path_is_404() -> None:
+    response = await _get_transcript({Project: [_project()]})
+    assert response.status_code == 404
+    assert response.json()["detail"] == "This project has no transcript"
+
+
+@pytest.mark.anyio
+async def test_transcript_missing_file_is_404(tmp_path: Path) -> None:
+    project = _project(transcript_path=str(tmp_path / "gone.md"))
+    response = await _get_transcript({Project: [project]})
+    assert response.status_code == 404
+    assert response.json()["detail"] == "The transcript file is missing"
+
+
+@pytest.mark.anyio
+async def test_transcript_non_member_is_403_even_when_public(tmp_path: Path) -> None:
+    path = tmp_path / "t.md"
+    path.write_text("secret")
+    project = _project(visibility="public", transcript_path=str(path))
+    response = await _get_transcript({Project: [project], Membership: []})
+    assert response.status_code == 403
+
+
+@pytest.mark.anyio
+async def test_transcript_unknown_project_is_404() -> None:
+    response = await _get_transcript({Project: []})
+    assert response.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_transcript_malformed_id_is_400() -> None:
+    response = await _get_transcript({}, project_id="not-a-uuid")
+    assert response.status_code == 400

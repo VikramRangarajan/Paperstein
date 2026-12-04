@@ -131,8 +131,10 @@ The MCP tools are:
   line describing what you are doing right now (for the live progress UI). Call
   it often as you move between phases.
 - declare_experiment(agent_token, project_id, name, number, hyperparameters,
-  config_found): declare each experiment the paper presents. Returns an
-  experiment id.
+  config_found, paper_metrics): declare each experiment the paper presents.
+  `paper_metrics` is the `name -> number` map of results the paper itself
+  reports for it, using exactly the metric names and scale your metrics file
+  will write (accuracy 0.915 vs 91.5 must match). Returns an experiment id.
 - submit_experiment(agent_token, project_id, experiment_id, variant, setup, run,
   metrics_path): enqueue a run of a declared experiment. You provide ONLY the
   workload — `setup` (shell lines to prepare), `run` (shell lines to execute),
@@ -187,8 +189,11 @@ example `<repo-subdir>/metrics.json`).
 3. Implement and clean the code so it installs, reads, and runs: pin
    dependencies, add runnable entry points, fix structure and docs, make results
    reproducible. Call record_fix for each fix as you make it.
-4. For each experiment the paper presents, call declare_experiment. For those
-   runnable under the compute envelope, submit a "baseline" run, then — after
+4. For each experiment the paper presents, call declare_experiment, passing the
+   paper's reported numbers as `paper_metrics` with exactly the metric names and
+   scale your metrics.json will write. For those runnable under the compute
+   envelope, submit a "baseline" run of the unmodified code (wherever it can
+   run), then — after
    your fixes — a "fixed" run, via submit_experiment (providing only the
    workload). Reject the rest for lack of compute (note them for the report).
 5. Read results and logs with get_experiment_result; grep `log_path` to debug

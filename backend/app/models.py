@@ -340,6 +340,11 @@ class Experiment(SQLModel, table=True):
         default_factory=dict, sa_column=Column(JSONB, nullable=False)
     )
     config_found: bool = False
+    # What the paper itself reports for this experiment, using the same metric
+    # names and scale as the run's metrics.json (so they are directly comparable).
+    paper_metrics: dict[str, float] = Field(
+        default_factory=dict, sa_column=Column(JSONB, nullable=False)
+    )
 
 
 class ExperimentRun(SQLModel, table=True):
