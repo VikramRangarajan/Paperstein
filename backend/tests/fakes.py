@@ -13,8 +13,6 @@ them and substitute them through :mod:`app.pipeline.providers`.
 * :class:`HangingAgentRunner` never returns (it awaits an Event that is never
   set), so a tiny agent-pipeline budget deterministically trips the
   orchestrator's end-to-end wall-clock timeout without real sleeping (Req 2.4).
-* :class:`FakeContainerService` returns canned container results, including a
-  cap-exceeded worker outcome (Req 8.5).
 * :class:`FakeWorkerPool` returns canned :class:`ExperimentOutcome`\\ s (with a
   short ``log_tail``), including a cap-exceeded one (Req 8.6, 13.4, 15.2).
 * :class:`FakeEmbeddingService` returns a deterministic fixed-width vector
@@ -132,48 +130,6 @@ class HangingAgentRunner:
             self.cancelled = True
             raise
         return _canned_success()  # pragma: no cover - the Event is never set
-
-
-class FakeContainerService:
-    """A canned :class:`~app.pipeline.containers.ContainerService` for tests.
-
-    Satisfies the :class:`~app.pipeline.containers.ContainerService` Protocol
-    structurally and performs no Docker work. :meth:`build_image` returns a fixed
-    image id, :meth:`run_agent_container` returns the canned successful
-    :class:`AgentResult`, :meth:`run_worker_container` returns a canned
-    :class:`ExperimentOutcome` (a cap-exceeded one when constructed with
-    ``cap_exceeded=True``), and :meth:`teardown` records the torn-down container
-    id in :attr:`torn_down`.
-    """
-
-    def __init__(self, cap_exceeded: bool = False) -> None:
-        self.cap_exceeded = cap_exceeded
-        self.torn_down: list[str] = []
-
-    async def build_image(self, context_dir: Path, tag: str) -> str:
-        """Return a fixed fake image id for ``tag`` without building anything."""
-        return f"fake-image:{tag}"
-
-    async def run_agent_container(self, image: str, mount: Path, config: Path) -> AgentResult:
-        """Return the canned successful :class:`AgentResult`."""
-        return _canned_success()
-
-    async def run_worker_container(
-        self, image: str, cmd: list[str], mount: Path
-    ) -> ExperimentOutcome:
-        """Return a canned worker outcome, cap-exceeded when so configured."""
-        if self.cap_exceeded:
-            return ExperimentOutcome(status="failed", cap_exceeded=True)
-        return ExperimentOutcome(
-            metrics={"accuracy": 0.91},
-            status="succeeded",
-            artifact_ref="artifacts/run.log",
-            log_tail="run complete\n",
-        )
-
-    async def teardown(self, container_id: str) -> None:
-        """Record ``container_id`` as torn down."""
-        self.torn_down.append(container_id)
 
 
 _DEFAULT_BASELINE_METRICS: dict[str, float] = {"accuracy": 0.90}

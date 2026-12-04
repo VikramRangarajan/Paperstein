@@ -3,7 +3,6 @@
 These tests never open a live database or touch Docker/GitHub. They assert that
 the in-test fakes (:mod:`tests.fakes`) satisfy the seam Protocols
 (:class:`~app.pipeline.agent.AgentRunner`,
-:class:`~app.pipeline.containers.ContainerService`,
 :class:`~app.pipeline.containers.WorkerPool`) via ``isinstance`` against the
 ``@runtime_checkable`` Protocols and structural calls, drive the agent's
 success / rejection / error outcomes and the cap-exceeded
@@ -29,8 +28,8 @@ from app.pipeline.agent import (
     FixRecordInput,
     RepositoryReferenceInput,
 )
-from app.pipeline.containers import ContainerService, ExperimentOutcome, WorkerPool
-from tests.fakes import FakeAgentRunner, FakeContainerService, FakeWorkerPool
+from app.pipeline.containers import ExperimentOutcome, WorkerPool
+from tests.fakes import FakeAgentRunner, FakeWorkerPool
 
 
 @pytest.fixture
@@ -61,7 +60,6 @@ def _context() -> AgentContext:
 
 def test_fakes_satisfy_their_protocols() -> None:
     assert isinstance(FakeAgentRunner(), AgentRunner)
-    assert isinstance(FakeContainerService(), ContainerService)
     assert isinstance(FakeWorkerPool(), WorkerPool)
 
 
@@ -203,42 +201,6 @@ def test_agent_result_rejects_success_missing_analysis() -> None:
         AgentResult(repo_url="https://github.com/acme/demo")
 
 
-# --- ContainerService -------------------------------------------------------
-
-
-@pytest.mark.anyio
-async def test_fake_container_service_operations() -> None:
-    service = FakeContainerService()
-
-    image = await service.build_image(Path("/ctx"), "demo")
-    assert image == "fake-image:demo"
-
-    agent_result = await service.run_agent_container(image, Path("/mount"), Path("/cfg.json"))
-    assert agent_result.succeeded() is True
-
-    outcome = await service.run_worker_container(image, ["python", "run.py"], Path("/mount"))
-    assert outcome.status == "succeeded"
-    assert outcome.cap_exceeded is False
-    assert outcome.metrics == {"accuracy": 0.91}
-    assert outcome.artifact_ref == "artifacts/run.log"
-    assert outcome.log_tail == "run complete\n"
-
-    await service.teardown("container-xyz")
-    assert service.torn_down == ["container-xyz"]
-
-
-@pytest.mark.anyio
-async def test_fake_container_service_cap_exceeded_worker() -> None:
-    service = FakeContainerService(cap_exceeded=True)
-
-    outcome = await service.run_worker_container("img", ["python", "run.py"], Path("/mount"))
-
-    # A resource rejection, not an error: cap_exceeded marks it (Req 13.4, 15.2).
-    assert outcome.cap_exceeded is True
-    assert outcome.status == "failed"
-    assert outcome.metrics == {}
-
-
 # --- WorkerPool -------------------------------------------------------------
 
 
@@ -288,8 +250,6 @@ def test_experiment_outcome_defaults() -> None:
 def test_providers_raise_when_unregistered() -> None:
     with pytest.raises(LookupError, match="agent_runner"):
         providers.get_agent_runner()
-    with pytest.raises(LookupError, match="container_service"):
-        providers.get_container_service()
     with pytest.raises(LookupError, match="worker_pool"):
         providers.get_worker_pool()
 
@@ -302,15 +262,6 @@ def test_use_agent_runner_overrides_and_restores() -> None:
     # Restored to the prior (unregistered) state.
     with pytest.raises(LookupError):
         providers.get_agent_runner()
-
-
-def test_use_container_service_overrides_and_restores() -> None:
-    fake = FakeContainerService()
-    restore = providers.use_container_service(fake)
-    assert providers.get_container_service() is fake
-    restore()
-    with pytest.raises(LookupError):
-        providers.get_container_service()
 
 
 def test_use_worker_pool_overrides_and_restores() -> None:
@@ -338,14 +289,12 @@ def test_nested_override_restores_previous_not_unregistered() -> None:
 
 def test_reset_providers_clears_all_overrides() -> None:
     providers.use_agent_runner(FakeAgentRunner())
-    providers.use_container_service(FakeContainerService())
     providers.use_worker_pool(FakeWorkerPool())
 
     providers.reset_providers()
 
     for getter in (
         providers.get_agent_runner,
-        providers.get_container_service,
         providers.get_worker_pool,
     ):
         with pytest.raises(LookupError):
