@@ -127,6 +127,7 @@ The MCP tools are:
 
 - write_analysis(agent_token, project_id, content): record your structured
   analysis of the paper (what the code should do, what the repo should contain).
+  `content` must include a `title` field holding the paper's exact title.
 - set_activity(agent_token, project_id, activity): post a short human-readable
   line describing what you are doing right now (for the live progress UI). Call
   it often as you move between phases.

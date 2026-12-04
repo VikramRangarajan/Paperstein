@@ -49,6 +49,7 @@ from app.models import (
     ExperimentRun,
     Fix_Record,
     FixCategory,
+    Paper,
     RunSpec,
     RunVariant,
 )
@@ -209,6 +210,21 @@ async def get_experiment_result(agent_token: str, project_id: UUID, run_id: UUID
         }
 
 
+def _analysis_title(content: dict[str, Any]) -> str | None:
+    """Return the stripped non-empty ``title`` (or ``paper_title``) string in ``content``."""
+    for key in ("title", "paper_title"):
+        value = content.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _has_title(metadata: dict[str, Any]) -> bool:
+    """Return whether ``metadata`` already carries a non-empty string ``title``."""
+    title = metadata.get("title")
+    return isinstance(title, str) and bool(title.strip())
+
+
 @mcp.tool
 async def write_analysis(agent_token: str, project_id: UUID, content: dict[str, Any]) -> None:
     """Persist one :class:`~app.models.Analysis_Result` for the Project.
@@ -216,7 +232,9 @@ async def write_analysis(agent_token: str, project_id: UUID, content: dict[str, 
     Gated by ``agent_token`` for ``project_id`` and scoped to that Project.
     ``content`` is the analysis JSONB document, persisted verbatim as the
     Project's one Analysis_Result (mirroring
-    :func:`app.pipeline.orchestrator._persist_analysis`).
+    :func:`app.pipeline.orchestrator._persist_analysis`). A non-empty string
+    ``title`` (or ``paper_title``) in ``content`` is also stored as the Paper's
+    ``extracted_metadata["title"]`` unless the Paper already has a title.
 
     Raises:
         ToolError: when the Project is unknown or the token does not match it.
@@ -224,6 +242,16 @@ async def write_analysis(agent_token: str, project_id: UUID, content: dict[str, 
     async with db.get_session_factory()() as session:
         project = await _authenticate(project_id, agent_token, session)
         session.add(Analysis_Result(project_id=project.id, content=content))
+        title = _analysis_title(content)
+        if title is not None:
+            paper = (
+                (await session.execute(select(Paper).where(Paper.id == project.paper_id)))
+                .scalars()
+                .first()
+            )
+            if paper is not None and not _has_title(paper.extracted_metadata):
+                paper.extracted_metadata = {**paper.extracted_metadata, "title": title}
+                session.add(paper)
         await session.commit()
 
 

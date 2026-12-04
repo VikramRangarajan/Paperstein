@@ -48,7 +48,11 @@ from sqlmodel import select
 
 from app.db import get_session
 from app.deps import require_team_member
-from app.knowledge import add_paper_to_kb, get_team_knowledge_base
+from app.knowledge import (
+    add_paper_to_kb,
+    find_kb_node_for_source_ref,
+    get_team_knowledge_base,
+)
 from app.models import KB_Edge, KB_Node, Membership, Paper, Project, Relationship
 from app.pipeline.providers import get_embedding_service
 
@@ -216,7 +220,9 @@ async def add_knowledge_paper(
     *existing* Paper is added — no new Paper is created — so inserting the KB_Node
     under the acting Team's KB makes the public Project's ``kb_add_count`` reflect
     the new distinct Team (Req 14.3). For ``source_ref`` a new Paper is created
-    and added (Req 14.2).
+    and added (Req 14.2). A Paper whose normalized ``source_ref`` already has a
+    node in the KB is not added again: the existing node is returned (``201``,
+    ``edge_count`` ``0``) and no Paper row is created.
 
     The Team's Knowledge_Base is resolved by lookup on the unique ``team_id``
     (never created here). The node embedding and its edges are computed through
@@ -261,7 +267,8 @@ async def add_knowledge_paper(
         paper = Paper(source_ref=payload.source_ref)
 
     try:
-        if payload.public_project_id is None:
+        existing_node = await find_kb_node_for_source_ref(session, knowledge_base, paper.source_ref)
+        if existing_node is None and payload.public_project_id is None:
             session.add(paper)
         node, edge_count = await add_paper_to_kb(session, knowledge_base, paper)
         await session.commit()
@@ -274,7 +281,7 @@ async def add_knowledge_paper(
 
     return KnowledgePaperAddResponse(
         node_id=node.id,
-        paper_id=paper.id,
+        paper_id=node.paper_id,
         knowledge_base_id=knowledge_base.id,
         edge_count=edge_count,
         repo_url=repo_url,

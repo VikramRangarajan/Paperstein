@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import type { KnowledgeNodeResponse } from "../api/types.ts";
-import { edgeWidth, indexGraph, nodeLabel, paperName, shortRef } from "./knowledge_model.ts";
+import {
+  edgeWidth,
+  indexGraph,
+  labelStyle,
+  nodeLabel,
+  paperName,
+  relatedSummary,
+  shortRef,
+} from "./knowledge_model.ts";
 
 const node = (id: string, title: string | null, ref = `arXiv:${id}`): KnowledgeNodeResponse => ({
   node_id: id,
@@ -28,6 +36,23 @@ describe("knowledge model", () => {
     expect(nodeLabel(node("a", null, "1607.01759"))).toBe("arXiv:1607.01759");
     expect(paperName(node("a", "Attention"))).toBe("Attention");
     expect(paperName(node("a", null))).toBe("arXiv:a");
+  });
+
+  test("shortRef finds an arXiv id anywhere in the reference", () => {
+    expect(shortRef("see arXiv:1607.01759v2 (fastText)")).toBe("arXiv:1607.01759v2");
+    expect(nodeLabel(node("a", null, "https://example.com/p/2101.00001"))).toBe("arXiv:2101.00001");
+  });
+
+  test("labelStyle shrinks labels in narrow containers", () => {
+    expect(labelStyle(390)).toEqual({ fontSize: 9, maxWidth: 70 });
+    expect(labelStyle(900)).toEqual({ fontSize: 10, maxWidth: 120 });
+  });
+
+  test("relatedSummary omits zero counts", () => {
+    expect(relatedSummary({ author: [], keyword: [1, 2], semantic: [1] })).toBe(
+      "2 shared keywords · 1 similar content",
+    );
+    expect(relatedSummary({ author: [], keyword: [], semantic: [] })).toBe("No related papers");
   });
 
   test("edgeWidth scales with weight and clamps", () => {

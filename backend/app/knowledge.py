@@ -65,6 +65,33 @@ async def get_team_knowledge_base(session: AsyncSession, team_id: UUID) -> Knowl
     return knowledge_base
 
 
+def normalize_source_ref(source_ref: str) -> str:
+    """Return the dedupe key for a Paper's ``source_ref`` (stripped and casefolded)."""
+    return source_ref.strip().casefold()
+
+
+async def find_kb_node_for_source_ref(
+    session: AsyncSession, knowledge_base: Knowledge_Base, source_ref: str
+) -> KB_Node | None:
+    """Return the KB's existing node whose Paper has the same normalized ``source_ref``.
+
+    A Knowledge_Base holds one node per paper: submitting the same paper again
+    reuses its node instead of adding a duplicate. When legacy duplicates exist
+    the earliest node (by id) is returned so the choice is deterministic.
+    """
+    key = normalize_source_ref(source_ref)
+    result = await session.execute(
+        select(KB_Node).where(KB_Node.knowledge_base_id == knowledge_base.id)
+    )
+    matches: list[KB_Node] = []
+    for node in result.scalars().all():
+        paper_result = await session.execute(select(Paper).where(Paper.id == node.paper_id))
+        node_paper = paper_result.scalars().first()
+        if node_paper is not None and normalize_source_ref(node_paper.source_ref) == key:
+            matches.append(node)
+    return min(matches, key=lambda node: node.id.bytes) if matches else None
+
+
 async def add_paper_to_kb(
     session: AsyncSession, knowledge_base: Knowledge_Base, paper: Paper
 ) -> tuple[KB_Node, int]:
@@ -77,7 +104,14 @@ async def add_paper_to_kb(
     node and every edge to the session (Req 14.2, 14.3, 14.5). Only staging is
     done here; the caller owns the ``commit`` so the KB add joins the caller's
     transaction. Returns the new node and the number of edges staged.
+
+    If the KB already holds a node for a Paper with the same normalized
+    ``source_ref`` (see :func:`normalize_source_ref`), nothing is staged and that
+    existing node is returned with ``0`` edges.
     """
+    existing_node = await find_kb_node_for_source_ref(session, knowledge_base, paper.source_ref)
+    if existing_node is not None:
+        return existing_node, 0
     embedding = await get_embedding_service().embed(paper.source_ref)
     node = KB_Node(
         knowledge_base_id=knowledge_base.id,
