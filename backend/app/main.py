@@ -50,15 +50,27 @@ PARALLEL_RUNS_ENV = "PAPERSTEIN_PARALLEL_RUNS"
 def parallel_runs() -> int:
     """How many experiment runs may execute at once (``PAPERSTEIN_PARALLEL_RUNS``, default 1).
 
+    Values above 1 are only allowed with the SkyPilot worker (each run gets its own
+    cluster); the local subprocess worker shares one workspace and CPU node, so it
+    stays serial.
+
     Raises:
         ValueError: when the variable is set but not a positive integer.
+        RuntimeError: when it is above 1 and ``WORKER_BACKEND`` is not ``skypilot``.
     """
     raw = os.environ.get(PARALLEL_RUNS_ENV, "").strip()
     if not raw:
         return 1
     if not raw.isdigit() or int(raw) < 1:
         raise ValueError(f"{PARALLEL_RUNS_ENV}={raw!r} must be a positive integer")
-    return int(raw)
+    runs = int(raw)
+    backend = os.environ.get(_WORKER_BACKEND_ENV) or _DEFAULT_WORKER_BACKEND
+    if runs > 1 and backend != "skypilot":
+        raise RuntimeError(
+            f"{PARALLEL_RUNS_ENV}={runs} requires {_WORKER_BACKEND_ENV}=skypilot "
+            f"(got {backend!r}); parallel runs are only supported with the SkyPilot worker"
+        )
+    return runs
 
 
 def build_worker_pool() -> WorkerPool:
@@ -167,9 +179,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     """
     get_database_url()
     get_jwt_secret()
+    workers = parallel_runs()  # fail fast on a bad value, before touching the database
     await create_tables()
     await _recover_interrupted_work()
-    queue = ExperimentQueue(workers=parallel_runs())
+    queue = ExperimentQueue(workers=workers)
     queue.start()
     restores = [
         use_experiment_queue(queue),

@@ -32,7 +32,7 @@ services:
     dockerfilePath: ./frontend/Dockerfile
     envVars:
       - key: BACKEND_URL
-        fromService:
-          type: web
-          name: paperstein-api
-          envVarKey: RENDER_EXTERNAL_URL
+        # Public URL of paperstein-api, e.g. https://paperstein-api.onrender.com. Render prompts
+        # for it on first apply (see deploy/DEPLOY.md); free web services cannot receive
+        # private-network traffic, so the private host cannot be used here.
+        sync: false
