@@ -16,8 +16,8 @@ access decision and are all exercised here:
 * ``GET /api/projects/{project_id}``, the visibility-aware read
   (:func:`app.routes.projects.get_project`): a ``private`` Project is ``403`` for
   a non-member, a ``public`` Project is readable by any resolved User but a
-  non-member receives only the discovery-safe subset with the team-private
-  operational diagnostics withheld;
+  non-member receives the same results as a member, with only the team-private
+  ``activity`` and ``transcript_path`` withheld;
 * ``POST /api/teams/{team_id}/projects``, the member-guarded submit/modify path
   (:func:`app.routes.projects.submit_project` behind
   :func:`app.deps.require_team_member`): a non-member is ``403`` regardless of
@@ -46,8 +46,8 @@ is the invariant itself, applied to every example:
 
 * READ allowed (``200``) iff the Project is ``public`` OR the User is a member;
   a non-member reading a ``private`` Project is ``403``; a non-member reading a
-  ``public`` Project is ``200`` but with ``error_message``, ``rejection_reason``,
-  ``fix_records`` and ``report`` all withheld.
+  ``public`` Project is ``200`` with the same results as a member, but with
+  ``activity`` and ``transcript_path`` withheld.
 * MODIFY (the member-guarded submit and team listing) allowed iff the User is a
   member; a non-member is ``403`` whatever the Project's visibility.
 
@@ -207,8 +207,8 @@ def test_property2_access_invariant(visibility: Visibility, is_member: bool, rol
 
     * READ (``GET /api/projects/{id}``): ``200`` iff ``public`` OR member; a
       non-member + ``private`` is ``403``; a non-member + ``public`` is ``200``
-      but with every team-private diagnostic withheld. A member always sees the
-      full payload (diagnostics present).
+      with the same results as a member but without ``activity`` and
+      ``transcript_path``.
     * MODIFY (``POST /api/teams/{team_id}/projects`` and the member-guarded
       ``GET /api/teams/{team_id}/projects`` listing): ``200``/``201`` iff member,
       ``403`` otherwise, independent of the Project's visibility.
@@ -241,18 +241,13 @@ def test_property2_access_invariant(visibility: Visibility, is_member: bool, rol
             assert read.status_code == 200
             body = read.json()
             assert body["id"] == str(project_id)
-            if is_member:
-                # A member of the owning team sees the full payload: the
-                # team-private operational diagnostics are present.
-                assert body["error_message"] == "agent timed out"
-                assert body["report"] is not None
-            else:
-                # A non-member reading a public Project gets only the
-                # discovery-safe subset; diagnostics are withheld (Req 11.4).
-                assert body["error_message"] is None
-                assert body["rejection_reason"] is None
-                assert body["fix_records"] is None
-                assert body["report"] is None
+            # Results are public for every reader who may read the Project.
+            assert body["error_message"] == "agent timed out"
+            assert body["report"] is not None
+            if not is_member:
+                # Team-private operational fields stay members-only (Req 11.4).
+                assert body["activity"] is None
+                assert body["transcript_path"] is None
         else:
             # A private Project is never readable by a non-member (Req 11.3).
             assert not is_member and visibility == "private"

@@ -134,7 +134,7 @@ Status model: `submitted → running → completed | failed | rejected`. Require
 6. IF the Project id does not exist, THEN THE Backend SHALL return `404`.
 7. IF the Project id is malformed, THEN THE Backend SHALL return `400`.
 8. WHEN an API_Client requests `GET /api/teams/{team_id}/projects` as a member, THE Backend SHALL return each Project of that Team with its id, name, and Project_Status, and an empty collection when there are none. `GET /api/me/projects` lists the acting User's Projects across Teams.
-9. WHEN a member requests a Project, THE Backend SHALL include the Report if one exists, `activity` (the Agent's current-activity line), and `transcript_path`. A non-member reading a public Project receives only id, name, status, Visibility, Repository_Reference, and `repo_url`.
+9. WHEN an API_Client requests a Project it may read, THE Backend SHALL include the Report if one exists. WHEN a member requests a Project, THE Backend SHALL also include `activity` (the Agent's current-activity line) and `transcript_path`. WHEN a non-member reads a public Project, THE Backend SHALL return `null` for `activity` and `transcript_path`.
 
 ### Requirement 6: Persist Data in Postgres
 
@@ -212,7 +212,7 @@ Supersedes the original "opaque auth reference" requirement. A User no longer ha
 1. WHEN the Backend creates a Project, THE Backend SHALL set the Owning_Team to the path Team and `created_by_user_id` to the acting User.
 2. WHEN the Backend creates a Project, THE Backend SHALL set Visibility to `private`.
 3. WHEN an API_Client requests a private Project and the acting User is not a member of its Owning_Team, THE Backend SHALL return `403`.
-4. WHERE a Project has Visibility `public`, THE Backend SHALL allow any authenticated User to read the discovery-safe fields listed in Requirement 5.9.
+4. WHERE a Project has Visibility `public`, THE Backend SHALL allow any authenticated User to read the Project's results, which are every field except `activity` and `transcript_path` (Requirements 5.9 and 25.5).
 5. WHEN an API_Client updates (`PATCH /api/projects/{id}`, `name` and/or `visibility`) or deletes (`DELETE /api/projects/{id}`) a Project, THE Backend SHALL apply the change only if the acting User is the leader of the Project's Owning_Team, and SHALL otherwise return `403`. (Narrows the original "any member" rule to the leader.) Deleting a Project cascades to its analyses, fix records, report, agent sessions, experiments, and runs.
 
 ### Requirement 12: Extract Experiments and Map Them to Repository Configs
@@ -375,8 +375,8 @@ Unchanged in intent. The implemented behavior:
 
 #### Acceptance Criteria
 
-1. WHEN a member requests `GET /api/projects/{project_id}`, THE Backend SHALL also return `paper_source_ref` (the Paper's source reference) and `analysis` (the Analysis_Result content, or null when none was written).
-2. WHEN a member requests a Project, THE Backend SHALL return `experiments[]`, each with its id, name, number, hyperparameters, `paper_metrics`, `config_found`, its `runs` (id, variant, status, metrics, `created_at`, `finished_at`), and a `reproduced` flag.
+1. WHEN an API_Client that may read the Project requests `GET /api/projects/{project_id}`, THE Backend SHALL also return `paper_source_ref` (the Paper's source reference) and `analysis` (the Analysis_Result content, or null when none was written).
+2. WHEN an API_Client that may read the Project requests it, THE Backend SHALL return `experiments[]`, each with its id, name, number, hyperparameters, `paper_metrics`, `config_found`, its `runs` (id, variant, status, metrics, `created_at`, `finished_at`), and a `reproduced` flag.
 3. THE Backend SHALL set an Experiment's `reproduced` flag from the Report: true when the Experiment id is in `reproduced`, false when it is in `not_reproduced`, and null when there is no Report or the id is in neither list. Experiments are ordered by number then name, and each Experiment's runs by `created_at`.
 4. WHEN a member requests `GET /api/projects/{project_id}/transcript`, THE Backend SHALL return `path`, `content` (at most the last 200,000 bytes of the Transcript file, decoded as UTF-8), and `truncated` (true when the file was longer). IF the Project has no `transcript_path` or the file is missing, THEN THE Backend SHALL return `404`. IF the acting User is not a member of the Owning_Team, THEN THE Backend SHALL return `403`. A malformed id returns `400`.
-5. WHEN a non-member reads a public Project, THE Backend SHALL return `""` for `paper_source_ref`, null for `analysis`, and `[]` for `experiments`.
+5. WHEN a non-member reads a public Project, THE Backend SHALL return the same `paper_source_ref`, `analysis`, `experiments[]`, `fix_records`, `report`, `repo_url`, `error_message`, and `rejection_reason` as it returns to a member, and SHALL NOT return `activity` or `transcript_path`.

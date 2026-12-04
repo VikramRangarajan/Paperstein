@@ -354,10 +354,9 @@ async def test_get_public_project_readable_by_non_member() -> None:
 
 
 @pytest.mark.anyio
-async def test_get_public_project_non_member_hides_private_fields() -> None:
-    # A non-member reading a public project gets the discovery-safe subset only:
-    # id, status, repository reference, and repo_url. The team-private
-    # operational diagnostics are withheld even though the Project carries them.
+async def test_get_public_project_non_member_sees_results_not_operational_fields() -> None:
+    # Results of a public project are public: a non-member sees them. Only the
+    # team-private operational fields (activity, transcript_path) are withheld.
     repo_id = uuid4()
     project = _project(
         visibility="public",
@@ -403,11 +402,12 @@ async def test_get_public_project_non_member_hides_private_fields() -> None:
     assert body["status"] == "failed"
     assert body["repo_url"] == "https://github.com/octocat/Hello-World"
     assert body["repository_reference"]["owner"] == "octocat"
-    # Team-private operational diagnostics are withheld for a non-member.
-    assert body["error_message"] is None
-    assert body["rejection_reason"] is None
-    assert body["fix_records"] is None
-    assert body["report"] is None
+    # Results are visible to the non-member.
+    assert body["error_message"] == "agent timed out"
+    assert body["rejection_reason"] is None  # status is "failed", not "rejected"
+    assert body["fix_records"] is None  # only when completed
+    assert body["report"]["summary"] == "internal"
+    # Team-private operational fields are withheld for a non-member.
     assert body["activity"] is None
     assert body["transcript_path"] is None
 
@@ -600,22 +600,49 @@ async def test_get_project_missing_paper_gives_empty_source_ref() -> None:
 
 
 @pytest.mark.anyio
-async def test_get_project_public_non_member_does_not_get_results_fields() -> None:
-    project = _project(visibility="public", status="completed")
+async def test_get_project_public_non_member_gets_results_fields() -> None:
+    exp = Experiment(
+        project_id=_PROJECT_ID, name="e", number=1, paper_metrics={"acc": 0.9}, config_found=True
+    )
+    run = ExperimentRun(
+        experiment_id=exp.id, variant="baseline", status="succeeded", metrics={"acc": 0.8}
+    )
+    project = _project(
+        visibility="public", status="completed", activity="busy", transcript_path="/t.md"
+    )
     paper = Paper(id=_PAPER_ID, source_ref="arxiv:1", repository_reference_id=None)
+    report = Report(
+        project_id=_PROJECT_ID,
+        reproduced=[exp.id],
+        not_reproduced=[],
+        repo_url="https://github.com/o/r",
+        rejected_for_resources=False,
+        rejection_reason=None,
+        summary="s",
+    )
+    fix = Fix_Record(project_id=_PROJECT_ID, category="dependencies", summary="pinned")
     response = await _get_project(
         {
             Project: [project],
             Paper: [paper],
             Membership: [],
             Analysis_Result: [Analysis_Result(project_id=_PROJECT_ID, content={"a": 1})],
-            Experiment: [Experiment(project_id=_PROJECT_ID, name="e", number=1)],
+            Experiment: [exp],
+            ExperimentRun: [run],
+            Report: [report],
+            Fix_Record: [fix],
         }
     )
     body = response.json()
-    assert body["paper_source_ref"] == ""
-    assert body["analysis"] is None
-    assert body["experiments"] == []
+    assert body["paper_source_ref"] == "arxiv:1"
+    assert body["analysis"] == {"a": 1}
+    assert body["experiments"][0]["paper_metrics"] == {"acc": 0.9}
+    assert body["experiments"][0]["reproduced"] is True
+    assert body["experiments"][0]["runs"][0]["metrics"] == {"acc": 0.8}
+    assert body["fix_records"][0]["summary"] == "pinned"
+    assert body["report"]["summary"] == "s"
+    assert body["activity"] is None
+    assert body["transcript_path"] is None
 
 
 async def _get_transcript(rows: dict[type, list[Any]], project_id: str = str(_PROJECT_ID)):
