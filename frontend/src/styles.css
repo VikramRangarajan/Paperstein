@@ -12,6 +12,9 @@
   --blood: #ff6b6b;
   --blood-bg: #3a1417;
   --ok-bg: #12301a;
+  --rel-author: #ff9a2e;
+  --rel-keyword: #6fb1ff;
+  --rel-semantic: #7fff00;
   --font-display: Georgia, "Times New Roman", serif;
 }
 * {
@@ -393,4 +396,110 @@ details summary {
 }
 .banner-warning span {
   color: var(--pumpkin);
+}
+
+/* Knowledge graph */
+.kb-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.2rem;
+  list-style: none;
+  margin: 0 0 0.6rem;
+  padding: 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.kb-legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.kb-swatch {
+  display: inline-block;
+  width: 1.6rem;
+  border-top: 3px solid;
+}
+.kb-author {
+  border-color: var(--rel-author);
+  border-top-style: solid;
+}
+.kb-keyword {
+  border-color: var(--rel-keyword);
+  border-top-style: dashed;
+}
+.kb-semantic {
+  border-color: var(--rel-semantic);
+  border-top-style: dotted;
+}
+.kb-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 1rem;
+}
+.kb-canvas {
+  height: 480px;
+  min-width: 0;
+  background: var(--bg);
+  border: 1px solid var(--seam);
+  border-radius: 6px;
+}
+.kb-details {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  max-height: 480px;
+  overflow-y: auto;
+}
+.kb-details h3,
+.kb-body h3 {
+  margin: 0.2rem 0 0.4rem;
+  font-size: 1rem;
+}
+.kb-details h4 {
+  margin: 0.8rem 0 0.2rem;
+  font-size: 0.85rem;
+  color: var(--pumpkin);
+}
+.kb-papers button.kb-paper {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  text-align: left;
+  color: var(--text);
+}
+.kb-papers button.kb-paper:hover {
+  color: #08130a;
+}
+.kb-papers button.kb-paper:hover .muted {
+  color: #08130a;
+}
+.kb-papers button.kb-paper[aria-pressed="true"] {
+  border-color: var(--pumpkin);
+  box-shadow: 0 0 8px rgba(255, 154, 46, 0.5);
+}
+.kb-papers li {
+  padding: 0.2rem 0;
+}
+.kb-papers .kb-paper-name {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 700px) {
+  .layout {
+    flex-direction: column;
+  }
+  .sidebar {
+    width: auto;
+  }
+  .content {
+    min-width: 0;
+  }
+  .kb-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .kb-canvas {
+    height: 320px;
+  }
+  .kb-details {
+    max-height: none;
+  }
 }

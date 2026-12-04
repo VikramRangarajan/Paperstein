@@ -251,5 +251,8 @@ describe("api wrappers", () => {
     await api.searchKnowledge("jwt", "t1", "q");
     expect(search.calls[0][0]).toBe("/api/teams/t1/knowledge/search");
     expect(JSON.parse(search.calls[0][1].body as string)).toEqual({ query: "q" });
+    const graph = stubFetch(200, { nodes: [], edges: [] });
+    await api.getKnowledgeGraph("jwt", "t1");
+    expect(graph.calls[0][0]).toBe("/api/teams/t1/knowledge");
   });
 });
