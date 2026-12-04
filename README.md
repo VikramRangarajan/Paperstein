@@ -1,18 +1,111 @@
 # Paperstein 🧟
 
-Paperstein is a hackathon project built for **Kiroween** — Kiro's Halloween
-hackathon. Hand it an academic paper (think ML/AI papers with an attached code
-repo) and Paperstein analyzes the paper with an LLM, forks the paper's
-repository so the original is never touched, and fixes it up into something a
-person can actually install, read, and run.
+Paperstein takes an academic paper and brings its code back to life. A user submits a paper.
+An autonomous coding agent reads it, forks the paper's repository into a GitHub organization,
+cleans the code so it installs and runs, runs the paper's experiments, and decides for each
+one whether it reproduced. The result is a branch on the fork plus a report. A paper that
+needs more compute than the deployment grants is rejected for resources, not failed. It was
+built for **Kiroween**, Kiro's Halloween hackathon: research code is a pile of body parts, and
+Paperstein stitches it into something that lives.
 
-Research code is notoriously rough — a pile of body parts haphazardly stitched
-together. Paperstein is the doctor that stitches the monster back into something
-that lives.
+## How it works
+
+- **The agent is the pipeline.** One headless Kiro CLI process (`kiro-cli chat --no-interactive
+  --agent paperstein`) runs on the backend host. Its working directory is a per-project
+  workspace, `workspaces/<project_id>/`. There is no agent container.
+- **It reports through MCP.** The backend serves seven token-gated tools at `/mcp`
+  (`write_analysis`, `set_activity`, `declare_experiment`, `submit_experiment`,
+  `get_experiment_result`, `record_fix`, `write_report`). The agent never touches the database.
+- **Experiments go through a `WorkerPool`.** The agent sends only a workload (setup and run
+  commands). The server owns compute. `SubprocessWorkerPool` runs it as a local CPU subprocess
+  (default). `SkyPilotWorkerPool` runs it as a SkyPilot job on a Slurm cluster
+  (`WORKER_BACKEND=skypilot`). A single queue runs one experiment at a time.
+- **Forks are tidy.** One fork per upstream repository in a GitHub organization
+  (`PAPERSTEIN_GITHUB_ORG`), one branch per project (`paperstein/<project_id>`). The original is
+  never touched and `main` is never pushed.
+- **The verdict is the agent's.** `write_report` moves the project to `completed` (with the
+  experiments that did and did not reproduce) or `rejected` (not enough compute). A project the
+  agent leaves unfinished, or one that outlives a backend restart, becomes `failed`.
+
+Project status: `submitted → running → completed | failed | rejected`.
+
+```text
+ Browser (Vite + TS) ──/api, JWT──►  FastAPI backend (host or Compose)  ◄──── Postgres + pgvector
+                                      │        ▲
+                       spawns         │        │ MCP tool calls (/mcp, per-project token)
+                       subprocess     ▼        │
+                              kiro-cli agent "paperstein"
+                              cwd = workspaces/<project_id>/
+                                      │  gh + git                 submit_experiment
+                                      ▼                                  │
+                      GitHub org: fork per repo,                         ▼
+                      branch per project                    ExperimentQueue (one run at a time)
+                                                                         │
+                                                                    WorkerPool
+                                                          ┌──────────────┴──────────────┐
+                                                local CPU subprocess          SkyPilot ──► Slurm cluster
+```
+
+The full requirements, design, and task list are in `.kiro/specs/backend-systems-design/`.
+
+## Result: fastText on Slurm
+
+The agent reproduced Table 1 (AG News) of *Bag of Tricks for Efficient Text Classification*
+(Joulin et al., arXiv 1607.01759) from `facebookresearch/fastText`, running experiments on the
+Purdue Scholar Slurm cluster through SkyPilot. Accuracy, in percent:
+
+| AG News accuracy | Paper | Baseline (original code) | Fixed (agent's code) |
+| ---------------- | ----- | ------------------------ | -------------------- |
+| Unigram          | 91.5  | 91.2                     | 91.4                 |
+| Bigram           | 92.5  | 92.2                     | 92.3                 |
+
+Setup, an earlier run, caveats, and the problems found along the way are in
+`.kiro/specs/skypilot-slurm/results.md`.
+
+## How Kiro was used
+
+- **Specs.** `.kiro/specs/` holds two specs written before the code: `backend-systems-design`
+  (requirements in EARS form, design, tasks, and eight property-based test targets) and
+  `skypilot-slurm` (the Slurm integration and the verified paper run). Each task became one PR.
+- **Steering.** Six files in `.kiro/steering/` (`product`, `structure`, `tech`,
+  `python-standards`, `typescript-standards`, `workflow`) set the stack, layout, standards, and
+  the one-concern-per-PR, green-CI-only merge workflow.
+- **Hook.** `.kiro/hooks/block-gh-admin-merge.json` blocks any shell command containing
+  `--admin`, so branch protection cannot be bypassed.
+- **Custom agent and MCP server.** `.kiro/agents/paperstein.json` defines the agent that is the
+  product's engine: its prompt, tool allow-list, and shell command rules. The backend's MCP
+  server (`backend/app/mcp_server.py`) is how that agent reports back.
+- **Sub-agents.** Independent changes were built as parallel PRs, each in its own git worktree
+  and branch, by sub-agents.
+- **Kiro CLI headless as the engine.** Kiro is not only the development tool. The running product
+  launches the Kiro CLI in headless mode (`KIRO_API_KEY`) for every project.
+
+## Try it
+
+**Browse the app (no credentials).** This starts the stack with example data and the default
+local CPU worker.
+
+```bash
+cp .env.example .env        # set JWT_SECRET (e.g. `openssl rand -hex 32`); other keys can stay empty
+docker compose up --build
+docker compose exec backend python -m app.seed
+```
+
+Open http://localhost:8080 and log in as `alice` with password `paperstein`. The seed includes
+completed, rejected, failed, and in-progress projects, a feed, and knowledge bases. To see the
+real pipeline code run over the local worker without Kiro, run
+`cd backend && uv run pytest tests/test_e2e_cpu_pipeline.py --no-cov` (needs Postgres, see CI).
+
+**Run the real agent.** This needs `kiro-cli`, `git`, `gh`, a `KIRO_API_KEY`, and a
+`GITHUB_TOKEN` scoped to your fork organization. Run the backend on the host with only the
+database in Compose (see [Running the real agent](#running-the-real-agent)), sign up, create a
+team, and submit a paper. Watch the project page for activity, or
+`tail -f transcripts/<project_id>.md`. A small CPU paper such as fastText takes about ten
+minutes. For Slurm, see [Running experiments on a Slurm cluster](#running-experiments-on-a-slurm-cluster-skypilot).
 
 ## Stack
 
-- **Backend:** Python 3.14, FastAPI, SQLModel, Postgres (served via Uvicorn).
+- **Backend:** Python 3.14, FastAPI, SQLModel, Postgres with pgvector (served via Uvicorn).
 - **Frontend:** TypeScript, Vite, Bun.
 - **Infra:** Docker + Docker Compose (separate backend/frontend containers plus a
   Postgres `db` service).
@@ -22,7 +115,7 @@ See `.kiro/steering/` for the full project context, standards, and workflow.
 ## Running locally with Docker
 
 ```bash
-cp .env.example .env        # then fill in LLM_API_KEY, KIRO_API_KEY, GITHUB_TOKEN
+cp .env.example .env        # then fill in JWT_SECRET, and KIRO_API_KEY / GITHUB_TOKEN for the real agent
 docker compose up --build
 ```
 
@@ -114,10 +207,10 @@ docker compose exec backend python -m app.seed --reset  # drop ALL tables first,
 ```
 
 The seed only runs against a local database (`db` or `localhost`). It writes
-rows directly, so it never starts the pipeline. There is no real auth: pick a
-user by sending its reference in the `X-Auth-Reference` header.
+rows directly, so it never starts the pipeline. Log in as a seeded user with
+`POST /api/sessions` (or the login page): the password for every seeded user is `paperstein`.
 
-| User (`X-Auth-Reference`) | Teams                                       |
+| User (username)           | Teams                                       |
 | ------------------------- | ------------------------------------------- |
 | `alice`                   | Vision Lab (leader), NLP Group (member)     |
 | `bob`                     | Vision Lab (member)                         |
@@ -139,5 +232,7 @@ returns ranked results. Seed ids are fixed. To print one, run
 (keys look like `team:vision`, `project:attention`, `user:alice`).
 
 ```bash
-curl -H 'X-Auth-Reference: alice' localhost:8000/api/feed
+TOKEN=$(curl -s -X POST localhost:8000/api/sessions -H 'Content-Type: application/json' \
+  -d '{"username":"alice","password":"paperstein"}' | python3 -c 'import sys,json; print(json.load(sys.stdin)["access_token"])')
+curl -H "Authorization: Bearer $TOKEN" localhost:8000/api/feed
 ```

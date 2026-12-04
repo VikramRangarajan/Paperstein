@@ -30,14 +30,30 @@ The agent's code is on
 links are dead), trains both models with the paper's hyperparameters and a fixed seed, and
 writes `metrics.json`.
 
+## Confirmation run (after #91)
+
+A second project (`e66f2762-d8ca-4ac0-8cea-2bea87671c86`) ran the same paper on the same
+setup to check the fork and reporting fixes. It completed with both experiments reproduced,
+and this time the agent also ran the unmodified code as a baseline.
+
+| AG News accuracy | Paper | Baseline (before fixes) | Fixed (after fixes) |
+| ---------------- | ----- | ----------------------- | ------------------- |
+| Unigram          | 91.5  | 91.2                    | 91.4                |
+| Bigram           | 92.5  | 92.2                    | 92.3                |
+
+The agent reused the existing `Paperstein/fastText` fork, left `main` untouched, pushed
+[branch `paperstein/e66f2762-d8ca-4ac0-8cea-2bea87671c86`](https://github.com/Paperstein/fastText/tree/paperstein/e66f2762-d8ca-4ac0-8cea-2bea87671c86),
+and reported that URL in `write_report` itself.
+
 ## Caveats
 
-- No baseline runs. Upstream has no working AG News script, so the agent submitted only
-  "fixed" runs, and "reproduced" means "matches the paper's numbers".
-- The agent's final branch and the report's repo URL were set by hand for this run. #91 makes
-  the agent push to a per-project branch and report its URL itself.
-- Earlier attempts created extra forks `Paperstein/fastText-1` to `fastText-6`. They are
-  unused and can be deleted.
+- No baseline runs in the first project. Upstream has no working AG News script, so the agent
+  submitted only "fixed" runs, and "reproduced" means "matches the paper's numbers". The
+  confirmation run above does include baselines.
+- The first project's branch and report repo URL were set by hand. #91 makes the agent push to
+  a per-project branch and report its URL itself, which the confirmation run verified.
+- Earlier attempts created extra forks `Paperstein/fastText-1` to `fastText-6`. They have
+  been deleted.
 
 ## Problems found and fixed
 
