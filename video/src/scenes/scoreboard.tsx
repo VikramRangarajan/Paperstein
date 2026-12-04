@@ -16,8 +16,8 @@ export default labScene("scoreboard", function* (view) {
         const label = r.status === "rejected" ? "too big to raise" : `${r.reproduced}/${r.total} reproduced`;
         return (
           <Layout ref={refs[i]} direction="row" width={800} justifyContent="space-between" opacity={0}>
-            <Txt text={r.name} fontSize={36} fill={C.text} fontFamily={FONT} />
-            <Txt text={label} fontSize={34} fill={color} fontFamily={MONO} />
+            <Txt text={r.name.length > 26 ? `${r.name.slice(0, 25)}…` : r.name} fontSize={34} fill={C.text} fontFamily={FONT} />
+            <Txt text={label} fontSize={30} fill={color} fontFamily={MONO} />
           </Layout>
         );
       })}
