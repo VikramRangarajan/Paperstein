@@ -26,7 +26,10 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql://paperstein:paperstein@db:5432/paperstein}
+      # The local stack always uses the `db` service. `.env` may hold a hosted
+      # DATABASE_URL (`neon deploy` writes one there), so don't read it here;
+      # set LOCAL_DATABASE_URL to override.
+      DATABASE_URL: ${LOCAL_DATABASE_URL:-postgresql://paperstein:paperstein@db:5432/paperstein}
       BASE_URL: ${BASE_URL:-http://localhost:8000}
       JWT_SECRET: ${JWT_SECRET:-dev-insecure-change-me-to-a-32-byte-random-value}
       # Local dev stack only: allow API sign-up (off by default everywhere else).
