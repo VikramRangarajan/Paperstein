@@ -22,13 +22,23 @@ type FeedItem = {
   experiment_count?: number | null;
 };
 const feed = (await (await fetch(`${api}/api/feed`, { headers: auth })).json()) as FeedItem[];
-const rows = feed
-  .filter((p) => ["completed", "rejected"].includes(p.status) && !p.name.includes("(example data)"))
+
+// Short names for titles with no ":" subtitle to split on; anything else is only truncated by the scene.
+const SHORT_NAMES: Record<string, string> = {
+  "Categorical Reparameterization with Gumbel-Softmax": "Gumbel-Softmax",
+  "Neural Ordinary Differential Equations": "Neural ODEs",
+  "Auto-Encoding Variational Bayes": "VAE (Variational Bayes)",
+};
+const displayName = (name: string) => SHORT_NAMES[name] ?? name.split(":")[0].trim();
+
+const papers = feed
+  .filter((p) => p.status === "completed" && !p.name.endsWith("(example data)"))
   .map((p) => ({
-    name: p.name.split(":")[0].trim(),
-    status: p.status,
+    name: p.name,
+    displayName: displayName(p.name),
     reproduced: p.reproduced_count ?? 0,
     total: p.experiment_count ?? 0,
   }));
-writeFileSync("src/results.json", `${JSON.stringify(rows, null, 2)}\n`);
-console.log(rows);
+const out = { generated_at: new Date().toISOString(), papers };
+writeFileSync("src/results.json", `${JSON.stringify(out, null, 2)}\n`);
+console.log(out);
