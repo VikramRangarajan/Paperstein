@@ -601,3 +601,8 @@ button:disabled:hover {
   flex-direction: column;
   min-width: 0;
 }
+@media (max-width: 700px) {
+  .paper-ref {
+    flex: none;
+  }
+}
