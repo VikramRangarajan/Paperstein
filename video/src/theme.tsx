@@ -244,14 +244,33 @@ export function card(label: string, sub: string, color: string = C.green) {
   return { ref, node };
 }
 
-/** A screenshot in a stitched frame that slowly pushes in (Ken Burns). */
-export function* screenshot(view: View2D, src: string, seconds: number, from = 1, to = 1.12, y = -30) {
+/**
+ * A screenshot in a stitched frame that slowly pushes in (Ken Burns), then fades
+ * out and is removed so the next one doesn't stack on it. `fit` "width" fills the
+ * frame's width (full pages); "contain" shows the whole image centred (crops).
+ */
+export function* screenshot(
+  view: View2D,
+  src: string,
+  seconds: number,
+  from = 1,
+  to = 1.12,
+  y = -30,
+  fit: "width" | "contain" = "width",
+) {
   const img = createRef<Img>();
+  const frame = createRef<Rect>();
   view.add(
-    <Rect width={1500} height={844} y={y} clip radius={14} stroke={C.green} lineWidth={4} lineDash={[20, 10]}>
-      <Img ref={img} src={src} width={1500} scale={from} opacity={0} />
+    <Rect ref={frame} width={1500} height={844} y={y} clip radius={14} stroke={C.green} lineWidth={4} lineDash={[20, 10]} fill={C.panel}>
+      <Img ref={img} src={src} {...(fit === "width" ? { width: 1500 } : { height: 780 })} scale={from} opacity={0} />
     </Rect>,
   );
+  if (fit === "contain") {
+    const { x: w, y: h } = img().naturalSize();
+    if (w / h > 1440 / 780) img().size([1440, (1440 * h) / w]);
+  }
   yield* img().opacity(1, 0.5);
-  yield* img().scale(to, Math.max(seconds - 0.5, 0.5));
+  yield* img().scale(to, Math.max(seconds - 0.9, 0.5));
+  yield* frame().opacity(0, 0.4);
+  frame().remove();
 }

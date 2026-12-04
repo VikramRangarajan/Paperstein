@@ -31,8 +31,20 @@ await page.goto(`${web}${project}`, { waitUntil: "networkidle0" });
 await settle();
 await hideBanner();
 await page.screenshot({ path: `${out}project-top.png` });
-const cards = await page.$$("section.card");
-await cards[1]?.screenshot({ path: `${out}results.png` });
+// The results card, cropped to its tables so the video doesn't zoom into empty space.
+// PAPERSTEIN_RESULTS_PROJECT picks the project whose results are shown (default: the featured one).
+if (process.env.PAPERSTEIN_RESULTS_PROJECT) {
+  await page.goto(`${web}/projects/${process.env.PAPERSTEIN_RESULTS_PROJECT}`, { waitUntil: "networkidle0" });
+  await settle();
+  await hideBanner();
+}
+const clip = await page.$$eval("section.card", (cards) => {
+  const card = cards.find((c) => c.querySelector("h2")?.textContent?.trim() === "Results") ?? cards[1];
+  const box = card.getBoundingClientRect();
+  const right = Math.max(...[...card.querySelectorAll("table th, table td")].map((e) => e.getBoundingClientRect().right));
+  return { x: box.left + window.scrollX, y: box.top + window.scrollY, width: Math.min(box.width, right - box.left + 32), height: box.height };
+});
+await page.screenshot({ path: `${out}results.png`, clip, captureBeyondViewport: true });
 
 await page.goto(`${web}/knowledge`);
 await settle();
