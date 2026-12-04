@@ -140,6 +140,8 @@ export interface AgentSessionResponse {
 export interface KnowledgePaperAddRequest {
   source_ref?: string;
   public_project_id?: UUID;
+  /** Optional; only with `source_ref`. */
+  title?: string;
 }
 export interface KnowledgePaperAddResponse {
   node_id: UUID;
