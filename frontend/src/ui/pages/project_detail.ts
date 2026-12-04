@@ -39,7 +39,9 @@ function renderFacts(project: ProjectDetailResponse): HTMLElement {
   if (project.repository_reference !== null) {
     rows.push(detailRow("Source repo", project.repository_reference.host_url));
   }
-  if (project.activity !== null) {
+  // The activity line is only meaningful while the agent is still working.
+  const inProgress = project.status === "submitted" || project.status === "running";
+  if (inProgress && project.activity !== null) {
     rows.push(detailRow("Activity", project.activity));
   }
   if (project.transcript_path !== null) {
