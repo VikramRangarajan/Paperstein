@@ -236,7 +236,8 @@ describe("deep links, expiry and navigation", () => {
     const inputs = root.querySelectorAll("input");
     (inputs[0] as HTMLInputElement).value = "alice";
     (inputs[1] as HTMLInputElement).value = "pw";
-    root.querySelector(".auth-page button")?.dispatchEvent(new Event("click"));
+    // Login is a real <form> since #109; submit it the way Enter would.
+    root.querySelector(".auth-page form")?.dispatchEvent(new Event("submit", { cancelable: true }));
   }
 
   test("a protected URL opened signed out returns there after login", async () => {
