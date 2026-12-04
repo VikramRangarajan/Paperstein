@@ -174,11 +174,27 @@ function buildManage(
   ]);
 }
 
-/** Build the project detail page for the given project id. */
+/** How often a running project's page refreshes itself, in milliseconds. */
+export const AUTO_REFRESH_MS = 15_000;
+
+/** Whether the agent is still working, so the page should keep refreshing. */
+function inProgress(project: ProjectDetailResponse): boolean {
+  return project.status === "submitted" || project.status === "running";
+}
+
+/**
+ * Build the project detail page for the given project id.
+ *
+ * While the project is in progress the page re-fetches it every `refreshMs` and
+ * swaps the content in place (no loading flash), skipping a tick while the user
+ * is typing in one of its forms. It stops once the project finishes or the page
+ * is navigated away from.
+ */
 export function buildProjectDetailPage(
   session: SessionStore,
   projectId: string,
   navigate: (path: string) => void,
+  refreshMs: number = AUTO_REFRESH_MS,
 ): HTMLElement {
   const region = el("div", {}, []);
   const reload = el("button", { type: "button", class: "small" }, ["Reload"]);
@@ -188,26 +204,59 @@ export function buildProjectDetailPage(
     region,
   ]);
 
-  const render = (notice?: string): void => {
+  const view = (project: ProjectDetailResponse, notice?: string): Node => {
+    heading.textContent = project.name;
+    setTitle(project.name);
+    return el("div", {}, [
+      ...(notice === undefined ? [] : [el("p", { class: "status", role: "status" }, [notice])]),
+      renderFacts(project),
+      renderResults(project.experiments),
+      ...(project.analysis === null ? [] : [renderAnalysis(project.analysis)]),
+      ...(project.transcript_path === null ? [] : [buildTranscript(session, project.id)]),
+      ...(project.can_manage
+        ? [buildManage(session, project, render, () => navigate("/projects"))]
+        : []),
+    ]);
+  };
+
+  // Each full render starts a new refresh chain; older chains see a stale generation and stop.
+  let generation = 0;
+  const scheduleRefresh = (project: ProjectDetailResponse, gen: number): void => {
+    if (!inProgress(project)) {
+      return;
+    }
+    setTimeout(() => {
+      if (!page.isConnected || gen !== generation) {
+        return;
+      }
+      if (region.contains(document.activeElement)) {
+        scheduleRefresh(project, gen);
+        return;
+      }
+      api.getProject(session.accessToken, projectId).then(
+        (fresh) => {
+          if (gen === generation) {
+            region.replaceChildren(view(fresh));
+            scheduleRefresh(fresh, gen);
+          }
+        },
+        () => scheduleRefresh(project, gen),
+      );
+    }, refreshMs);
+  };
+
+  function render(notice?: string): void {
+    generation += 1;
+    const gen = generation;
     void loadInto(
       region,
       () => api.getProject(session.accessToken, projectId),
       (project) => {
-        heading.textContent = project.name;
-        setTitle(project.name);
-        return el("div", {}, [
-          ...(notice === undefined ? [] : [el("p", { class: "status", role: "status" }, [notice])]),
-          renderFacts(project),
-          renderResults(project.experiments),
-          ...(project.analysis === null ? [] : [renderAnalysis(project.analysis)]),
-          ...(project.transcript_path === null ? [] : [buildTranscript(session, project.id)]),
-          ...(project.can_manage
-            ? [buildManage(session, project, render, () => navigate("/projects"))]
-            : []),
-        ]);
+        scheduleRefresh(project, gen);
+        return view(project, notice);
       },
     );
-  };
+  }
   reload.addEventListener("click", () => render());
   render();
   return page;
