@@ -26,6 +26,7 @@ from app.models import (
     Membership,
     Paper,
     Project,
+    Project_Transcript,
     Report,
     Role,
     User,
@@ -52,6 +53,7 @@ class _Store:
             Fix_Record: [],
             Report: [],
             AgentSession: [],
+            Project_Transcript: [],
         }
 
     def add_rows(self, *rows: Any) -> None:
@@ -249,6 +251,7 @@ async def test_delete_project_cascades_children() -> None:
         Fix_Record(project_id=project.id, category="dependencies", summary="x"),
         Report(project_id=project.id),
         AgentSession(project_id=project.id, team_id=project.team_id, started_by_user_id=leader.id),
+        Project_Transcript(project_id=project.id, content="t"),
     )
 
     response = await _request(
@@ -264,6 +267,7 @@ async def test_delete_project_cascades_children() -> None:
         Fix_Record,
         Report,
         AgentSession,
+        Project_Transcript,
     ):
         assert store.count(model) == 0, model.__name__
     # The paper is project-agnostic and survives.

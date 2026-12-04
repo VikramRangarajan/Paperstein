@@ -20,7 +20,11 @@ the API). The database is Neon, because Render's own free Postgres is deleted af
      `https://paperstein-api.onrender.com`, shown on its dashboard page). Free web services cannot
      receive private-network traffic, so the public URL is required.
    If you skip a prompt, set the value later under the service's Environment tab and redeploy.
-3. Judge account: if the local data already has a `judge` user, it comes across with its password.
+3. Transcripts: run-transcript files stay on the machine the agent ran on. Copy them into the
+   database (the site's "Show transcript" reads them from there), from `backend/` on that machine:
+   `DATABASE_URL="$NEON_DIRECT_URL" uv run python -m app.import_transcripts`. Re-run it after new
+   runs; it replaces stored copies.
+4. Judge account: if the local data already has a `judge` user, it comes across with its password.
    Otherwise create one from the `paperstein-api` Shell tab, in the team that owns the demo
    projects: `python -m app.create_user --username judge --name "Kiroween judge" --team-id <team_id>`.
    It prints the password once.

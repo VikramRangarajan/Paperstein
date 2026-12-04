@@ -30,6 +30,7 @@ from app.models import (
     Membership,
     Paper,
     Project,
+    Project_Transcript,
     Report,
     Team,
     User,
@@ -60,6 +61,7 @@ class _Store:
             Fix_Record: [],
             Report: [],
             AgentSession: [],
+            Project_Transcript: [],
             Knowledge_Base: [],
             KB_Node: [],
             KB_Edge: [],
@@ -273,6 +275,7 @@ async def test_delete_team_cascades_all_owned_rows() -> None:
         Fix_Record(project_id=project.id, category="dependencies", summary="x"),
         Report(project_id=project.id),
         AgentSession(project_id=project.id, team_id=team.id, started_by_user_id=leader.id),
+        Project_Transcript(project_id=project.id, content="t"),
         kb,
         node,
         KB_Edge(
