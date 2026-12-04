@@ -140,6 +140,16 @@ The command works against whatever `DATABASE_URL` points at. It prints the usern
 once to stdout. Set `PAPERSTEIN_NEW_USER_PASSWORD` to choose the password, otherwise a random one
 is generated. It refuses an existing username or a missing team.
 
+## Known limitations
+
+- **Private projects have public code.** The agent pushes its fixes to a fork in the `Paperstein`
+  GitHub organization, and a fork of a public repository is always public on GitHub. A project
+  marked private in Paperstein hides its page from people outside the team, but its
+  `paperstein/<project id>` branch on GitHub can be read by anyone.
+- **Future work: private repositories.** For a private project, the agent would push to a private
+  copy in the organization instead of a fork, and Paperstein would invite the project's team members
+  by GitHub username so they can read it.
+
 ## Stack
 
 - **Backend:** Python 3.14, FastAPI, SQLModel, Postgres with pgvector (served via Uvicorn).
