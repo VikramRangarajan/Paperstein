@@ -1,4 +1,4 @@
-import { Img, Line, Rect, Txt, type View2D, makeScene2D } from "@revideo/2d";
+import { Img, Line, Node, Rect, Txt, type View2D, makeScene2D } from "@revideo/2d";
 import {
   type ThreadGenerator,
   all,
@@ -54,20 +54,137 @@ function* subtitles(view: View2D, id: Id): ThreadGenerator {
   txt().text("");
 }
 
-/** A lightning flash: the whole frame goes white-green and fades. */
-export function* lightning(view: View2D): ThreadGenerator {
-  const flash = createRef<Rect>();
-  view.add(<Rect ref={flash} width={1920} height={1080} fill="#d8ffd0" opacity={0} />);
-  yield* flash().opacity(0.55, 0.06);
-  yield* flash().opacity(0, 0.12);
-  yield* flash().opacity(0.3, 0.05);
-  yield* flash().opacity(0, 0.4);
-  flash().remove();
+/** A small seeded random number generator (Mulberry32), so every render is identical. */
+export function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Jagged points from `from` to `to`, like a lightning channel. */
+function jagged(from: [number, number], to: [number, number], segments: number, spread: number, rand: () => number) {
+  const points: [number, number][] = [from];
+  for (let i = 1; i < segments; i++) {
+    const f = i / segments;
+    const x = from[0] + (to[0] - from[0]) * f + (rand() - 0.5) * spread;
+    const y = from[1] + (to[1] - from[1]) * f + (rand() - 0.5) * spread * 0.25;
+    points.push([x, y]);
+  }
+  points.push(to);
+  return points;
+}
+
+/**
+ * A lightning bolt that strikes from the top of the frame down to `to`: a
+ * glowing jagged channel with a couple of branches, drawn in a few frames, a
+ * faint green sky flash, two flickers, and a fade. Seeded, so it is the same
+ * bolt in every render.
+ */
+export function* bolt(view: View2D, to: [number, number], seed: number): ThreadGenerator {
+  const rand = rng(seed);
+  const start: [number, number] = [to[0] + (rand() - 0.5) * 260, -560];
+  const main = jagged(start, to, 12, 120, rand);
+  const branches = [3, 6].map((i) => {
+    const [x, y] = main[i];
+    const end: [number, number] = [x + (rand() < 0.5 ? -1 : 1) * (120 + rand() * 140), y + 90 + rand() * 120];
+    return jagged([x, y], end, 5, 60, rand);
+  });
+  const group = createRef<Node>();
+  const sky = createRef<Rect>();
+  const lines = [main, ...branches].map(() => createRef<Line>());
+  view.add(<Rect ref={sky} width={1920} height={1080} fill={C.green} opacity={0} />);
+  view.add(
+    <Node ref={group}>
+      {[main, ...branches].map((points, i) => (
+        <Line
+          ref={lines[i]}
+          points={points}
+          stroke="#f1ffe6"
+          lineWidth={i === 0 ? 7 : 3}
+          lineCap="round"
+          lineJoin="round"
+          shadowColor={C.green}
+          shadowBlur={i === 0 ? 45 : 25}
+          end={0}
+        />
+      ))}
+    </Node>,
+  );
+  yield* all(...lines.map((l) => l().end(1, 0.09)), sky().opacity(0.14, 0.05));
+  yield* all(group().opacity(0.25, 0.04), sky().opacity(0.03, 0.04));
+  yield* all(group().opacity(1, 0.03), sky().opacity(0.1, 0.03));
+  yield* all(group().opacity(0, 0.45), sky().opacity(0, 0.45));
+  group().remove();
+  sky().remove();
+}
+
+/** Switch a node on like an old neon tube: a few stuttering flickers, then steady. */
+export function* neonOn(node: { opacity: (v: number, t: number) => ThreadGenerator }): ThreadGenerator {
+  for (const [v, t] of [[1, 0.03], [0.15, 0.06], [0.9, 0.03], [0.3, 0.08], [1, 0.04], [0.6, 0.05], [1, 0.1]] as const) {
+    yield* node.opacity(v, t);
+  }
+}
+
+/**
+ * Old-film damage drawn over the whole scene: dust specks, a hair, a vertical
+ * scratch and a flickering exposure. It re-rolls every other frame, is seeded
+ * per scene, and stays on top of everything else. Grain and vignette are added
+ * to the whole video afterwards (scripts/mux.ts).
+ */
+function* film(view: View2D, id: Id, seconds: number): ThreadGenerator {
+  const rand = rng([...id].reduce((h, c) => h * 31 + c.charCodeAt(0), 7));
+  const layer = createRef<Node>();
+  const exposure = createRef<Rect>();
+  const specks = Array.from({ length: 16 }, () => createRef<Rect>());
+  const hair = createRef<Line>();
+  const scratch = createRef<Line>();
+  view.add(
+    <Node ref={layer}>
+      <Rect ref={exposure} width={1920} height={1080} fill="#000000" opacity={0} />
+      {specks.map((r) => (
+        <Rect ref={r} width={4} height={4} radius={3} fill="#050505" opacity={0} />
+      ))}
+      <Line ref={hair} points={[[0, 0], [14, 24], [8, 52], [22, 80]]} stroke="#0a0a0a" lineWidth={2} opacity={0} />
+      <Line ref={scratch} points={[[0, -540], [0, 540]]} stroke="#d8d8d0" lineWidth={1.5} opacity={0} />
+    </Node>,
+  );
+  let scratchX = 0;
+  let scratchLeft = 0;
+  const frames = Math.ceil(seconds * 30);
+  for (let f = 0; f < frames; f += 2) {
+    layer().moveToTop();
+    exposure().opacity(0.02 + rand() * 0.06);
+    for (const r of specks) {
+      const on = rand() < 0.35;
+      const size = 2 + rand() * 7;
+      r().opacity(on ? 0.45 + rand() * 0.45 : 0);
+      r().position([(rand() - 0.5) * 1900, (rand() - 0.5) * 1060]);
+      r().size([size, size * (0.6 + rand() * 0.8)]);
+      r().rotation(rand() * 180);
+    }
+    hair().opacity(rand() < 0.08 ? 0.6 : 0);
+    hair().position([(rand() - 0.5) * 1700, (rand() - 0.5) * 900]);
+    if (scratchLeft <= 0 && rand() < 0.04) {
+      scratchX = (rand() - 0.5) * 1700;
+      scratchLeft = 10 + Math.floor(rand() * 20);
+    }
+    scratchX += (rand() - 0.5) * 6;
+    scratch().position([scratchX, 0]);
+    scratch().opacity(scratchLeft > 0 ? 0.18 + rand() * 0.2 : 0);
+    scratchLeft -= 2;
+    yield* waitFor(2 / 30);
+  }
+  layer().remove();
 }
 
 /**
  * A scene with the shared look: dark lab background, faint grid, subtitles,
- * a lightning flash on entry. `body` builds the scene and should run for about
+ * and old-film damage on top. `body` builds the scene and should run for about
  * the narration's length. The scene always lasts at least `length(id)`, so each
  * narration clip (padded to that length by scripts/mux.ts) stays in sync.
  */
@@ -77,7 +194,7 @@ export function labScene(id: Id, body: (view: View2D) => ThreadGenerator) {
     for (let x = -960; x <= 960; x += 120) {
       view.add(<Line points={[[x, -540], [x, 540]]} stroke="#7CFC0010" lineWidth={1} />);
     }
-    yield* all(subtitles(view, id), body(view), lightning(view), waitFor(length(id)));
+    yield* all(subtitles(view, id), body(view), film(view, id, length(id)), waitFor(length(id)));
   });
 }
 
