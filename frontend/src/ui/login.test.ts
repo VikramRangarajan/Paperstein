@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import type { CurrentUserResponse } from "../api/types.ts";
-import { buildLoginPage, buildSignUpPage, doLogin, SIGNUP_DISABLED_MESSAGE } from "./login.ts";
+import {
+  buildLoginPage,
+  buildSignUpPage,
+  doLogin,
+  HOW_IT_WORKS,
+  SIGNUP_DISABLED_MESSAGE,
+} from "./login.ts";
 import { SessionStore } from "./session.ts";
 import { submitFormOf } from "./test_support.ts";
 
@@ -86,6 +92,12 @@ describe("buildLoginPage", () => {
     expect(page.querySelector('a[href="/signup"]')).not.toBeNull();
     expect(page.textContent).not.toContain("paperstein)");
     expect(page.textContent).not.toContain("Seeded users");
+  });
+
+  test("explains how Paperstein works to signed-out visitors", () => {
+    const page = buildLoginPage(newStore(), () => {});
+    const steps = [...page.querySelectorAll(".how-it-works li")].map((li) => li.textContent);
+    expect(steps).toEqual([...HOW_IT_WORKS]);
   });
 
   test("clicking Log in signs in", async () => {
