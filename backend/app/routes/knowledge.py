@@ -42,7 +42,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -90,10 +90,21 @@ class KnowledgePaperAddRequest(BaseModel):
     ``public_project_id`` adds the referenced public Project's *existing* Paper
     (Req 14.3). Exactly one must be supplied: a request omitting both, or
     supplying both, is rejected with ``422`` before the handler runs.
+
+    ``title`` optionally names a manually added Paper. It is trimmed (blank
+    becomes ``None``), capped at 500 characters and only allowed together with
+    ``source_ref``: a public Project's Paper already has its own metadata.
     """
 
     source_ref: Annotated[str, Field(min_length=1, max_length=2048)] | None = None
     public_project_id: UUID | None = None
+    title: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
+
+    @field_validator("title")
+    @classmethod
+    def _blank_title_is_none(cls, value: str | None) -> str | None:
+        """Treat a blank title as not supplied."""
+        return value or None
 
     @model_validator(mode="after")
     def _require_exactly_one(self) -> KnowledgePaperAddRequest:
@@ -101,6 +112,8 @@ class KnowledgePaperAddRequest(BaseModel):
         provided = [self.source_ref is not None, self.public_project_id is not None]
         if sum(provided) != 1:
             raise ValueError("exactly one of source_ref or public_project_id is required")
+        if self.title is not None and self.source_ref is None:
+            raise ValueError("title is only allowed together with source_ref")
         return self
 
 
@@ -222,7 +235,8 @@ async def add_knowledge_paper(
     the new distinct Team (Req 14.3). For ``source_ref`` a new Paper is created
     and added (Req 14.2). A Paper whose normalized ``source_ref`` already has a
     node in the KB is not added again: the existing node is returned (``201``,
-    ``edge_count`` ``0``) and no Paper row is created.
+    ``edge_count`` ``0``) and no Paper row is created; a supplied ``title`` only
+    fills that Paper's missing title and never overwrites an existing one.
 
     The Team's Knowledge_Base is resolved by lookup on the unique ``team_id``
     (never created here). The node embedding and its edges are computed through
@@ -264,12 +278,22 @@ async def add_knowledge_paper(
         repo_url = project.repo_url
     else:
         assert payload.source_ref is not None  # noqa: S101 - guaranteed by request validation
-        paper = Paper(source_ref=payload.source_ref)
+        paper = Paper(
+            source_ref=payload.source_ref,
+            extracted_metadata={} if payload.title is None else {"title": payload.title},
+        )
 
     try:
         existing_node = await find_kb_node_for_source_ref(session, knowledge_base, paper.source_ref)
         if existing_node is None and payload.public_project_id is None:
             session.add(paper)
+        elif existing_node is not None and payload.title is not None:
+            existing_paper = await _load_paper(session, existing_node.paper_id)
+            if existing_paper is not None and _paper_title(existing_paper) is None:
+                existing_paper.extracted_metadata = {
+                    **existing_paper.extracted_metadata,
+                    "title": payload.title,
+                }
         node, edge_count = await add_paper_to_kb(session, knowledge_base, paper)
         await session.commit()
     except Exception as exc:

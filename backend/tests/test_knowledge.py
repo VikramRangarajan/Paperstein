@@ -915,3 +915,68 @@ async def test_add_ignores_node_without_paper_when_deduping(
 
     assert response.status_code == 201
     assert len(store.kb_nodes) == 2
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [("  Bag of Tricks  ", {"title": "Bag of Tricks"}), ("   ", {}), (None, {})],
+)
+async def test_add_via_source_ref_stores_trimmed_title(
+    seams: tuple[FakeEmbeddingService, FakeEdgeBuilder], title: str | None, expected: dict[str, str]
+) -> None:
+    store = _store_with_team_kb()
+    body: dict[str, str] = {"source_ref": "arxiv:1"}
+    if title is not None:
+        body["title"] = title
+
+    response = await _post(f"/api/teams/{_TEAM_ID}/knowledge/papers", _FakeSession(store), body)
+
+    assert response.status_code == 201
+    assert store.papers[0].extracted_metadata == expected
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"source_ref": "arxiv:1", "title": "x" * 501},
+        {"public_project_id": str(uuid4()), "title": "Has its own"},
+    ],
+)
+async def test_add_rejects_invalid_title(
+    seams: tuple[FakeEmbeddingService, FakeEdgeBuilder], body: dict[str, str]
+) -> None:
+    store = _store_with_team_kb()
+
+    response = await _post(f"/api/teams/{_TEAM_ID}/knowledge/papers", _FakeSession(store), body)
+
+    assert response.status_code == 422
+    assert store.kb_nodes == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("metadata", "expected"),
+    [({}, "New"), ({"title": ""}, "New"), ({"title": "Old", "k": 1}, "Old")],
+)
+async def test_dedupe_fills_missing_title_but_keeps_existing(
+    seams: tuple[FakeEmbeddingService, FakeEdgeBuilder],
+    metadata: dict[str, object],
+    expected: str,
+) -> None:
+    store = _store_with_team_kb()
+    paper = Paper(source_ref="arxiv:7", extracted_metadata=metadata)
+    store.papers.append(paper)
+    store.kb_nodes.append(_node(paper))
+
+    response = await _post(
+        f"/api/teams/{_TEAM_ID}/knowledge/papers",
+        _FakeSession(store),
+        {"source_ref": " ARXIV:7 ", "title": "New"},
+    )
+
+    assert response.status_code == 201
+    assert len(store.kb_nodes) == 1
+    assert paper.extracted_metadata["title"] == expected
+    assert paper.extracted_metadata.get("k") == metadata.get("k")

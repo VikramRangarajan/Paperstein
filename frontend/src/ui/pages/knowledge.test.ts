@@ -6,7 +6,7 @@ import type {
   GraphRenderer,
   RendererFactory,
 } from "../knowledge_graph.ts";
-import { settle, signedInStore, stubRoutes } from "../test_support.ts";
+import { settle, signedInStore, stubRoutes, submitFormOf } from "../test_support.ts";
 import { buildKnowledgePage } from "./knowledge.ts";
 
 afterEach(() => mock.restore());
@@ -191,11 +191,17 @@ describe("knowledge page", () => {
       }),
     });
     const input = page.querySelectorAll("input")[1] as HTMLInputElement;
+    const titleInput = page.querySelectorAll("input")[2] as HTMLInputElement;
     input.value = " arXiv:1607.01759 ";
-    button(page, "Add paper").dispatchEvent(new Event("click"));
+    titleInput.value = " Bag of Tricks ";
+    submitFormOf(button(page, "Add paper"));
     await settle();
     const post = calls.find(([, init]) => init.method === "POST");
-    expect(JSON.parse(post?.[1].body as string)).toEqual({ source_ref: "arXiv:1607.01759" });
+    expect(JSON.parse(post?.[1].body as string)).toEqual({
+      source_ref: "arXiv:1607.01759",
+      title: "Bag of Tricks",
+    });
+    expect(titleInput.value).toBe("");
     expect(page.textContent).toContain("Added paper (1 link to other papers).");
     expect(input.value).toBe("");
     expect(fake.created()).toBe(1);
@@ -207,11 +213,13 @@ describe("knowledge page", () => {
   });
 
   test("pluralises links and shows an error when adding fails", async () => {
-    const { page } = await open(fakeRenderer(), {
+    const { page, calls } = await open(fakeRenderer(), {
       "POST /api/teams/t1/knowledge/papers": () => ({ status: 403, body: { detail: "nope" } }),
     });
-    button(page, "Add paper").dispatchEvent(new Event("click"));
+    submitFormOf(button(page, "Add paper"));
     await settle();
+    const post = calls.find(([, init]) => init.method === "POST");
+    expect(JSON.parse(post?.[1].body as string)).toEqual({ source_ref: "" });
     expect(page.querySelector(".output .error")?.textContent).toContain("have access");
   });
 

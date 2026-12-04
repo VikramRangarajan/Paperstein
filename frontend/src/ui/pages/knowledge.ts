@@ -10,7 +10,7 @@ import type {
   KnowledgeSearchResultResponse,
 } from "../../api/types.ts";
 import { clear, el, externalLink, link } from "../dom.ts";
-import { field } from "../field.ts";
+import { buildForm, field, optionalText, trimmed } from "../field.ts";
 import {
   createCytoscapeRenderer,
   type GraphRenderer,
@@ -25,7 +25,7 @@ import {
   relatedSummary,
 } from "../knowledge_model.ts";
 import type { SessionStore } from "../session.ts";
-import { errorMessage, runMutation, showError } from "../view.ts";
+import { errorMessage, showError } from "../view.ts";
 
 /** Everything the page's sections need to share: data, selection and the renderer. */
 interface GraphState {
@@ -211,31 +211,26 @@ function buildGraphCard(session: SessionStore, teamId: string, factory: Renderer
 
 /** Add-paper card: POSTs a raw source reference, then reloads the graph. */
 function buildAdd(session: SessionStore, teamId: string, state: GraphState): HTMLElement {
-  const status = el("div", { class: "output" });
-  const source = field("Paper source", "arXiv:1607.01759 or a URL");
-  const add = el("button", { type: "button" }, ["Add paper"]);
-  add.addEventListener("click", () => {
-    let addedId = "";
-    void runMutation(
-      status,
-      async () => {
-        const added = await api.addKnowledgePaper(session.accessToken, teamId, {
-          source_ref: source.input.value.trim(),
-        });
-        addedId = added.node_id;
-        status.append(
-          el("p", { class: "status" }, [
-            `Added paper (${pluralLinks(added.edge_count)} to other papers).`,
-          ]),
-        );
-      },
-      () => {
-        source.input.value = "";
-        void state.reload(addedId);
-      },
-    );
+  const source = field("Paper source", "arXiv:1607.01759 or a URL", "", { required: true });
+  const title = field("Title", "Optional — e.g. Bag of Tricks for Efficient Text Classification");
+  let addedId = "";
+  const form = buildForm([source.row, title.row], {
+    submitLabel: "Add paper",
+    onSubmit: async () => {
+      const added = await api.addKnowledgePaper(session.accessToken, teamId, {
+        source_ref: trimmed(source.input),
+        title: optionalText(title.input),
+      });
+      addedId = added.node_id;
+      return `Added paper (${pluralLinks(added.edge_count)} to other papers).`;
+    },
+    onDone: () => {
+      source.input.value = "";
+      title.input.value = "";
+      void state.reload(addedId);
+    },
   });
-  return el("section", { class: "card" }, [el("h2", {}, ["Add a paper"]), source.row, add, status]);
+  return el("section", { class: "card" }, [el("h2", {}, ["Add a paper"]), form]);
 }
 
 /** Ranked search results; clicking one selects it in the graph and list. */
