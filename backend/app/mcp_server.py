@@ -94,6 +94,7 @@ async def declare_experiment(
     number: int,
     hyperparameters: dict[str, Any],
     config_found: bool = True,
+    paper_metrics: dict[str, float] | None = None,
 ) -> UUID:
     """Persist one paper-declared :class:`~app.models.Experiment` for the Project.
 
@@ -102,7 +103,10 @@ async def declare_experiment(
     it, and its ``hyperparameters``; ``config_found`` records whether a matching
     repo config was located and defaults to ``True`` since the agent is
     declaring a runnable experiment (mirroring the fields
-    :func:`app.pipeline.orchestrator._persist_analysis` sets). Returns the new
+    :func:`app.pipeline.orchestrator._persist_analysis` sets). ``paper_metrics``
+    is the optional map of numbers the paper itself reports for this experiment,
+    using exactly the metric names and scale the run's metrics file will write
+    (``None`` is stored as ``{}``). Returns the new
     Experiment's id so the agent can submit runs against it.
 
     Raises:
@@ -116,6 +120,7 @@ async def declare_experiment(
             number=number,
             hyperparameters=hyperparameters,
             config_found=config_found,
+            paper_metrics=paper_metrics or {},
         )
         session.add(experiment)
         await session.commit()

@@ -167,6 +167,22 @@ async def test_declare_experiment_persists_and_returns_id(store: Store) -> None:
     assert stored.hyperparameters == {"lr": 0.01}
     # config_found defaults to True since the agent is declaring a runnable experiment.
     assert stored.config_found is True
+    # paper_metrics is optional and defaults to an empty map.
+    assert stored.paper_metrics == {}
+
+
+@pytest.mark.anyio
+async def test_declare_experiment_persists_paper_metrics(store: Store) -> None:
+    project = _seed_project(store)
+    experiment_id = await declare_experiment(
+        agent_token=_TOKEN,
+        project_id=project.id,
+        name="table-1",
+        number=1,
+        hyperparameters={},
+        paper_metrics={"accuracy": 0.915},
+    )
+    assert store.experiments[experiment_id].paper_metrics == {"accuracy": 0.915}
 
 
 @pytest.mark.anyio
