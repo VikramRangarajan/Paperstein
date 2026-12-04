@@ -77,7 +77,7 @@ describe("renderRoute (signed in)", () => {
     renderRoute(root, signedInStore(), routerAt("/"));
     await settle();
     expect(root.querySelector(".layout")).not.toBeNull();
-    expect(root.querySelector(".page h1")?.textContent).toBe("Home feed");
+    expect(root.querySelector(".page h1")?.textContent).toBe("Public projects");
   });
 
   test("shows the downtime banner once above the shell", async () => {

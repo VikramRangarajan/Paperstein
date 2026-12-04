@@ -143,7 +143,19 @@ describe("projects page", () => {
     await settle();
     expect(page.querySelector(".empty")?.textContent).toContain("No experiments on the slab yet");
     // With no teams, the submit form shows the create-a-team hint.
-    expect(page.querySelector(".hint")?.textContent).toContain("Create a team first");
+    expect(page.querySelector(".submit-region .hint")?.textContent).toContain(
+      "Create a team first",
+    );
+  });
+
+  test("links to the public project browser", async () => {
+    stubRoutes({
+      "GET /api/me/projects": () => ({ status: 200, body: [] }),
+      "GET /api/me/teams": () => ({ status: 200, body: [] }),
+    });
+    const page = buildProjectsPage(signedInStore());
+    await settle();
+    expect(page.querySelector('a[href="/"]')?.textContent).toBe("Browse public projects");
   });
 
   test("grouped empty state when no projects", async () => {

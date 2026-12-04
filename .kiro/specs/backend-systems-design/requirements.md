@@ -328,6 +328,7 @@ Unchanged in intent. The implemented behavior:
 3. WHEN two Projects have equal `kb_add_count`, THE Backend SHALL order the more recently created first.
 4. THE Backend SHALL exclude every private Project.
 5. WHEN no Project is public, THE Backend SHALL return an empty feed.
+6. THE Backend SHALL include in each feed entry the owning Team's name, the Paper's extracted title (or null), the Project's creation time and its repository URL (or null), so a client can search and sort the feed.
 
 ### Requirement 21: Authenticate Users with Passwords and JWT Bearer Tokens
 

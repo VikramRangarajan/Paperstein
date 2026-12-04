@@ -124,6 +124,13 @@ export interface FeedItemResponse {
   name: string;
   status: ProjectStatus;
   kb_add_count: number;
+  /** Name of the team that owns the project. */
+  team_name: string;
+  /** The paper's extracted title; null when unknown. */
+  paper_title: string | null;
+  /** ISO timestamp of when the project was created. */
+  created_at: string;
+  repo_url: string | null;
   /** Experiments the report marked reproduced; null (or absent) until there is a report. */
   reproduced_count?: number | null;
   /** Reproduced plus not-reproduced experiments in the report. */
