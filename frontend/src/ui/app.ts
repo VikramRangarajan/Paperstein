@@ -47,7 +47,7 @@ export function buildRouter(): Router {
 const ROUTE_TITLES: Record<string, string> = {
   "/login": "Log in",
   "/signup": "Sign up",
-  "/": "Home",
+  "/": "Public projects",
   "/projects": "Projects",
   "/projects/:id": "Project",
   "/knowledge": "Knowledge base",

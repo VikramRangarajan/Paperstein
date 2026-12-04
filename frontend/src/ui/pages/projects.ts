@@ -168,6 +168,10 @@ export function buildProjectsPage(
   const page = el("section", { class: "page" }, [
     el("div", { class: "page-head" }, [el("h1", {}, ["Projects"]), toggle]),
     listRegion,
+    el("p", { class: "hint" }, [
+      "Looking for other teams' work? ",
+      link("/", "Browse public projects"),
+    ]),
     submitRegion,
   ]);
   refresh();

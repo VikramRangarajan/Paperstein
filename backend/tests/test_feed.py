@@ -55,6 +55,9 @@ class _FakeRow:
         name: str = "demo",
         reproduced_count: int | None = None,
         experiment_count: int | None = None,
+        team_name: str = "Lab",
+        paper_metadata: dict[str, Any] | None = None,
+        repo_url: str | None = None,
     ) -> None:
         self.id = id
         self.name = name
@@ -62,6 +65,10 @@ class _FakeRow:
         self.kb_add_count = kb_add_count
         self.reproduced_count = reproduced_count
         self.experiment_count = experiment_count
+        self.team_name = team_name
+        self.paper_metadata = paper_metadata
+        self.repo_url = repo_url
+        self.created_at = datetime(2025, 1, 2, 3, 4, 5, tzinfo=UTC)
 
 
 class _FakeResult:
@@ -161,6 +168,32 @@ async def test_feed_items_carry_reproduced_counts() -> None:
 
 
 @pytest.mark.anyio
+async def test_feed_items_carry_team_paper_title_date_and_repo() -> None:
+    rows = [
+        _FakeRow(
+            uuid4(),
+            "completed",
+            0,
+            team_name="Ada Lab",
+            paper_metadata={"title": "Bag of Tricks"},
+            repo_url="https://github.com/o/r",
+        ),
+        _FakeRow(uuid4(), "running", 0, paper_metadata={"title": "  "}),
+        _FakeRow(uuid4(), "running", 0, paper_metadata={"title": 7}),
+        _FakeRow(uuid4(), "running", 0, paper_metadata={}),
+        _FakeRow(uuid4(), "running", 0, paper_metadata=None),
+    ]
+    body = (await _get_feed(rows)).json()
+
+    assert body[0]["team_name"] == "Ada Lab"
+    assert body[0]["paper_title"] == "Bag of Tricks"
+    assert body[0]["repo_url"] == "https://github.com/o/r"
+    assert body[0]["created_at"].startswith("2025-01-02T03:04:05")
+    assert [i["paper_title"] for i in body[1:]] == [None, None, None, None]
+    assert body[1]["repo_url"] is None
+
+
+@pytest.mark.anyio
 async def test_feed_tiebreaks_equal_counts_by_recency() -> None:
     # Both projects share kb_add_count 2; the route must preserve the SQL's
     # created_at-descending tiebreaker, i.e. the more recently created first.
@@ -200,6 +233,10 @@ async def test_feed_query_names_the_count_column() -> None:
         "name",
         "status",
         "kb_add_count",
+        "team_name",
+        "paper_metadata",
+        "created_at",
+        "repo_url",
         "reproduced_count",
         "experiment_count",
     ]

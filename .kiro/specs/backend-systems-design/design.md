@@ -284,7 +284,7 @@ All routes are under `/api` except `/mcp`. "Auth" means a bearer JWT. The OpenAP
 | `POST /api/teams/{id}/knowledge/papers` | Add a Paper (raw source with optional `title`, or `public_project_id`) | member |
 | `POST /api/teams/{id}/knowledge/search` | Semantic search; results carry `node_id`, `paper_id`, `source_ref`, `title`, `score` | member |
 | `GET /api/teams/{id}/knowledge` | The Team's KB graph: `nodes` (`node_id`, `paper_id`, `source_ref`, `title`, `project_id`) and `edges` (`id`, `source`, `target`, `relationship`, `weight`) | member |
-| `GET /api/feed` | Public Projects (`id`, `name`, `status`, `kb_add_count`) ranked by `kb_add_count` | auth |
+| `GET /api/feed` | Public Projects (`id`, `name`, `status`, `kb_add_count`, `team_name`, `paper_title`, `created_at`, `repo_url`, plus report counts) ranked by `kb_add_count` | auth |
 | `POST /api/internal/experiments` | Legacy per-project experiment enqueue | agent token |
 | `/mcp` | MCP tools | agent token |
 
