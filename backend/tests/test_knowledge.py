@@ -842,3 +842,76 @@ async def test_search_skips_node_without_paper(
 
     assert response.status_code == 200
     assert response.json() == []
+
+
+@pytest.mark.anyio
+async def test_add_via_source_ref_reuses_existing_node_for_same_normalized_ref(
+    seams: tuple[FakeEmbeddingService, FakeEdgeBuilder],
+) -> None:
+    store = _store_with_team_kb()
+    paper = Paper(source_ref="arXiv:1607.01759")
+    store.papers.append(paper)
+    node = KB_Node(knowledge_base_id=_KB_ID, paper_id=paper.id, embedding=[1.0])
+    store.kb_nodes.append(node)
+    session = _FakeSession(store)
+
+    response = await _post(
+        f"/api/teams/{_TEAM_ID}/knowledge/papers",
+        session,
+        {"source_ref": "  ARXIV:1607.01759 "},
+    )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["node_id"] == str(node.id)
+    assert body["paper_id"] == str(paper.id)
+    assert body["edge_count"] == 0
+    assert store.kb_nodes == [node]
+    assert store.papers == [paper]
+
+
+@pytest.mark.anyio
+async def test_add_via_public_project_reuses_node_for_equal_source_ref_other_paper(
+    seams: tuple[FakeEmbeddingService, FakeEdgeBuilder],
+) -> None:
+    store = _store_with_team_kb()
+    mine = Paper(source_ref="arxiv:1111.2222")
+    theirs = Paper(source_ref="ARXIV:1111.2222")
+    store.papers.extend([mine, theirs])
+    node = KB_Node(knowledge_base_id=_KB_ID, paper_id=mine.id, embedding=[1.0])
+    store.kb_nodes.append(node)
+    project = Project(
+        name="p",
+        team_id=_OTHER_TEAM_ID,
+        paper_id=theirs.id,
+        created_by_user_id=uuid4(),
+        visibility="public",
+    )
+    store.projects.append(project)
+
+    response = await _post(
+        f"/api/teams/{_TEAM_ID}/knowledge/papers",
+        _FakeSession(store),
+        {"public_project_id": str(project.id)},
+    )
+
+    assert response.status_code == 201
+    assert response.json()["node_id"] == str(node.id)
+    assert store.kb_nodes == [node]
+
+
+@pytest.mark.anyio
+async def test_add_ignores_node_without_paper_when_deduping(
+    seams: tuple[FakeEmbeddingService, FakeEdgeBuilder],
+) -> None:
+    store = _store_with_team_kb()
+    store.kb_nodes.append(KB_Node(knowledge_base_id=_KB_ID, paper_id=uuid4(), embedding=[1.0]))
+
+    response = await _post(
+        f"/api/teams/{_TEAM_ID}/knowledge/papers",
+        _FakeSession(store),
+        {"source_ref": "arxiv:9999.0000"},
+    )
+
+    assert response.status_code == 201
+    assert len(store.kb_nodes) == 2

@@ -22,6 +22,7 @@ import {
   nodeLabel,
   paperName,
   RELATIONSHIPS,
+  relatedSummary,
 } from "../knowledge_model.ts";
 import type { SessionStore } from "../session.ts";
 import { errorMessage, runMutation, showError } from "../view.ts";
@@ -107,7 +108,7 @@ function renderPaperList(state: GraphState): HTMLElement {
     { class: "list kb-papers" },
     state.index.nodes.map((node) => {
       const grouped = state.index.neighbours(node.node_id);
-      const counts = RELATIONSHIPS.map((r) => `${r.kind} ${grouped[r.kind].length}`).join(" · ");
+      const counts = relatedSummary(grouped);
       const pick = el(
         "button",
         {

@@ -29,17 +29,32 @@ function truncate(text: string): string {
   return text.length > MAX_LABEL ? `${text.slice(0, MAX_LABEL - 1)}…` : text;
 }
 
-/** A short form of a source reference: arXiv ids stay as `arXiv:<id>`, URLs lose their scheme. */
+const ARXIV_ID = /\d{4}\.\d{4,5}(?:v\d+)?/;
+
+/** Containers at most this wide (px) get smaller, narrower node labels. */
+const NARROW_CONTAINER = 480;
+
+/** Cytoscape label sizing for a graph container of the given width in px. */
+export function labelStyle(containerWidth: number): { fontSize: number; maxWidth: number } {
+  return containerWidth <= NARROW_CONTAINER
+    ? { fontSize: 9, maxWidth: 70 }
+    : { fontSize: 10, maxWidth: 120 };
+}
+
+/** Counts of related papers as text; zero counts are omitted. */
+export function relatedSummary(grouped: Record<KnowledgeRelationship, unknown[]>): string {
+  const parts = RELATIONSHIPS.filter((r) => grouped[r.kind].length > 0).map(
+    (r) => `${grouped[r.kind].length} ${r.label.toLowerCase()}`,
+  );
+  return parts.length > 0 ? parts.join(" · ") : "No related papers";
+}
+
+/** A short form of a source reference: any arXiv id becomes `arXiv:<id>`, URLs lose their scheme. */
 export function shortRef(ref: string): string {
   const trimmed = ref.trim();
-  const arxivUrl = /^https?:\/\/(?:www\.)?arxiv\.org\/(?:abs|pdf)\/([^\s?#]+?)(?:\.pdf)?$/i.exec(
-    trimmed,
-  );
-  if (arxivUrl !== null) {
-    return `arXiv:${arxivUrl[1]}`;
-  }
-  if (/^\d{4}\.\d{4,5}(?:v\d+)?$/.test(trimmed)) {
-    return `arXiv:${trimmed}`;
+  const arxivId = ARXIV_ID.exec(trimmed);
+  if (arxivId !== null) {
+    return `arXiv:${arxivId[0]}`;
   }
   return truncate(trimmed.replace(/^https?:\/\//i, ""));
 }

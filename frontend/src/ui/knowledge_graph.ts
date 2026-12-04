@@ -5,7 +5,7 @@
  */
 
 import type { KnowledgeRelationship } from "../api/types.ts";
-import { edgeWidth, RELATIONSHIPS } from "./knowledge_model.ts";
+import { edgeWidth, labelStyle, RELATIONSHIPS } from "./knowledge_model.ts";
 
 /** A node to draw. */
 export interface GraphNodeSpec {
@@ -45,6 +45,7 @@ function themeColour(name: string, fallback: string): string {
 export function createCytoscapeRenderer(headless = false): RendererFactory {
   return async (container, onSelect) => {
     const { default: cytoscape } = await import("cytoscape");
+    const sizing = () => labelStyle(container.clientWidth);
     const colour = (name: string, fallback: string) => themeColour(name, fallback);
     const cy = cytoscape({
       container: headless ? undefined : container,
@@ -58,11 +59,11 @@ export function createCytoscapeRenderer(headless = false): RendererFactory {
           style: {
             label: "data(label)",
             color: colour("--text", "#dde7df"),
-            "font-size": 10,
+            "font-size": sizing().fontSize,
             "text-valign": "bottom",
             "text-margin-y": 5,
             "text-wrap": "ellipsis",
-            "text-max-width": "120px",
+            "text-max-width": `${sizing().maxWidth}px`,
             "text-outline-color": colour("--bg", "#0a0e0c"),
             "text-outline-width": 2,
             "background-color": colour("--surface-2", "#1c2621"),
@@ -110,6 +111,8 @@ export function createCytoscapeRenderer(headless = false): RendererFactory {
             data: { ...e, width: edgeWidth(e.weight) },
           })),
         ]);
+        const { fontSize, maxWidth } = sizing();
+        cy.nodes().style({ "font-size": fontSize, "text-max-width": `${maxWidth}px` });
         cy.layout({
           name: "cose",
           animate: false,
