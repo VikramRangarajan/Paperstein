@@ -53,11 +53,15 @@ class _FakeRow:
         status: str,
         kb_add_count: int,
         name: str = "demo",
+        reproduced_count: int | None = None,
+        experiment_count: int | None = None,
     ) -> None:
         self.id = id
         self.name = name
         self.status = status
         self.kb_add_count = kb_add_count
+        self.reproduced_count = reproduced_count
+        self.experiment_count = experiment_count
 
 
 class _FakeResult:
@@ -148,6 +152,15 @@ async def test_feed_items_carry_the_project_name() -> None:
 
 
 @pytest.mark.anyio
+async def test_feed_items_carry_reproduced_counts() -> None:
+    rows = [_FakeRow(uuid4(), "completed", 0, reproduced_count=2, experiment_count=3)]
+    rows.append(_FakeRow(uuid4(), "running", 0))
+    body = (await _get_feed(rows)).json()
+
+    assert [(i["reproduced_count"], i["experiment_count"]) for i in body] == [(2, 3), (None, None)]
+
+
+@pytest.mark.anyio
 async def test_feed_tiebreaks_equal_counts_by_recency() -> None:
     # Both projects share kb_add_count 2; the route must preserve the SQL's
     # created_at-descending tiebreaker, i.e. the more recently created first.
@@ -182,7 +195,14 @@ async def test_feed_query_names_the_count_column() -> None:
         app.dependency_overrides.clear()
 
     (statement,) = session.statements
-    assert list(statement.selected_columns.keys()) == ["id", "name", "status", "kb_add_count"]
+    assert list(statement.selected_columns.keys()) == [
+        "id",
+        "name",
+        "status",
+        "kb_add_count",
+        "reproduced_count",
+        "experiment_count",
+    ]
 
 
 @pytest.mark.anyio

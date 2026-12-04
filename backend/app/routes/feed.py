@@ -31,13 +31,13 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
-from sqlalchemy import func
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlmodel import col, select
+from sqlmodel import col
 
 from app.db import get_session
 from app.deps import get_current_user
-from app.models import KB_Node, Knowledge_Base, Project, ProjectStatus, User
+from app.models import KB_Node, Knowledge_Base, Project, ProjectStatus, Report, User
 
 router = APIRouter(tags=["feed"])
 
@@ -54,6 +54,10 @@ class FeedItemResponse(BaseModel):
     name: str
     status: ProjectStatus
     kb_add_count: int
+    reproduced_count: int | None = None
+    """How many experiments the agent's report marked reproduced (``None`` without a report)."""
+    experiment_count: int | None = None
+    """Reproduced plus not-reproduced experiments in the report (``None`` without a report)."""
 
 
 @router.get("/feed")
@@ -76,16 +80,39 @@ async def get_feed(
     """
     # Labelled so each result row exposes it as ``row.kb_add_count``.
     kb_add_count = func.count(func.distinct(Knowledge_Base.team_id)).label("kb_add_count")
+    reproduced = func.jsonb_array_length(Report.reproduced)
+    # SQLAlchemy's select (SQLModel's typed overloads stop at four columns).
     statement = (
-        select(Project.id, Project.name, Project.status, kb_add_count)
+        select(
+            col(Project.id),
+            col(Project.name),
+            col(Project.status),
+            kb_add_count,
+            reproduced.label("reproduced_count"),
+            (reproduced + func.jsonb_array_length(Report.not_reproduced)).label("experiment_count"),
+        )
         .outerjoin(KB_Node, col(KB_Node.paper_id) == Project.paper_id)
         .outerjoin(Knowledge_Base, col(Knowledge_Base.id) == KB_Node.knowledge_base_id)
-        .where(Project.visibility == "public")
-        .group_by(col(Project.id), col(Project.name), col(Project.status), col(Project.created_at))
+        .outerjoin(Report, col(Report.project_id) == Project.id)
+        .where(col(Project.visibility) == "public")
+        .group_by(
+            col(Project.id),
+            col(Project.name),
+            col(Project.status),
+            col(Project.created_at),
+            col(Report.id),
+        )
         .order_by(kb_add_count.desc(), col(Project.created_at).desc(), col(Project.id))
     )
     result = await session.execute(statement)
     return [
-        FeedItemResponse(id=row.id, name=row.name, status=row.status, kb_add_count=row.kb_add_count)
+        FeedItemResponse(
+            id=row.id,
+            name=row.name,
+            status=row.status,
+            kb_add_count=row.kb_add_count,
+            reproduced_count=row.reproduced_count,
+            experiment_count=row.experiment_count,
+        )
         for row in result.all()
     ]

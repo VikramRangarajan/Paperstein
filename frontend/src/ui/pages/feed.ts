@@ -57,6 +57,15 @@ function savedLabel(count: number): string {
   return `${count} ${count === 1 ? "team" : "teams"} saved this`;
 }
 
+/** "2/3 reproduced" for a project with a report that lists experiments, else nothing. */
+export function reproducedLabel(item: FeedItemResponse): string | null {
+  const total = item.experiment_count ?? 0;
+  if (total === 0) {
+    return null;
+  }
+  return `${item.reproduced_count ?? 0}/${total} reproduced`;
+}
+
 function renderFeed(
   session: SessionStore,
   items: FeedItemResponse[],
@@ -71,6 +80,9 @@ function renderFeed(
     el("li", {}, [
       link(`/projects/${item.id}`, item.name),
       statusBadge(item.status),
+      ...[reproducedLabel(item)].flatMap((label) =>
+        label === null ? [] : [el("span", { class: "badge reproduced-count" }, [label])],
+      ),
       el("span", { class: "muted" }, [savedLabel(item.kb_add_count)]),
       ...(teams.length === 0 ? [] : [buildAddAction(session, item.id, teams)]),
     ]),
@@ -85,7 +97,13 @@ function renderFeed(
 /** Build the home feed page. */
 export function buildFeedPage(session: SessionStore): HTMLElement {
   const region = el("div", {}, []);
-  const page = el("section", { class: "page" }, [el("h1", {}, ["Home feed"]), region]);
+  const page = el("section", { class: "page" }, [
+    el("h1", {}, ["Home feed"]),
+    el("p", { class: "hint" }, [
+      "Public reproductions from every team. Open one to see the fixes, the paper's numbers next to the agent's runs, and the forked code.",
+    ]),
+    region,
+  ]);
   void loadInto(
     region,
     async () => {
