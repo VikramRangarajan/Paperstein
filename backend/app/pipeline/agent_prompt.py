@@ -84,6 +84,16 @@ DEFAULT_GITHUB_OWNER = "Paperstein"
 """The GitHub organization forks go to when ``PAPERSTEIN_GITHUB_ORG`` is unset."""
 
 
+def _repository_line(ctx: AgentContext) -> str:
+    """Tell the agent which repository the submitter linked, if any (else an empty string)."""
+    if ctx.repository_url is None:
+        return ""
+    return (
+        f"\nThe submitter linked this repository for the paper: {ctx.repository_url}\n"
+        "Use it (fork it as described below) instead of searching for another one.\n"
+    )
+
+
 def render_agent_prompt(
     ctx: AgentContext,
     mcp_endpoint: str,
@@ -114,7 +124,7 @@ findings back to Paperstein exclusively through the Paperstein MCP tools.
 ## The paper
 
 Reproduce the paper identified by: {ctx.paper_source_ref}
-
+{_repository_line(ctx)}
 ## How you reach back into Paperstein (MCP)
 
 A Paperstein MCP server is available at: {mcp_endpoint}

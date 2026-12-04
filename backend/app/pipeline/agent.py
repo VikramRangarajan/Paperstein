@@ -111,6 +111,8 @@ class AgentContext(BaseModel):
     paper_source_ref: str
     agent_token: str
     mount_path: str
+    repository_url: str | None = None
+    """The repository the submitter linked to the paper, when they gave one."""
 
 
 class AgentResult(BaseModel):
