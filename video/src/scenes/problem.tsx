@@ -1,5 +1,5 @@
 import { Layout, Txt } from "@revideo/2d";
-import { createRef } from "@revideo/core";
+import { createRef, waitFor } from "@revideo/core";
 import { C, MONO, labScene, length, reveal, title } from "../theme";
 
 const lines = [
@@ -20,5 +20,8 @@ export default labScene("problem", function* (view) {
       ))}
     </Layout>,
   );
-  yield* reveal(refs.map((r) => r()), length("problem") - 3);
+  // Hold on the title for a second while the first sentence ("You find a great paper...")
+  // plays, so the dead-link line lands with "The data link is dead."
+  yield* waitFor(1);
+  yield* reveal(refs.map((r) => r()), length("problem") - 4);
 });

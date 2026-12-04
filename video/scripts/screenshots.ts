@@ -7,7 +7,7 @@ const web = process.env.PAPERSTEIN_WEB ?? "http://localhost:8080";
 const out = "public/img/";
 const browser = await puppeteer.launch();
 const page = await browser.newPage();
-await page.setViewport({ width: 1600, height: 900, deviceScaleFactor: 1.2 });
+await page.setViewport({ width: 1600, height: 900, deviceScaleFactor: 2 });
 const settle = () => new Promise((r) => setTimeout(r, 1500));
 // The site-wide notice is real but distracting in a video.
 const hideBanner = () => page.addStyleTag({ content: ".banner-warning{display:none!important}" });

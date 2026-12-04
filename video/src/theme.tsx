@@ -8,6 +8,7 @@ import {
   waitFor,
 } from "@revideo/core";
 import durations from "./durations.json";
+import { CLEAN_SCENES } from "./clean-scenes";
 import { script } from "./script";
 
 export const C = {
@@ -189,12 +190,18 @@ function* film(view: View2D, id: Id, seconds: number): ThreadGenerator {
  * narration clip (padded to that length by scripts/mux.ts) stays in sync.
  */
 export function labScene(id: Id, body: (view: View2D) => ThreadGenerator) {
+  const damaged = !CLEAN_SCENES.includes(id);
   return makeScene2D(id, function* (view) {
     view.fill(C.bg);
     for (let x = -960; x <= 960; x += 120) {
       view.add(<Line points={[[x, -540], [x, 540]]} stroke="#7CFC0010" lineWidth={1} />);
     }
-    yield* all(subtitles(view, id), body(view), film(view, id, length(id)), waitFor(length(id)));
+    yield* all(
+      subtitles(view, id),
+      body(view),
+      ...(damaged ? [film(view, id, length(id))] : []),
+      waitFor(length(id)),
+    );
   });
 }
 
