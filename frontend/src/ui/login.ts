@@ -64,7 +64,8 @@ export function buildLoginPage(session: SessionStore, goHome: () => void): HTMLE
   });
 
   return el("main", { class: "auth-page" }, [
-    el("h1", {}, ["Paperstein"]),
+    el("h1", { class: "brand" }, ["Paperstein 🧟"]),
+    el("p", { class: "tagline" }, ["Bring dead research code back to life."]),
     el("section", { class: "card" }, [
       el("h2", {}, ["Log in"]),
       el("p", { class: "hint" }, ["Seeded users: alice, bob, carol (password: paperstein)."]),
@@ -98,7 +99,8 @@ export function buildSignUpPage(session: SessionStore, goHome: () => void): HTML
   });
 
   return el("main", { class: "auth-page" }, [
-    el("h1", {}, ["Paperstein"]),
+    el("h1", { class: "brand" }, ["Paperstein 🧟"]),
+    el("p", { class: "tagline" }, ["Bring dead research code back to life."]),
     el("section", { class: "card" }, [
       el("h2", {}, ["Sign up"]),
       name.row,

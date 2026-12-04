@@ -8,6 +8,7 @@ import { api } from "../../api/client.ts";
 import type { FeedItemResponse, MembershipResponse } from "../../api/types.ts";
 import { el, link, select } from "../dom.ts";
 import type { SessionStore } from "../session.ts";
+import { statusBadge } from "../status_label.ts";
 import { loadInto, runMutation } from "../view.ts";
 
 /** The "Add to my team's knowledge base" action for one feed item. */
@@ -43,12 +44,14 @@ function renderFeed(
   teams: MembershipResponse[],
 ): Node {
   if (items.length === 0) {
-    return el("p", { class: "empty" }, ["No public projects yet."]);
+    return el("p", { class: "empty" }, [
+      "No public projects yet. The laboratory is quiet tonight.",
+    ]);
   }
   const rows = items.map((item) =>
     el("li", {}, [
       link(`/projects/${item.id}`, item.id),
-      el("span", { class: "badge" }, [item.status]),
+      statusBadge(item.status),
       el("span", { class: "muted" }, [`${item.kb_add_count} team(s) saved this`]),
       teams.length === 0
         ? el("span", { class: "muted" }, ["Join a team to save papers."])

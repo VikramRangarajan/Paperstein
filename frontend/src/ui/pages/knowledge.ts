@@ -39,7 +39,7 @@ function buildAdd(session: SessionStore, teamId: string): HTMLElement {
 /** Ranked search results. */
 function renderResults(results: KnowledgeSearchResultResponse[]): HTMLElement {
   if (results.length === 0) {
-    return el("p", { class: "empty" }, ["No matching papers."]);
+    return el("p", { class: "empty" }, ["No matching papers. Nothing to dig up here yet."]);
   }
   return el(
     "ol",

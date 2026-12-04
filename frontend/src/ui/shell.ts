@@ -36,7 +36,7 @@ function buildSidebar(
   signOut.addEventListener("click", onSignOut);
 
   return el("nav", { class: "sidebar" }, [
-    el("div", { class: "brand" }, ["Paperstein"]),
+    el("div", { class: "brand" }, ["Paperstein 🧟"]),
     el("ul", {}, items),
     el("div", { class: "who" }, [`${user.name}`, signOut]),
   ]);

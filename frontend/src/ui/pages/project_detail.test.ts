@@ -268,9 +268,9 @@ describe("project detail page", () => {
     await settle();
     const blocks = [...page.querySelectorAll(".experiment")];
     expect(blocks.map((b) => b.querySelector(".badge")?.textContent)).toEqual([
-      "reproduced",
-      "pending",
-      "not reproduced",
+      "reproduced · It's alive!",
+      "pending · waiting for lightning",
+      "not reproduced · flatlined",
     ]);
     const rows = [...blocks[0].querySelectorAll("tbody tr")].map((tr) =>
       [...tr.children].map((c) => c.textContent),

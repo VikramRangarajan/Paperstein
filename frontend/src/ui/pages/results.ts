@@ -46,11 +46,11 @@ function metricNames(experiment: Experiment): string[] {
 /** The reproduced / not reproduced / pending badge. */
 function reproducedBadge(reproduced: boolean | null): HTMLElement {
   if (reproduced === null) {
-    return el("span", { class: "badge pending" }, ["pending"]);
+    return el("span", { class: "badge pending" }, ["pending · waiting for lightning"]);
   }
   return reproduced
-    ? el("span", { class: "badge reproduced" }, ["reproduced"])
-    : el("span", { class: "badge not-reproduced" }, ["not reproduced"]);
+    ? el("span", { class: "badge reproduced" }, ["reproduced · It's alive!"])
+    : el("span", { class: "badge not-reproduced" }, ["not reproduced · flatlined"]);
 }
 
 /** Metrics table: rows are metrics; columns are Paper, Baseline, Fixed. */
