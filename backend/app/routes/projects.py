@@ -48,8 +48,11 @@ Projects as id/status summaries, returning an empty collection when none
 (Req 5.8).
 """
 
+import asyncio
 import re
-from typing import Annotated
+from datetime import datetime
+from pathlib import Path
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -263,6 +266,34 @@ class ReportResponse(BaseModel):
     summary: str
 
 
+class ExperimentRunResponse(BaseModel):
+    """One run of an Experiment: its variant, status, metrics, and timestamps."""
+
+    id: UUID
+    variant: Literal["baseline", "fixed"]
+    status: str
+    metrics: dict[str, float]
+    created_at: datetime
+    finished_at: datetime | None
+
+
+class ExperimentResponse(BaseModel):
+    """A paper-declared Experiment with the paper's numbers and its runs.
+
+    ``reproduced`` is ``True``/``False`` when the Report lists the experiment as
+    reproduced/not reproduced, else ``None``.
+    """
+
+    id: UUID
+    name: str
+    number: int
+    hyperparameters: dict[str, Any]
+    config_found: bool
+    paper_metrics: dict[str, float]
+    reproduced: bool | None
+    runs: list[ExperimentRunResponse]
+
+
 class ProjectDetailResponse(BaseModel):
     """Full retrieval payload for a single Project (Req 5.1–5.5, 16.4).
 
@@ -278,7 +309,10 @@ class ProjectDetailResponse(BaseModel):
     ``rejection_reason`` when it was ``rejected`` (Req 5.5). ``report`` is the
     persisted Report when one exists, else ``None`` (Req 16.4). ``activity`` (the
     agent's current-activity line) and ``transcript_path`` (the live run
-    transcript file) are team-private operational fields: members only.
+    transcript file) are team-private operational fields: members only, as are
+    ``paper_source_ref``, ``analysis`` (the Analysis_Result content, ``None``
+    when absent) and ``experiments`` (ordered by number then name); a non-member
+    sees ``""``, ``None`` and ``[]`` for them.
     """
 
     id: UUID
@@ -293,6 +327,9 @@ class ProjectDetailResponse(BaseModel):
     report: ReportResponse | None
     activity: str | None = None
     transcript_path: str | None = None
+    paper_source_ref: str = ""
+    analysis: dict[str, Any] | None = None
+    experiments: list[ExperimentResponse] = Field(default_factory=list)
 
 
 class ProjectSummaryResponse(BaseModel):
@@ -376,6 +413,69 @@ async def _get_report(session: AsyncSession, project_id: UUID) -> ReportResponse
     )
 
 
+async def _get_paper_source_ref(session: AsyncSession, paper_id: UUID) -> str:
+    """Return the Paper's ``source_ref``, or ``""`` when the Paper is missing."""
+    result = await session.execute(select(Paper).where(Paper.id == paper_id))
+    paper = result.scalars().first()
+    return paper.source_ref if paper is not None else ""
+
+
+async def _get_analysis(session: AsyncSession, project_id: UUID) -> dict[str, Any] | None:
+    """Return the Project's Analysis_Result content, or ``None`` when absent."""
+    result = await session.execute(
+        select(Analysis_Result).where(Analysis_Result.project_id == project_id)
+    )
+    analysis = result.scalars().first()
+    return analysis.content if analysis is not None else None
+
+
+async def _get_experiments(
+    session: AsyncSession, project_id: UUID, report: ReportResponse | None
+) -> list[ExperimentResponse]:
+    """Return the Project's Experiments with their runs, ordered for display.
+
+    Experiments are ordered by ``number`` then ``name`` and each one's runs by
+    ``created_at``. Runs are queried per experiment (equality ``WHERE``) and the
+    ordering is applied in Python, which suits demo-scale data.
+    """
+    result = await session.execute(select(Experiment).where(Experiment.project_id == project_id))
+    experiments = sorted(result.scalars().all(), key=lambda e: (e.number, e.name))
+    responses: list[ExperimentResponse] = []
+    for experiment in experiments:
+        run_result = await session.execute(
+            select(ExperimentRun).where(ExperimentRun.experiment_id == experiment.id)
+        )
+        runs = sorted(run_result.scalars().all(), key=lambda r: r.created_at)
+        reproduced: bool | None = None
+        if report is not None and experiment.id in report.reproduced:
+            reproduced = True
+        elif report is not None and experiment.id in report.not_reproduced:
+            reproduced = False
+        responses.append(
+            ExperimentResponse(
+                id=experiment.id,
+                name=experiment.name,
+                number=experiment.number,
+                hyperparameters=experiment.hyperparameters,
+                config_found=experiment.config_found,
+                paper_metrics=experiment.paper_metrics,
+                reproduced=reproduced,
+                runs=[
+                    ExperimentRunResponse(
+                        id=run.id,
+                        variant=run.variant,
+                        status=run.status,
+                        metrics=run.metrics,
+                        created_at=run.created_at,
+                        finished_at=run.finished_at,
+                    )
+                    for run in runs
+                ],
+            )
+        )
+    return responses
+
+
 @router.get("/projects/{project_id}")
 async def get_project(
     project_id: str,
@@ -455,6 +555,9 @@ async def get_project(
     error_message = project.error_message if project.status == "failed" else None
     rejection_reason = project.rejection_reason if project.status == "rejected" else None
     report = await _get_report(session, project.id)
+    paper_source_ref = await _get_paper_source_ref(session, project.paper_id)
+    analysis = await _get_analysis(session, project.id)
+    experiments = await _get_experiments(session, project.id, report)
 
     return ProjectDetailResponse(
         id=project.id,
@@ -469,7 +572,80 @@ async def get_project(
         report=report,
         activity=project.activity,
         transcript_path=project.transcript_path,
+        paper_source_ref=paper_source_ref,
+        analysis=analysis,
+        experiments=experiments,
     )
+
+
+_TRANSCRIPT_MAX_BYTES = 200_000
+
+
+class TranscriptResponse(BaseModel):
+    """The tail of a Project's run transcript (at most the last 200_000 bytes)."""
+
+    path: str
+    content: str
+    truncated: bool
+
+
+def _read_transcript_tail(path: Path) -> tuple[str, bool] | None:
+    """Read up to the last ``_TRANSCRIPT_MAX_BYTES`` of ``path``, or ``None`` if missing."""
+    try:
+        with path.open("rb") as handle:
+            size = handle.seek(0, 2)
+            truncated = size > _TRANSCRIPT_MAX_BYTES
+            handle.seek(max(0, size - _TRANSCRIPT_MAX_BYTES))
+            data = handle.read()
+    except OSError:
+        return None
+    return data.decode("utf-8", errors="replace"), truncated
+
+
+@router.get("/projects/{project_id}/transcript")
+async def get_project_transcript(
+    project_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> TranscriptResponse:
+    """Return the tail of the Project's run transcript (owning-team members only).
+
+    The file is the ``transcript_path`` stored on the Project; no path is taken
+    from the client.
+
+    Raises:
+        HTTPException: ``400`` malformed id, ``404`` unknown Project / no
+            transcript recorded / file missing, ``403`` for a non-member.
+    """
+    parsed_id = _parse_project_id(project_id)
+    result = await session.execute(select(Project).where(Project.id == parsed_id))
+    project = result.scalars().first()
+    if project is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+    membership_result = await session.execute(
+        select(Membership).where(
+            Membership.user_id == user.id,
+            Membership.team_id == project.team_id,
+        )
+    )
+    if membership_result.scalars().first() is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not a member of this project's team",
+        )
+    if project.transcript_path is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="This project has no transcript",
+        )
+    tail = await asyncio.to_thread(_read_transcript_tail, Path(project.transcript_path))
+    if tail is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="The transcript file is missing",
+        )
+    content, truncated = tail
+    return TranscriptResponse(path=project.transcript_path, content=content, truncated=truncated)
 
 
 @router.get("/teams/{team_id}/projects")

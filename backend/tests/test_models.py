@@ -453,11 +453,14 @@ def test_experiment_table_columns_and_foreign_keys() -> None:
         "number",
         "hyperparameters",
         "config_found",
+        "paper_metrics",
     }
     assert table.c.id.primary_key
-    # hyperparameters is a non-null JSONB column.
+    # hyperparameters and paper_metrics are non-null JSONB columns.
     assert isinstance(table.c.hyperparameters.type, JSONB)
     assert not table.c.hyperparameters.nullable
+    assert isinstance(table.c.paper_metrics.type, JSONB)
+    assert not table.c.paper_metrics.nullable
     project_fks = {fk.target_fullname for fk in table.c.project_id.foreign_keys}
     assert project_fks == {"project.id"}
     assert not table.c.project_id.nullable
