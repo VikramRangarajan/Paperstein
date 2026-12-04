@@ -9,6 +9,8 @@
     "render": "tsx src/render.ts && tsx scripts/mux.ts"
   },
   "dependencies": {
+    "@ffmpeg-installer/ffmpeg": "^1.1.0",
+    "@ffprobe-installer/ffprobe": "^2.1.2",
     "@revideo/2d": "0.11.0",
     "@revideo/core": "0.11.0",
     "@revideo/ffmpeg": "0.11.0",

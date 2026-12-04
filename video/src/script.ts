@@ -1,7 +1,7 @@
-// The narration, one entry per scene. `npm run narration` turns each line into
-// public/audio/<id>.wav with macOS `say` and writes the clip lengths to src/durations.json.
-// To use a human voice instead, record each line to public/audio/<id>.wav (same file
-// names), run `npm run narration` to re-measure, then `npm run render`.
+// The narration, one entry per scene; the subtitles show this text. `npm run narration`
+// turns each line into public/audio/<id>.wav with macOS `say` (only where no clip exists)
+// and writes the clip lengths to src/durations.json. For a human voice-over, record each
+// line, run `npm run narration -- --import <folder>` (files named <id>.<ext>), then render.
 import results from "./results.json";
 import stats from "./stats.json";
 
@@ -14,7 +14,7 @@ const prFloor = Math.floor(stats.pullRequests / 10) * 10;
 export const script = [
   {
     id: "intro",
-    text: "Research code is a monster. Dead download links, missing dependencies, and results nobody can reproduce. Paperstein is the doctor that stitches it back to life.",
+    text: "Research code is a monster: scripts stitched together that only half work. Paperstein is the doctor that brings it back to life.",
   },
   {
     id: "problem",
@@ -26,30 +26,30 @@ export const script = [
   },
   {
     id: "demo",
-    text: "Here is the lab. The home feed lists every public reproduction. A project page shows the agent's fixes, and the paper's numbers next to the original code and the fixed code. For G C N, the original TensorFlow one code would not even install. The agent ported it, and matched all three datasets.",
+    text: "Here is the lab. The home feed lists every public reproduction. A project page shows the agent's fixes, and the paper's numbers next to the original code and the fixed code. For GCN, the original TensorFlow 1 code would not even install. The agent ported it, and matched all three datasets.",
   },
   {
     id: "knowledge",
-    text: "Each team also gets a knowledge base. Papers are linked by shared authors, shared keywords, and similar content, with semantic search over everything the team has saved.",
+    text: "Each team also gets a knowledge base. Papers are linked by shared authors, shared keywords, and similar content, with search over everything the team has saved.",
   },
   {
     id: "scoreboard",
-    text: `We used a batch of quick papers as a test bed for the agent. So far, ${papers} papers have gone through the pipeline, and ${reproduced} of ${experiments} experiments reproduced. Most failures pointed to a fix in Paperstein itself, and each fix became a pull request.`,
+    text: `We used a batch of quick papers as a test bed for the agent. So far, ${papers} papers have gone through the pipeline, and ${reproduced} of ${experiments} experiments reproduced. Most failures pointed to a bug in Paperstein itself, and we fixed each one.`,
   },
   {
     id: "kiro",
-    text: "Kiro built Paperstein. Specs in E A R S form came first, and each task became one pull request. Steering files set the stack and the rules. A hook blocks admin merges. Sub-agents built independent changes in parallel.",
+    text: "Kiro built Paperstein. Specs in EARS form came first, then the tasks. Steering files set the stack and the rules. A hook blocks admin merges. Sub-agents built independent changes in parallel.",
   },
   {
     id: "engine",
-    text: "And Kiro runs Paperstein. For every project, the backend launches the Kiro command line in headless mode, with a custom agent that reports back through an M C P server. It writes the analysis, declares experiments, submits runs, and writes the verdict. It never touches the database.",
+    text: "And Kiro runs Paperstein. For every project, the backend launches the Kiro command line in headless mode, with a custom agent that talks to Paperstein through an MCP server. The agent never touches the database; it reports everything through those tools.",
   },
   {
     id: "advantages",
-    text: `The result: over ${prFloor} small pull requests, every one merged only on green C I, with one hundred percent line coverage on both sides. Specs kept the design honest. Steering kept every change consistent. And the hook kept us safe at three in the morning.`,
+    text: `The result: over ${prFloor} small pull requests, none merged on a failing build, with one hundred percent line coverage on both sides.`,
   },
   {
     id: "outro",
-    text: "Paperstein. Bring your research code back from the dead. It's alive!",
+    text: "That's Paperstein. It's alive!",
   },
 ] as const;
