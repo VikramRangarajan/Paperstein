@@ -1,11 +1,18 @@
 # Backend (browse mode: API + seeded demo data; no agent). Deploy from the repo root:
 #   fly launch --no-deploy --copy-config --config deploy/fly/backend.fly.toml --name <prefix>-api
-#   fly deploy --config deploy/fly/backend.fly.toml
+#   fly deploy . --config deploy/fly/backend.fly.toml
+# The trailing "." is the build context (the repo root): the Dockerfile COPYs backend/... paths.
 app = "paperstein-api"
 primary_region = "iad"
 
 [build]
   dockerfile = "../../backend/Dockerfile"
+
+# Fly's .internal DNS is IPv6-only, so the frontend can only reach this app if it listens on
+# IPv6. Fly-only override of the Dockerfile CMD (which binds 0.0.0.0 for Compose and Render).
+# "::" is dual-stack on Linux (net.ipv6.bindv6only=0), so IPv4 health checks still connect.
+[experimental]
+  cmd = ["uvicorn", "app.main:app", "--host", "::", "--port", "8000"]
 
 [env]
   PAPERSTEIN_SIGNUP_ENABLED = "false"
@@ -15,7 +22,9 @@ primary_region = "iad"
   force_https = true
   auto_stop_machines = "stop"
   auto_start_machines = true
-  min_machines_running = 0
+  # .internal traffic does not wake a stopped machine (only the public proxy does), and the
+  # frontend reaches this app over .internal, so keep one machine running.
+  min_machines_running = 1
 
 [[http_service.checks]]
   path = "/api/health"

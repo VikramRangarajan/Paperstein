@@ -212,19 +212,20 @@ transport) against an ephemeral Postgres, with `pytest-cov` gated at `--cov-fail
       canned outcomes (including cap-exceeded); wire DI overrides so tests substitute them
     - _Requirements: 8.4, 8.5, 8.6_
 
-- [x] 14. Serialized experiment queue and worker execution (still current)
+- [x] 14. Serial-by-default experiment queue and worker execution (still current)
   - [x] 14.1 Implement `app/pipeline/queue.py` `ExperimentQueue`
-    - In-process `asyncio.Queue` with a single consumer task and lock so exactly one
-      `ExperimentRun` is `running` at any instant; `enqueue(run_id)` drives one run at a time
-      through the `WorkerPool`
+    - In-process `asyncio.Queue` with a single consumer task by default so exactly one
+      `ExperimentRun` is `running` at any instant (serial by default; up to
+      `PAPERSTEIN_PARALLEL_RUNS` concurrent runs, only with the SkyPilot worker); `enqueue(run_id)`
+      drives each run through the `WorkerPool`
     - _Requirements: 13.1, 13.3_
   - [x] 14.2 Implement worker run bounds and metric capture through the queue
     - Each run captures `metrics: dict[str, float]`, status, and an artifact/stdout reference;
       bound each run by the configurable per-experiment wall-clock cap (default 3600s) and memory
       ceiling; exceeding either moves the Project to `rejected` with a `rejection_reason`
     - _Requirements: 13.2, 13.4, 15.2_
-  - [x]* 14.3 Write property test for strictly sequential execution
-    - **Property 8: Experiments execute strictly sequentially**
+  - [x]* 14.3 Write property test for serial-by-default execution
+    - **Property 8: Experiments execute serially by default**
     - **Validates: Requirements 4.1, 4.2**
 
 - [x] 15. Pipeline orchestrator (superseded by Task 25: the orchestrator is now a thin launcher and the

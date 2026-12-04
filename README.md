@@ -76,7 +76,7 @@ Setup, two earlier runs, caveats, and the problems found along the way are in
   `python-standards`, `typescript-standards`, `workflow`) set the stack, layout, standards, and
   the one-concern-per-PR, green-CI-only merge workflow.
 - **Hook.** `.kiro/hooks/block-gh-admin-merge.json` blocks any shell command containing
-  `--admin`, so branch protection cannot be bypassed.
+  `--admin`, which stops `--admin` merges.
 - **Custom agent and MCP server.** `.kiro/agents/paperstein.json` defines the agent that is the
   product's engine: its prompt, tool allow-list, and shell command rules. The backend's MCP
   server (`backend/app/mcp_server.py`) is how that agent reports back.
@@ -115,7 +115,8 @@ minutes. For Slurm, see [Running experiments on a Slurm cluster](#running-experi
 
 - **Deploy:** `deploy/DEPLOY.md` covers Render (`render.yaml` blueprint, free tier) and Fly.io
   (`deploy/fly/`). Both run browse mode over a copy of the local database;
-  `deploy/sanitize.sql` disables the seeded users first.
+  `deploy/sanitize.sql` disables the seeded users first. The hosted site has no `kiro-cli`, so
+  it is for browsing results: submitting a paper there fails with an error.
 - **Demo video:** `video/` is a [Revideo](https://re.video) project. `npm run results`,
   `npm run screenshots`, `npm run narration`, and `npm run render` pull live numbers and
   screenshots from a running Paperstein, generate a voice-over, and write
@@ -188,21 +189,24 @@ working directory by default). The orchestrator creates it, copies the agent def
 `.kiro/agents/` there, and runs `kiro-cli` with it as the working directory. The agent clones
 the repository into a subdirectory, and experiments run from the workspace root.
 
-Run only one backend per database. On startup the backend marks every project and run
-still in flight as interrupted, so starting a second one (for example the Compose
-`backend` next to a host backend) fails the first one's projects.
+Run only one backend per database. On startup the backend fails every queued or running
+experiment run and every launched, running project, so starting a second one (for example the
+Compose `backend` next to a host backend) fails the first one's work.
 
 Watch a run live with `tail -f transcripts/<project_id>.md` (the project page also shows the
 current activity and the transcript path). Optional settings, all in `.env.example`:
 `PAPERSTEIN_WORKSPACE_DIR`, `PAPERSTEIN_AGENT_DEF`, `PAPERSTEIN_TRANSCRIPT_DIR`,
 `PAPERSTEIN_MCP_ENDPOINT`, `PAPERSTEIN_AGENT_BUDGET_SECONDS` (end-to-end agent budget,
-default 3600), and `PAPERSTEIN_PARALLEL_RUNS` (experiments at once, default 1).
+default 3600), and `PAPERSTEIN_PARALLEL_RUNS` (experiments at once, default 1; values above 1
+need `WORKER_BACKEND=skypilot` and the backend refuses to start otherwise).
 
 To run a list of papers through a live backend (the test bed used to harden the
 pipeline), edit `scripts/papers.json` and run
 `backend/.venv/bin/python scripts/batch_papers.py --concurrency 2`. It skips papers that
 already completed, makes finished projects public, and `touch scripts/PAUSE` holds new
-submissions.
+submissions. The script defaults to `--api http://localhost:8001` (a backend run on the host);
+for the Compose stack pass `--api http://localhost:8000`. It logs in as the seeded `alice`
+(`PAPERSTEIN_USER` / `PAPERSTEIN_PASSWORD`), which exists only in local data.
 
 ### Running experiments on a Slurm cluster (SkyPilot)
 

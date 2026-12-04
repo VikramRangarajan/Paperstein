@@ -480,7 +480,8 @@ async def test_session_commit_raising_does_not_crash_the_consumer() -> None:
     await queue.stop()
 
     # The second, healthy run completed: the consumer survived the commit error.
-    assert flaky.produced == 2
+    # (the bad run opened one session; the good run opens one before and one after the worker)
+    assert flaky.produced == 3
     assert good.status == "succeeded"
 
 
@@ -689,3 +690,101 @@ async def test_start_is_idempotent_and_stop_before_start_is_safe() -> None:
     await queue.join()
     await queue.stop()
     assert pool.runs == [run]
+
+
+@pytest.mark.anyio
+async def test_no_session_is_open_during_the_worker_call() -> None:
+    """The DB session is closed before the long worker call (no idle-in-transaction)."""
+    store = _Store()
+    run = _seed_run(store)
+    open_sessions = 0
+    seen_during_worker: list[int] = []
+
+    class _TrackedSession(_FakeSession):
+        async def __aenter__(self) -> _TrackedSession:
+            nonlocal open_sessions
+            open_sessions += 1
+            return self
+
+        async def __aexit__(
+            self,
+            exc_type: type[BaseException] | None,
+            exc: BaseException | None,
+            tb: TracebackType | None,
+        ) -> None:
+            nonlocal open_sessions
+            open_sessions -= 1
+
+    class _TrackedFactory:
+        def __call__(self) -> _TrackedSession:
+            return _TrackedSession(store)
+
+    class _Pool:
+        async def run_experiment(self, run: ExperimentRun, repo_dir: Path) -> ExperimentOutcome:
+            seen_during_worker.append(open_sessions)
+            return ExperimentOutcome(metrics={"m": 1.0}, status="succeeded")
+
+    providers.use_worker_pool(_Pool())  # type: ignore[arg-type]
+    queue = ExperimentQueue(session_factory=lambda: _TrackedFactory())  # type: ignore[arg-type]
+    queue.start()
+    await queue.enqueue(run.id)
+    await queue.join()
+    await queue.stop()
+
+    assert seen_during_worker == [0]
+    assert open_sessions == 0
+    assert run.status == "succeeded"
+    assert run.metrics == {"m": 1.0}
+
+
+@pytest.mark.anyio
+async def test_worker_exception_fails_the_run_in_a_fresh_session() -> None:
+    store = _Store()
+    run = _seed_run(store)
+
+    class _Boom:
+        async def run_experiment(self, run: ExperimentRun, repo_dir: Path) -> ExperimentOutcome:
+            raise RuntimeError("cluster lost")
+
+    queue = _make_queue(store, _Boom())
+    queue.start()
+    await queue.enqueue(run.id)
+    await queue.join()
+    await queue.stop()
+
+    assert run.status == "failed"
+    assert run.finished_at is not None
+
+
+@pytest.mark.anyio
+async def test_run_deleted_while_running_is_logged_not_fatal() -> None:
+    store = _Store()
+    run = _seed_run(store)
+
+    class _DeletingPool:
+        async def run_experiment(self, r: ExperimentRun, repo_dir: Path) -> ExperimentOutcome:
+            store.runs.pop(r.id, None)
+            return ExperimentOutcome(metrics={}, status="succeeded")
+
+    queue = _make_queue(store, _DeletingPool())
+    queue.start()
+    await queue.enqueue(run.id)
+    await queue.join()
+    await queue.stop()
+    assert queue._consumers == []  # drained and stopped cleanly after the logged LookupError
+
+
+@pytest.mark.anyio
+async def test_second_rejection_of_a_rejected_project_does_not_transition_again() -> None:
+    """A late breach after the Project is already rejected re-reads it and stays guarded."""
+    store = _Store()
+    run = _seed_run(store)
+    project = next(iter(store.projects.values()))
+    project.status = "rejected"
+    queue = _make_queue(store, FakeWorkerPool())
+
+    await queue._reject(run, _FakeSession(store), reason="second breach")  # type: ignore[bad-argument-type]
+
+    assert project.status == "rejected"
+    assert project.rejection_reason == "second breach"
+    assert store.reports == {}

@@ -1,11 +1,16 @@
 # Deploying the demo
 
-Two options: Render (no credit card, one blueprint) or Fly.io. Both run browse mode.
+Two options: Render (no credit card, one blueprint) or Fly.io. Both run browse mode. The hosted
+site has no `kiro-cli`, so it is for browsing results: submitting a paper there fails with an error.
 
 ## Option A: Render (simplest)
 
 1. Render dashboard > New > Blueprint > pick this repository > Apply. `render.yaml` creates
-   the free Postgres, `paperstein-api`, and `paperstein` (the site).
+   the free Postgres, `paperstein-api`, and `paperstein` (the site). Render prompts for
+   `BACKEND_URL` on the site: enter the public URL of `paperstein-api` (for example
+   `https://paperstein-api.onrender.com`, shown on its dashboard page). Free web services cannot
+   receive private-network traffic, so the public URL is required. If you skip the prompt, set
+   `BACKEND_URL` later under the site's Environment tab and redeploy.
 2. Copy local data in (finished runs, knowledge base). Use the database's External URL from
    the Render dashboard as `$DB_URL`:
 
@@ -46,13 +51,18 @@ Prerequisites: `brew install flyctl && fly auth login`, and a free Postgres with
 
 3. `psql "$NEON_URL" -f deploy/sanitize.sql` (disables the seeded users, prints team ids).
 
+Run every `fly` command from the repository root. The trailing `.` in `fly deploy .` is the
+Docker build context, which must be the repo root because both Dockerfiles `COPY backend/...` or
+`frontend/...`. `deploy/fly/backend.fly.toml` runs Uvicorn on `::` (Fly's `.internal` network is
+IPv6-only) and keeps one machine running, because `.internal` traffic does not wake a stopped one.
+
 ### 2. Backend
 
 ```bash
 fly launch --no-deploy --copy-config --config deploy/fly/backend.fly.toml --name <prefix>-api
 fly secrets set --config deploy/fly/backend.fly.toml \
   DATABASE_URL="$NEON_URL" JWT_SECRET="$(openssl rand -hex 32)"
-fly deploy --config deploy/fly/backend.fly.toml
+fly deploy . --config deploy/fly/backend.fly.toml
 ```
 
 ### 3. Frontend
@@ -61,7 +71,7 @@ Edit `BACKEND_URL` in `deploy/fly/frontend.fly.toml` to `http://<prefix>-api.int
 
 ```bash
 fly launch --no-deploy --copy-config --config deploy/fly/frontend.fly.toml --name <prefix>
-fly deploy --config deploy/fly/frontend.fly.toml
+fly deploy . --config deploy/fly/frontend.fly.toml
 ```
 
 The site is at `https://<prefix>.fly.dev`.
