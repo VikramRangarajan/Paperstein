@@ -353,6 +353,15 @@ def test_render_agent_prompt_uses_a_per_project_branch_and_reports_its_url() -> 
     assert "never commit to or push `main`" in prompt
 
 
+def test_render_agent_prompt_forbids_writing_outside_the_org() -> None:
+    prompt = render_agent_prompt(_ctx(), "http://host:9000/mcp", github_owner="SomeOrg")
+    assert "Write to GitHub only inside the `SomeOrg` organization" in prompt
+    assert (
+        "Never open pull\n   requests, issues, discussions, or comments on the original" in prompt
+    )
+    assert "never push to a remote outside `SomeOrg`" in prompt
+
+
 def test_github_owner_defaults_and_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PAPERSTEIN_GITHUB_ORG", raising=False)
     assert agent_runner.github_owner() == "Paperstein"

@@ -197,6 +197,10 @@ example `<repo-subdir>/metrics.json`).
    --clone`. If the paper has no repository, create one in that organization.
    Never create repositories under a personal account. Do all your work on the
    branch `{branch}` (`git switch -c {branch}`); never commit to or push `main`.
+   Write to GitHub only inside the `{github_owner}` organization. Never open pull
+   requests, issues, discussions, or comments on the original (upstream)
+   repository or any repository outside `{github_owner}`, never star or watch
+   repositories, and never push to a remote outside `{github_owner}`.
 3. Implement and clean the code so it installs, reads, and runs: pin
    dependencies, add runnable entry points, fix structure and docs, make results
    reproducible. Call record_fix for each fix as you make it.
