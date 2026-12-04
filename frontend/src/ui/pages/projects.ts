@@ -9,6 +9,7 @@ import type { MembershipResponse, MyProjectResponse } from "../../api/types.ts";
 import { el, link, type Option, select } from "../dom.ts";
 import { field, optionalText } from "../field.ts";
 import type { SessionStore } from "../session.ts";
+import { statusBadge } from "../status_label.ts";
 import { loadInto, runMutation } from "../view.ts";
 
 interface ProjectsData {
@@ -18,16 +19,15 @@ interface ProjectsData {
 
 /** One project row linking to its detail page. */
 function projectRow(project: MyProjectResponse): HTMLElement {
-  return el("li", {}, [
-    link(`/projects/${project.id}`, project.name),
-    el("span", { class: "badge" }, [project.status]),
-  ]);
+  return el("li", {}, [link(`/projects/${project.id}`, project.name), statusBadge(project.status)]);
 }
 
 /** Render the flat (ungrouped) project list. */
 function renderFlat(projects: MyProjectResponse[]): Node {
   if (projects.length === 0) {
-    return el("p", { class: "empty" }, ["No projects yet."]);
+    return el("p", { class: "empty" }, [
+      "No experiments on the slab yet. Submit a paper to raise one.",
+    ]);
   }
   return el("ul", { class: "list" }, projects.map(projectRow));
 }
@@ -35,7 +35,9 @@ function renderFlat(projects: MyProjectResponse[]): Node {
 /** Render projects grouped under their team's name. */
 function renderGrouped(data: ProjectsData): Node {
   if (data.projects.length === 0) {
-    return el("p", { class: "empty" }, ["No projects yet."]);
+    return el("p", { class: "empty" }, [
+      "No experiments on the slab yet. Submit a paper to raise one.",
+    ]);
   }
   const teamName = new Map(data.teams.map((t) => [t.team_id, t.team_name]));
   const byTeam = new Map<string, MyProjectResponse[]>();

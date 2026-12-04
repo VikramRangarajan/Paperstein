@@ -9,6 +9,7 @@ import type { ProjectDetailResponse, Visibility } from "../../api/types.ts";
 import { clear, el, externalLink, type Option, select } from "../dom.ts";
 import { field } from "../field.ts";
 import type { SessionStore } from "../session.ts";
+import { statusBadge } from "../status_label.ts";
 import { errorMessage, loadInto, runMutation } from "../view.ts";
 import { renderAnalysis, renderResults } from "./results.ts";
 
@@ -30,7 +31,7 @@ function experimentNames(ids: string[], project: ProjectDetailResponse): string 
 function renderFacts(project: ProjectDetailResponse): HTMLElement {
   const rows: HTMLElement[] = [
     detailRow("Name", project.name),
-    detailRow("Status", project.status),
+    detailRow("Status", statusBadge(project.status)),
     detailRow("Visibility", project.visibility),
     detailRow("Paper", externalLink(project.paper_source_ref)),
     detailRow("Repo URL", project.repo_url === null ? "—" : externalLink(project.repo_url)),

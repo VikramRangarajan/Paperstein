@@ -87,7 +87,7 @@ describe("projects page", () => {
     });
     const page = buildProjectsPage(signedInStore());
     await settle();
-    expect(page.querySelector(".empty")?.textContent).toContain("No projects");
+    expect(page.querySelector(".empty")?.textContent).toContain("No experiments on the slab yet");
     // With no teams, the submit form shows the create-a-team hint.
     expect(page.querySelector(".hint")?.textContent).toContain("Create a team first");
   });

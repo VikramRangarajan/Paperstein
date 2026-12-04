@@ -1,12 +1,47 @@
-/* Minimal, tidy styling: a sidebar layout that reads as pages. Not a design. */
+/* Frankenstein laboratory at night. System fonts only: works offline. */
+:root {
+  --bg: #0a0e0c;
+  --surface: #141b17;
+  --surface-2: #1c2621;
+  --seam: #3f5a49;
+  --text: #dde7df;
+  --muted: #9db0a4;
+  --accent: #7fff00;
+  --accent-dim: #4a9a12;
+  --pumpkin: #ff9a2e;
+  --blood: #ff6b6b;
+  --blood-bg: #3a1417;
+  --ok-bg: #12301a;
+  --font-display: Georgia, "Times New Roman", serif;
+}
 * {
   box-sizing: border-box;
 }
 body {
   font-family: system-ui, sans-serif;
   margin: 0;
-  line-height: 1.4;
-  color: #1a1a1a;
+  line-height: 1.45;
+  color: var(--text);
+  background: var(--bg);
+}
+
+a {
+  color: var(--accent);
+}
+select {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--seam);
+  border-radius: 4px;
+}
+:focus-visible {
+  outline: 2px solid var(--pumpkin);
+  outline-offset: 2px;
+}
+h1,
+h2,
+h3 {
+  font-family: var(--font-display);
 }
 
 /* Signed-out auth pages */
@@ -24,8 +59,8 @@ body {
 .sidebar {
   width: 14rem;
   flex-shrink: 0;
-  background: #f4f4f6;
-  border-right: 1px solid #ddd;
+  background: var(--surface);
+  border-right: 2px dashed var(--seam);
   padding: 1rem;
   display: flex;
   flex-direction: column;
@@ -33,7 +68,11 @@ body {
 }
 .sidebar .brand {
   font-weight: bold;
-  font-size: 1.2rem;
+  font-size: 1.3rem;
+  font-family: var(--font-display);
+  color: var(--accent);
+  padding-bottom: 0.6rem;
+  border-bottom: 2px dashed var(--seam);
 }
 .sidebar ul {
   list-style: none;
@@ -48,10 +87,14 @@ body {
   padding: 0.4rem 0.6rem;
   border-radius: 4px;
   text-decoration: none;
-  color: #1a1a1a;
+  color: var(--text);
+}
+.sidebar a:hover {
+  background: var(--surface-2);
 }
 .sidebar a.active {
-  background: #dcdce4;
+  background: var(--surface-2);
+  box-shadow: inset 3px 0 var(--accent);
   font-weight: 600;
 }
 .sidebar .who {
@@ -75,8 +118,9 @@ body {
   gap: 1rem;
 }
 .card {
-  border: 1px solid #ddd;
-  border-radius: 6px;
+  border: 2px dashed var(--seam);
+  border-radius: 8px;
+  background: var(--surface);
   padding: 1rem;
   margin-bottom: 1rem;
 }
@@ -99,21 +143,54 @@ body {
   align-items: center;
   gap: 0.6rem;
   padding: 0.35rem 0;
-  border-bottom: 1px solid #eee;
+  border-bottom: 1px dotted var(--seam);
 }
 .badge {
   font-size: 0.75rem;
-  background: #eee;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--seam);
   border-radius: 10px;
-  padding: 0.1rem 0.5rem;
+  padding: 0.1rem 0.55rem;
+  white-space: nowrap;
+}
+.badge.status-completed,
+.badge.reproduced {
+  background: var(--ok-bg);
+  color: var(--accent);
+  border-color: var(--accent);
+  box-shadow: 0 0 8px rgba(127, 255, 0, 0.45);
+}
+.badge.status-running,
+.badge.status-submitted {
+  background: #3a2410;
+  color: var(--pumpkin);
+  border-color: var(--pumpkin);
+}
+.badge.status-failed,
+.badge.status-rejected,
+.badge.not-reproduced {
+  background: var(--blood-bg);
+  color: var(--blood);
+  border-color: var(--blood);
+}
+.badge.pending {
+  color: var(--muted);
 }
 .muted {
-  color: #666;
+  color: var(--muted);
   font-size: 0.85rem;
 }
 .empty {
-  color: #666;
+  color: var(--muted);
   font-style: italic;
+  text-align: center;
+  padding: 1.25rem 0.5rem;
+  border: 2px dashed var(--seam);
+  border-radius: 8px;
+}
+.empty::before {
+  content: "🪦 ";
 }
 
 /* Forms */
@@ -124,7 +201,7 @@ body {
 .field span {
   display: block;
   font-size: 0.85rem;
-  color: #444;
+  color: var(--text);
   margin-bottom: 0.15rem;
 }
 .field input,
@@ -132,7 +209,11 @@ body {
 .picker select {
   width: 24rem;
   max-width: 100%;
-  padding: 0.3rem;
+  padding: 0.4rem 0.5rem;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--seam);
+  border-radius: 4px;
 }
 .inline {
   display: inline-flex;
@@ -143,14 +224,27 @@ body {
 button {
   padding: 0.4rem 0.8rem;
   cursor: pointer;
+  background: var(--surface-2);
+  color: var(--accent);
+  border: 1px solid var(--accent-dim);
+  border-radius: 4px;
+  font: inherit;
+}
+button:hover {
+  background: var(--accent);
+  color: #08130a;
 }
 button.small {
   padding: 0.15rem 0.5rem;
   font-size: 0.85rem;
 }
 button.danger {
-  color: #a00;
-  border-color: #a00;
+  color: var(--blood);
+  border-color: var(--blood);
+}
+button.danger:hover {
+  background: var(--blood);
+  color: #1a0507;
 }
 
 /* Status / detail */
@@ -167,19 +261,19 @@ button.danger {
   margin-top: 0.5rem;
 }
 .error {
-  color: #a00;
+  color: var(--blood);
   font-weight: bold;
 }
 .status {
-  color: #555;
+  color: var(--muted);
 }
 .hint {
-  color: #666;
+  color: var(--muted);
   font-size: 0.9rem;
 }
 hr {
   border: none;
-  border-top: 1px solid #eee;
+  border-top: 2px dashed var(--seam);
   margin: 0.75rem 0;
 }
 
@@ -190,7 +284,7 @@ table.metrics {
 }
 table.metrics th,
 table.metrics td {
-  border: 1px solid #ddd;
+  border: 1px dashed var(--seam);
   padding: 0.25rem 0.6rem;
   text-align: left;
 }
@@ -206,7 +300,82 @@ table.metrics td {
 pre.transcript {
   max-height: 24rem;
   overflow: auto;
-  background: #f4f4f6;
+  background: var(--bg);
+  border: 1px solid var(--seam);
   padding: 0.75rem;
   white-space: pre-wrap;
+}
+
+.run-status {
+  color: var(--pumpkin);
+}
+details summary {
+  cursor: pointer;
+}
+
+/* Auth pages: title block with a stitched seam */
+.auth-page h1.brand {
+  font-size: 2.2rem;
+  margin-bottom: 0;
+  color: var(--accent);
+  text-shadow: 0 0 14px rgba(127, 255, 0, 0.35);
+}
+.tagline {
+  margin: 0.2rem 0 1.25rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 2px dashed var(--seam);
+  color: var(--pumpkin);
+  font-style: italic;
+}
+
+/* Header accent: faint lightning glow and drifting fog (CSS only) */
+.sidebar,
+.auth-page {
+  position: relative;
+}
+.sidebar::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 7rem;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 20% 0%, rgba(127, 255, 0, 0.16), transparent 65%),
+    radial-gradient(ellipse at 90% 10%, rgba(160, 190, 170, 0.1), transparent 60%);
+  animation: fog 9s ease-in-out infinite alternate;
+}
+.sidebar > * {
+  position: relative;
+}
+@keyframes fog {
+  from {
+    opacity: 0.55;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.sidebar .brand::after {
+  content: "⚡";
+  margin-left: 0.4rem;
+  font-size: 0.9rem;
+  animation: flash 7s steps(1) infinite;
+}
+@keyframes flash {
+  0%,
+  92%,
+  96%,
+  100% {
+    opacity: 0.25;
+  }
+  93%,
+  95% {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar::before,
+  .sidebar .brand::after {
+    animation: none;
+  }
 }
