@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { buildRouter, mountApp, renderRoute, restoreSession } from "./app.ts";
+import { CLUSTER_DOWNTIME_MESSAGE } from "./banner.ts";
 import type { Router } from "./router.ts";
 import type { SessionStore } from "./session.ts";
 import { SessionStore as Store } from "./session.ts";
@@ -44,6 +45,16 @@ describe("renderRoute (signed out)", () => {
     expect(root.querySelector(".auth-page h2")?.textContent).toBe("Log in");
   });
 
+  test("shows the downtime banner once on the login and sign-up pages", () => {
+    for (const path of ["/login", "/signup"]) {
+      const root = document.createElement("div");
+      renderRoute(root, signedOutStore(), routerAt(path));
+      const banners = root.querySelectorAll(".banner-warning");
+      expect(banners.length).toBe(1);
+      expect(banners[0]?.textContent).toContain(CLUSTER_DOWNTIME_MESSAGE);
+    }
+  });
+
   test("shows the sign-up page on /signup", () => {
     const root = document.createElement("div");
     renderRoute(root, signedOutStore(), routerAt("/signup"));
@@ -65,6 +76,16 @@ describe("renderRoute (signed in)", () => {
     await settle();
     expect(root.querySelector(".layout")).not.toBeNull();
     expect(root.querySelector(".page h1")?.textContent).toBe("Home feed");
+  });
+
+  test("shows the downtime banner once above the shell", async () => {
+    stubCommon();
+    const root = document.createElement("div");
+    renderRoute(root, signedInStore(), routerAt("/"));
+    await settle();
+    expect(root.querySelectorAll(".banner-warning").length).toBe(1);
+    expect(root.firstElementChild?.classList.contains("banner-warning")).toBe(true);
+    expect(root.querySelector(".layout")).not.toBeNull();
   });
 
   test("renders the projects page on /projects", async () => {
