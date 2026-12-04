@@ -296,3 +296,18 @@ def test_engine_json_serializer_writes_uuids_as_strings(monkeypatch: pytest.Monk
 def test_json_serializer_still_rejects_unknown_types() -> None:
     with pytest.raises(TypeError, match="Object of type object is not JSON serializable"):
         db._json_serializer({"bad": object()})
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("postgresql://u:p@db:5432/x", "postgresql+asyncpg://u:p@db:5432/x"),
+        (
+            "postgresql://u:p@ep-x.neon.tech/x?sslmode=require&channel_binding=require",
+            "postgresql+asyncpg://u:p@ep-x.neon.tech/x?ssl=require",
+        ),
+    ],
+)
+def test_async_url_maps_libpq_ssl_options(url: str, expected: str) -> None:
+    # asyncpg rejects libpq's sslmode/channel_binding, which hosted Postgres URLs carry.
+    assert db._async_url(url) == expected

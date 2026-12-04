@@ -10,6 +10,7 @@ network until a session is actually used.
 import json
 import os
 from collections.abc import AsyncGenerator
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import UUID
 
 from sqlalchemy import Connection, inspect, text
@@ -45,8 +46,19 @@ def get_database_url() -> str:
 
 
 def _async_url(url: str) -> str:
-    """Rewrite a ``postgresql://`` URL onto the async ``asyncpg`` driver."""
-    return url.replace("postgresql://", f"{_ASYNC_DRIVER}://", 1)
+    """Rewrite a ``postgresql://`` URL onto the async ``asyncpg`` driver.
+
+    Hosted Postgres (Neon, Supabase) hands out libpq URLs with ``sslmode`` and
+    ``channel_binding``, which asyncpg rejects. ``sslmode`` becomes asyncpg's
+    ``ssl`` and ``channel_binding`` is dropped.
+    """
+    parts = urlsplit(url.replace("postgresql://", f"{_ASYNC_DRIVER}://", 1))
+    query = [
+        ("ssl" if key == "sslmode" else key, value)
+        for key, value in parse_qsl(parts.query)
+        if key != "channel_binding"
+    ]
+    return urlunsplit(parts._replace(query=urlencode(query)))
 
 
 def _json_serializer(value: object) -> str:
