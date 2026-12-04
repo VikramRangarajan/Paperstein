@@ -52,14 +52,19 @@ The full requirements, design, and task list are in `.kiro/specs/backend-systems
 
 The agent reproduced Table 1 (AG News) of *Bag of Tricks for Efficient Text Classification*
 (Joulin et al., arXiv 1607.01759) from `facebookresearch/fastText`, running experiments on the
-Purdue Scholar Slurm cluster through SkyPilot. Accuracy, in percent:
+Purdue Scholar Slurm cluster through SkyPilot. The agent recorded all three columns itself.
+Accuracy, in percent:
 
-| AG News accuracy | Paper | Baseline (original code) | Fixed (agent's code) |
-| ---------------- | ----- | ------------------------ | -------------------- |
-| Unigram          | 91.5  | 91.2                     | 91.4                 |
-| Bigram           | 92.5  | 92.2                     | 92.3                 |
+| AG News accuracy | Paper | Baseline (fastText default, lr 0.1) | Fixed (paper's settings, lr 0.25) |
+| ---------------- | ----- | ----------------------------------- | --------------------------------- |
+| Unigram          | 91.5  | 91.7                                | 91.5                              |
+| Bigram           | 92.5  | 92.4                                | 92.4                              |
 
-Setup, an earlier run, caveats, and the problems found along the way are in
+Upstream's dataset links are dead and it has no single AG News entry point, so the agent added
+`reproduce_agnews.sh` (build, download from a working mirror, preprocess, train, write
+metrics) on
+[`Paperstein/fastText`, branch `paperstein/bd33194f-…`](https://github.com/Paperstein/fastText/tree/paperstein/bd33194f-8c11-415f-a47a-bb41d2dd4e8a).
+Setup, two earlier runs, caveats, and the problems found along the way are in
 `.kiro/specs/skypilot-slurm/results.md`.
 
 ## How Kiro was used
