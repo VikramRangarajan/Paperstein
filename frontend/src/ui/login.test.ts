@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import type { CurrentUserResponse } from "../api/types.ts";
-import { SIGNUP_DISABLED_MESSAGE, buildLoginPage, buildSignUpPage, doLogin } from "./login.ts";
+import { buildLoginPage, buildSignUpPage, doLogin, SIGNUP_DISABLED_MESSAGE } from "./login.ts";
 import { SessionStore } from "./session.ts";
 
 class FakeStorage implements Storage {
