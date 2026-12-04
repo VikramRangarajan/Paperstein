@@ -31,6 +31,7 @@ from app.models import (
     Membership,
     Paper,
     Project,
+    Project_Transcript,
     Report,
     Repository_Reference,
     Role,
@@ -753,3 +754,38 @@ async def test_transcript_unknown_project_is_404() -> None:
 async def test_transcript_malformed_id_is_400() -> None:
     response = await _get_transcript({}, project_id="not-a-uuid")
     assert response.status_code == 400
+
+
+@pytest.mark.anyio
+async def test_transcript_prefers_the_stored_copy_over_the_file(tmp_path: Path) -> None:
+    path = tmp_path / "t.md"
+    path.write_text("from the file", encoding="utf-8")
+    stored = Project_Transcript(project_id=_PROJECT_ID, content="from the database")
+    response = await _get_transcript(
+        {Project: [_project(transcript_path=str(path))], Project_Transcript: [stored]}
+    )
+    assert response.json() == {
+        "path": str(path),
+        "content": "from the database",
+        "truncated": False,
+    }
+
+
+@pytest.mark.anyio
+async def test_stored_transcript_works_without_a_path_and_is_truncated() -> None:
+    stored = Project_Transcript(project_id=_PROJECT_ID, content="a" * 50 + "b" * 200_000)
+    response = await _get_transcript({Project: [_project()], Project_Transcript: [stored]})
+    body = response.json()
+    assert body["path"] == f"transcripts/{_PROJECT_ID}.md"
+    assert body["truncated"] is True
+    assert body["content"] == "b" * 200_000
+
+
+@pytest.mark.anyio
+async def test_stored_transcript_is_still_members_only() -> None:
+    stored = Project_Transcript(project_id=_PROJECT_ID, content="secret")
+    project = _project(visibility="public")
+    response = await _get_transcript(
+        {Project: [project], Project_Transcript: [stored], Membership: []}
+    )
+    assert response.status_code == 403

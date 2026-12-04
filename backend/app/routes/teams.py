@@ -46,6 +46,7 @@ from app.models import (
     Knowledge_Base,
     Membership,
     Project,
+    Project_Transcript,
     Report,
     Role,
     Team,
@@ -212,6 +213,7 @@ async def delete_team_cascade(session: AsyncSession, team_id: UUID) -> None:
         await _delete_rows(session, Fix_Record, Fix_Record.project_id, project_id)
         await _delete_rows(session, Report, Report.project_id, project_id)
         await _delete_rows(session, AgentSession, AgentSession.project_id, project_id)
+        await _delete_rows(session, Project_Transcript, Project_Transcript.project_id, project_id)
         await _delete_rows(session, Project, Project.id, project_id)
 
     kb_result = await session.execute(

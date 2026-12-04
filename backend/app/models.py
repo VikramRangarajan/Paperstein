@@ -18,7 +18,7 @@ from uuid import UUID, uuid4
 
 from pgvector.sqlalchemy import Vector
 from pydantic import BaseModel
-from sqlalchemy import Column, String
+from sqlalchemy import Column, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel, UniqueConstraint
 from sqlmodel import Relationship as ORMRelationship
@@ -410,6 +410,23 @@ class Report(SQLModel, table=True):
     rejection_reason: str | None = None
     summary: str = ""
     created_at: datetime = Field(default_factory=utc_now)
+
+
+class Project_Transcript(SQLModel, table=True):  # noqa: N801
+    """A stored copy of a :class:`Project`'s run transcript.
+
+    The agent runner writes the live transcript to a local file
+    (``Project.transcript_path``). A deployment without that file system (a hosted
+    copy of the data) reads the transcript from this row instead, so a project's
+    transcript survives being moved to another machine. ``content`` is the
+    transcript text and ``project_id`` is the key (one transcript per project).
+
+    SQLModel derives the ``project_transcript`` table name from the class name.
+    """
+
+    project_id: UUID = Field(foreign_key="project.id", primary_key=True)
+    content: str = Field(sa_column=Column(Text, nullable=False))
+    updated_at: datetime = Field(default_factory=utc_now)
 
 
 class Knowledge_Base(SQLModel, table=True):  # noqa: N801

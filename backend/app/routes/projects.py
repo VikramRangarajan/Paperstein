@@ -73,6 +73,7 @@ from app.models import (
     Membership,
     Paper,
     Project,
+    Project_Transcript,
     ProjectStatus,
     Report,
     Repository_Reference,
@@ -573,6 +574,14 @@ class TranscriptResponse(BaseModel):
     truncated: bool
 
 
+def _tail_text(text: str) -> tuple[str, bool]:
+    """Return the last ``_TRANSCRIPT_MAX_BYTES`` of ``text`` (UTF-8) and whether it was cut."""
+    data = text.encode("utf-8")
+    if len(data) <= _TRANSCRIPT_MAX_BYTES:
+        return text, False
+    return data[-_TRANSCRIPT_MAX_BYTES:].decode("utf-8", errors="replace"), True
+
+
 def _read_transcript_tail(path: Path) -> tuple[str, bool] | None:
     """Read up to the last ``_TRANSCRIPT_MAX_BYTES`` of ``path``, or ``None`` if missing."""
     try:
@@ -594,7 +603,9 @@ async def get_project_transcript(
 ) -> TranscriptResponse:
     """Return the tail of the Project's run transcript (owning-team members only).
 
-    The file is the ``transcript_path`` stored on the Project; no path is taken
+    A stored copy (:class:`~app.models.Project_Transcript`) is served first, so a
+    hosted deployment without the agent's files still has transcripts; otherwise
+    the file is the ``transcript_path`` stored on the Project. No path is taken
     from the client.
 
     Raises:
@@ -617,6 +628,14 @@ async def get_project_transcript(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Not a member of this project's team",
         )
+    stored_result = await session.execute(
+        select(Project_Transcript).where(Project_Transcript.project_id == project.id)
+    )
+    stored = stored_result.scalars().first()
+    if stored is not None:
+        content, truncated = _tail_text(stored.content)
+        path = project.transcript_path or f"transcripts/{project.id}.md"
+        return TranscriptResponse(path=path, content=content, truncated=truncated)
     if project.transcript_path is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -770,6 +789,9 @@ async def delete_project(
         await _delete_project_rows(session, Fix_Record, Fix_Record.project_id, project.id)
         await _delete_project_rows(session, Report, Report.project_id, project.id)
         await _delete_project_rows(session, AgentSession, AgentSession.project_id, project.id)
+        await _delete_project_rows(
+            session, Project_Transcript, Project_Transcript.project_id, project.id
+        )
         await session.delete(project)
         await session.commit()
     except Exception as exc:
