@@ -289,7 +289,7 @@ All routes are under `/api` except `/mcp`. "Auth" means a bearer JWT. The OpenAP
 
 Error contract: `422` for validation failures, `404` for unknown ids or paths, `400` for malformed ids, `401` for missing or invalid credentials, `403` for access violations and agent-token scope violations, `409` for a taken username.
 
-`GET /api/projects/{id}` returns `id`, `name`, `status`, `visibility`, `repository_reference`, `repo_url`, and for members `fix_records` (when `completed`), `error_message` (when `failed`), `rejection_reason` (when `rejected`), `report`, `activity`, and `transcript_path`. It also returns `paper_source_ref`, `analysis`, and `experiments[]` (each with `paper_metrics`, `config_found`, a `reproduced` flag taken from the Report, and its `runs`). A non-member reading a public Project gets `""`, `null`, and `[]` for those three.
+`GET /api/projects/{id}` returns `id`, `name`, `status`, `visibility`, `repository_reference`, `repo_url`, `fix_records` (when `completed`), `error_message` (when `failed`), `rejection_reason` (when `rejected`), `report`, and, for members only, `activity` and `transcript_path`. It also returns `paper_source_ref`, `analysis`, and `experiments[]` (each with `paper_metrics`, `config_found`, a `reproduced` flag taken from the Report, and its `runs`). The results (everything above except `activity` and `transcript_path`) are readable by any User who may read the Project, so a non-member reading a public Project gets the same results as a member. `activity`, `transcript_path`, and `GET /api/projects/{id}/transcript` stay members-only.
 
 ## Data Models
 
