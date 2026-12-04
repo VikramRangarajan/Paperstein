@@ -4,8 +4,8 @@ import stats from "../stats.json";
 import { C, FONT, labScene, length, reveal, title } from "../theme";
 
 const items = [
-  [`${stats.pullRequests}`, "small PRs, one concern each"],
-  ["100%", "test coverage, both sides"],
+  [`${Math.floor(stats.pullRequests / 10) * 10}+`, "small PRs, one concern each"],
+  ["100%", "line coverage, both sides"],
   ["0", "merges on red CI"],
   [`${stats.papers}`, "papers through the pipeline"],
 ];
