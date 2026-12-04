@@ -29,3 +29,4 @@ dist/
 # External agent tooling scratch
 .agents/
 scripts/batch_results.jsonl
+scripts/PAUSE
