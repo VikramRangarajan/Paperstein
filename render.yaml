@@ -1,0 +1,38 @@
+# Render Blueprint: free Postgres + backend + frontend, browse mode (no agent).
+# New > Blueprint in the Render dashboard, point it at this repo, apply. See deploy/DEPLOY.md.
+databases:
+  - name: paperstein-db
+    plan: free
+    databaseName: paperstein
+    user: paperstein
+
+services:
+  - type: web
+    name: paperstein-api
+    runtime: docker
+    plan: free
+    dockerContext: .
+    dockerfilePath: ./backend/Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: paperstein-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: PAPERSTEIN_SIGNUP_ENABLED
+        value: "false"
+
+  - type: web
+    name: paperstein
+    runtime: docker
+    plan: free
+    dockerContext: .
+    dockerfilePath: ./frontend/Dockerfile
+    envVars:
+      - key: BACKEND_URL
+        fromService:
+          type: web
+          name: paperstein-api
+          envVarKey: RENDER_EXTERNAL_URL
