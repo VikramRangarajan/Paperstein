@@ -92,7 +92,9 @@ docker compose exec backend python -m app.seed
 ```
 
 Open http://localhost:8080 and log in as `alice` with password `paperstein`. The seed includes
-completed, rejected, failed, and in-progress projects, a feed, and knowledge bases. To see the
+completed, rejected, failed, and in-progress projects, a feed, and knowledge bases. The seeded
+projects are invented examples, labelled "(example data)": their fixes and metrics are made up,
+and they link only to the real upstream repositories. To see the
 real pipeline code run over the local worker without Kiro, run
 `cd backend && uv run pytest tests/test_e2e_cpu_pipeline.py --no-cov` (needs Postgres, see CI).
 

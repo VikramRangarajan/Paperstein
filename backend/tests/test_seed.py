@@ -89,6 +89,17 @@ async def test_projects_cover_each_kind_of_outcome() -> None:
 
 
 @pytest.mark.anyio
+async def test_example_projects_are_labelled_and_link_no_invented_repos() -> None:
+    rows = await _rows()
+    for project in _of(rows, Project):
+        assert project.name.endswith(seed.EXAMPLE_SUFFIX)
+        # No agent produced a cleaned repository, so none is claimed.
+        assert project.repo_url is None
+    for report in _of(rows, Report):
+        assert report.repo_url is None
+
+
+@pytest.mark.anyio
 async def test_creators_are_members_of_the_owning_team() -> None:
     rows = await _rows()
     memberships = {(m.user_id, m.team_id) for m in _of(rows, Membership)}
