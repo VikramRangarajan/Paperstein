@@ -2,7 +2,8 @@
 
 Usage: python scripts/batch_papers.py [--api URL] [--concurrency N] [--team NAME]
 Logs in with PAPERSTEIN_USER / PAPERSTEIN_PASSWORD (default: the seeded alice user).
-Writes one line per project to scripts/batch_results.jsonl.
+Writes one line per project to scripts/batch_results.jsonl. Papers whose project already
+completed or was rejected are skipped. Needs Python 3.10+ (e.g. backend/.venv/bin/python).
 """
 
 import argparse
@@ -74,7 +75,17 @@ def main() -> None:
     )["access_token"]
     teams = call(args.api, "GET", "/api/me/teams", token)
     team_id = next(t["team_id"] for t in teams if t["team_name"] == args.team)
-    papers = [p for p in json.loads((HERE / "papers.json").read_text()) if args.only in p["name"]]
+    # Skip papers that already finished well, so a rerun picks up where the last one stopped.
+    done = {
+        p["name"]
+        for p in call(args.api, "GET", "/api/me/projects", token)
+        if p["status"] in ("completed", "rejected")
+    }
+    papers = [
+        p
+        for p in json.loads((HERE / "papers.json").read_text())
+        if args.only in p["name"] and p["name"] not in done
+    ]
     with ThreadPoolExecutor(args.concurrency) as pool:
         list(pool.map(lambda p: run_one(args.api, token, team_id, p), papers))
 
