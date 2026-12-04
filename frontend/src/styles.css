@@ -330,6 +330,15 @@ details summary {
   font-style: italic;
 }
 
+.how-it-works {
+  margin-top: 1rem;
+}
+.how-it-works ol {
+  margin: 0;
+  padding-left: 1.25rem;
+  line-height: 1.5;
+}
+
 /* Header accent: faint lightning glow and drifting fog (CSS only) */
 .sidebar,
 .auth-page {
