@@ -1,62 +1,95 @@
-[
-  {
-    "name": "Deep Sets",
-    "status": "completed",
-    "reproduced": 1,
-    "total": 1
-  },
-  {
-    "name": "Categorical Reparameterization with Gumbel-Softmax",
-    "status": "completed",
-    "reproduced": 1,
-    "total": 1
-  },
-  {
-    "name": "Lagrangian Neural Networks",
-    "status": "completed",
-    "reproduced": 0,
-    "total": 1
-  },
-  {
-    "name": "Variational Graph Auto-Encoders",
-    "status": "completed",
-    "reproduced": 4,
-    "total": 4
-  },
-  {
-    "name": "Deep Graph Infomax",
-    "status": "completed",
-    "reproduced": 0,
-    "total": 1
-  },
-  {
-    "name": "node2vec",
-    "status": "completed",
-    "reproduced": 1,
-    "total": 2
-  },
-  {
-    "name": "Hamiltonian Neural Networks",
-    "status": "completed",
-    "reproduced": 2,
-    "total": 3
-  },
-  {
-    "name": "SGC",
-    "status": "completed",
-    "reproduced": 3,
-    "total": 3
-  },
-  {
-    "name": "GCN",
-    "status": "completed",
-    "reproduced": 3,
-    "total": 3
-  },
-  {
-    "name": "fastText",
-    "status": "completed",
-    "reproduced": 2,
-    "total": 2
-  }
-]
+{
+  "generated_at": "2026-12-04T16:10:05.197Z",
+  "papers": [
+    {
+      "name": "The Lottery Ticket Hypothesis",
+      "displayName": "The Lottery Ticket Hypothesis",
+      "reproduced": 1,
+      "total": 1
+    },
+    {
+      "name": "Neural Collaborative Filtering",
+      "displayName": "Neural Collaborative Filtering",
+      "reproduced": 1,
+      "total": 2
+    },
+    {
+      "name": "word2vec: Efficient Estimation of Word Representations in Vector Space",
+      "displayName": "word2vec",
+      "reproduced": 0,
+      "total": 2
+    },
+    {
+      "name": "Auto-Encoding Variational Bayes",
+      "displayName": "VAE (Variational Bayes)",
+      "reproduced": 1,
+      "total": 1
+    },
+    {
+      "name": "Neural Ordinary Differential Equations",
+      "displayName": "Neural ODEs",
+      "reproduced": 0,
+      "total": 2
+    },
+    {
+      "name": "Deep Sets",
+      "displayName": "Deep Sets",
+      "reproduced": 1,
+      "total": 1
+    },
+    {
+      "name": "Categorical Reparameterization with Gumbel-Softmax",
+      "displayName": "Gumbel-Softmax",
+      "reproduced": 1,
+      "total": 1
+    },
+    {
+      "name": "Lagrangian Neural Networks",
+      "displayName": "Lagrangian Neural Networks",
+      "reproduced": 0,
+      "total": 1
+    },
+    {
+      "name": "Variational Graph Auto-Encoders",
+      "displayName": "Variational Graph Auto-Encoders",
+      "reproduced": 4,
+      "total": 4
+    },
+    {
+      "name": "Deep Graph Infomax",
+      "displayName": "Deep Graph Infomax",
+      "reproduced": 0,
+      "total": 1
+    },
+    {
+      "name": "node2vec: Scalable Feature Learning for Networks",
+      "displayName": "node2vec",
+      "reproduced": 1,
+      "total": 2
+    },
+    {
+      "name": "Hamiltonian Neural Networks",
+      "displayName": "Hamiltonian Neural Networks",
+      "reproduced": 2,
+      "total": 3
+    },
+    {
+      "name": "SGC: Simplifying Graph Convolutional Networks",
+      "displayName": "SGC",
+      "reproduced": 3,
+      "total": 3
+    },
+    {
+      "name": "GCN: Semi-Supervised Classification with Graph Convolutional Networks",
+      "displayName": "GCN",
+      "reproduced": 3,
+      "total": 3
+    },
+    {
+      "name": "fastText: Bag of Tricks for Efficient Text Classification",
+      "displayName": "fastText",
+      "reproduced": 2,
+      "total": 2
+    }
+  ]
+}

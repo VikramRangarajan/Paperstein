@@ -4,7 +4,7 @@ import { card, labScene, length, reveal, title } from "../theme";
 const items = [
   ["Specs", "EARS requirements, design, tasks. One task, one PR"],
   ["Steering", "Six files: stack, layout, standards, workflow"],
-  ["Hook", "Blocks any command containing --admin"],
+  ["Hook", "Blocks --admin merges"],
   ["Custom agent", "paperstein.json: prompt, tools, shell rules"],
   ["Sub-agents", "Parallel PRs in separate git worktrees"],
 ];

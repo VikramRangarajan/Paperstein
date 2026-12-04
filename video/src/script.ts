@@ -5,10 +5,11 @@
 import results from "./results.json";
 import stats from "./stats.json";
 
-const papers = results.length;
-const completed = results.filter((r) => r.status === "completed");
-const experiments = completed.reduce((n, r) => n + r.total, 0);
-const reproduced = completed.reduce((n, r) => n + r.reproduced, 0);
+const papers = results.papers.length;
+const experiments = results.papers.reduce((n, r) => n + r.total, 0);
+const reproduced = results.papers.reduce((n, r) => n + r.reproduced, 0);
+// Round down so "over N" stays true as more pull requests merge.
+const prFloor = Math.floor(stats.pullRequests / 10) * 10;
 
 export const script = [
   {
@@ -37,7 +38,7 @@ export const script = [
   },
   {
     id: "kiro",
-    text: "Kiro built Paperstein. Specs in E A R S form came first, and each task became one pull request. Steering files set the stack and the rules. A hook blocks any command that tries to bypass branch protection. Sub-agents built independent changes in parallel.",
+    text: "Kiro built Paperstein. Specs in E A R S form came first, and each task became one pull request. Steering files set the stack and the rules. A hook blocks admin merges. Sub-agents built independent changes in parallel.",
   },
   {
     id: "engine",
@@ -45,7 +46,7 @@ export const script = [
   },
   {
     id: "advantages",
-    text: `The result: ${stats.pullRequests} small pull requests, every one merged only on green C I, with one hundred percent test coverage on both sides. Specs kept the design honest. Steering kept every change consistent. And the hook kept us safe at three in the morning.`,
+    text: `The result: over ${prFloor} small pull requests, every one merged only on green C I, with one hundred percent line coverage on both sides. Specs kept the design honest. Steering kept every change consistent. And the hook kept us safe at three in the morning.`,
   },
   {
     id: "outro",
