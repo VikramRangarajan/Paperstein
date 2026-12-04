@@ -47,6 +47,7 @@ from app.pipeline.skypilot_worker import (
     _materialize_metrics,
     _timeout_wrapped,
     classify_terminal_state,
+    ensure_skyignore,
     is_terminal_state,
     unique_cluster_name,
 )
@@ -797,3 +798,23 @@ async def test_run_experiment_expands_home_in_downloaded_path(
 
     assert outcome.status == "succeeded"
     assert outcome.metrics == {"score": 1.0}
+
+
+def test_ensure_skyignore_writes_default_and_keeps_existing(tmp_path: Path) -> None:
+    # Without a .skyignore SkyPilot applies .gitignore negations wrongly, so one is written.
+    ensure_skyignore(tmp_path)
+    assert (tmp_path / ".skyignore").read_text() == ".venv/\n__pycache__/\n"
+    (tmp_path / ".skyignore").write_text("data/\n")
+    ensure_skyignore(tmp_path)
+    assert (tmp_path / ".skyignore").read_text() == "data/\n"
+
+
+async def test_run_experiment_writes_skyignore(fake_sky: types.ModuleType, tmp_path: Path) -> None:
+    remote = tmp_path / "synced"
+    _write_remote_files(remote, metrics='{"score": 0.5}')
+    client = FakeSkyClient(states=["SUCCEEDED"], local_dir=remote)
+    pool = SkyPilotWorkerPool(client=client, poll_interval=0)
+
+    await pool.run_experiment(_run(), tmp_path)
+
+    assert (tmp_path / ".skyignore").exists()

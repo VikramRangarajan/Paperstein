@@ -77,6 +77,22 @@ per-experiment cap: the two budgets happen to share the 1-hour default but are
 separate, separately configurable concepts and deliberately do not reuse the
 same constant (Req 13.4, 15.4)."""
 
+AGENT_BUDGET_ENV = "PAPERSTEIN_AGENT_BUDGET_SECONDS"
+"""Env var overriding the end-to-end agent budget (positive seconds)."""
+
+
+def agent_budget_from_env() -> float:
+    """Return ``PAPERSTEIN_AGENT_BUDGET_SECONDS`` when it is a positive number, else the default.
+
+    A paper with several experiments on a remote cluster can need more than an
+    hour, since every run pays the cluster's provisioning time.
+    """
+    try:
+        value = float(os.environ.get(AGENT_BUDGET_ENV, ""))
+    except ValueError:
+        return DEFAULT_AGENT_PIPELINE_BUDGET_SECONDS
+    return value if value > 0 else DEFAULT_AGENT_PIPELINE_BUDGET_SECONDS
+
 
 def _mint_agent_token() -> str:
     """Return a fresh, unguessable per-project agent token (Req 17.2).
@@ -93,7 +109,7 @@ async def run_pipeline(
     project_id: UUID,
     started_by_user_id: UUID,
     *,
-    agent_budget_seconds: float = DEFAULT_AGENT_PIPELINE_BUDGET_SECONDS,
+    agent_budget_seconds: float | None = None,
 ) -> None:
     """Launch the agent for ``project_id`` and defensively terminalize on exit.
 
@@ -104,8 +120,8 @@ async def run_pipeline(
     ``started_by_user_id`` is the User who submitted the Project; it attributes
     the recorded :class:`~app.models.AgentSession` (Req 18.1, 18.4).
     ``agent_budget_seconds`` is the configurable end-to-end wall-clock budget
-    bounding the single agent call (default
-    :data:`DEFAULT_AGENT_PIPELINE_BUDGET_SECONDS`, independent of the
+    bounding the single agent call (default :func:`agent_budget_from_env`,
+    independent of the
     per-experiment cap). A ``project_id`` that no longer resolves to a row is a
     no-op.
     """
@@ -113,7 +129,8 @@ async def run_pipeline(
         project = await session.get(Project, project_id)
         if project is None:
             return
-        await _launch(project, started_by_user_id, session, agent_budget_seconds)
+        budget = agent_budget_from_env() if agent_budget_seconds is None else agent_budget_seconds
+        await _launch(project, started_by_user_id, session, budget)
 
 
 async def _launch(
