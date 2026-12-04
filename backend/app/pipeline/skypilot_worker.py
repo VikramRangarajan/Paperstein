@@ -471,6 +471,22 @@ class TaskSpec(BaseModel):
     timeout_seconds: float
 
 
+SKYIGNORE_FILENAME = ".skyignore"
+"""SkyPilot's upload ignore file. When it is absent, SkyPilot falls back to rsync
+with every ``.gitignore`` as exclude-only rules, so a negated rule such as
+``!requirements.txt`` (after ``*.txt``) silently drops the file from the upload."""
+
+DEFAULT_SKYIGNORE = ".venv/\n__pycache__/\n"
+"""Written when the workspace has no ``.skyignore``: skip local virtualenvs and bytecode."""
+
+
+def ensure_skyignore(workdir: Path) -> None:
+    """Write :data:`DEFAULT_SKYIGNORE` to ``workdir`` unless a ``.skyignore`` exists."""
+    path = workdir / SKYIGNORE_FILENAME
+    if not path.exists():
+        path.write_text(DEFAULT_SKYIGNORE)
+
+
 class SkyPilotWorkerPool:
     """A :class:`~app.pipeline.containers.WorkerPool` backed by SkyPilot.
 
@@ -661,6 +677,7 @@ class SkyPilotWorkerPool:
         ordinary failure. All ``sky.*`` contact is confined to the client and
         :meth:`_to_sky_task`.
         """
+        ensure_skyignore(repo_dir)
         spec = self._build_task_spec(run, repo_dir)
         task = self._to_sky_task(spec)
         cluster = unique_cluster_name(self.config.cluster_name, run.id)
@@ -698,6 +715,7 @@ __all__ = [
     "METRICS_END_SENTINEL",
     "TIMEOUT_SENTINEL",
     "TaskSpec",
+    "ensure_skyignore",
     "classify_terminal_state",
     "is_terminal_state",
     "unique_cluster_name",

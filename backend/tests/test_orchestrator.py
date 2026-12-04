@@ -447,3 +447,25 @@ def test_agent_pipeline_budget_is_distinct_from_per_experiment_cap() -> None:
         is not queue_module.DEFAULT_EXPERIMENT_WALLCLOCK_SECONDS
     )
     assert DEFAULT_AGENT_PIPELINE_BUDGET_SECONDS == 3600.0
+
+
+@pytest.mark.anyio
+async def test_agent_budget_env_override_trips_timeout(
+    store: Store, _both_credentials: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # With no explicit budget, PAPERSTEIN_AGENT_BUDGET_SECONDS bounds the agent.
+    monkeypatch.setenv(orchestrator.AGENT_BUDGET_ENV, "0.01")
+    project, submitter = _seed_project(store)
+    providers.use_agent_runner(HangingAgentRunner())
+
+    await run_pipeline(project.id, submitter)
+
+    assert "wall-clock budget of 0.01s" in (store.projects[project.id].error_message or "")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"), [("", 3600.0), ("abc", 3600.0), ("-5", 3600.0), ("7200", 7200.0)]
+)
+def test_agent_budget_from_env(monkeypatch: pytest.MonkeyPatch, raw: str, expected: float) -> None:
+    monkeypatch.setenv(orchestrator.AGENT_BUDGET_ENV, raw)
+    assert orchestrator.agent_budget_from_env() == expected
