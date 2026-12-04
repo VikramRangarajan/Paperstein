@@ -13,9 +13,9 @@
  * `textContent`, so URL params and server strings are never interpreted as HTML.
  */
 
-import { api } from "../api/client.ts";
+import { ApiError, api, setUnauthorizedHandler } from "../api/client.ts";
 import { buildDowntimeBanner } from "./banner.ts";
-import { clear, el } from "./dom.ts";
+import { clear, el, link } from "./dom.ts";
 import { buildLoginPage, buildSignUpPage } from "./login.ts";
 import { buildAccountPage } from "./pages/account.ts";
 import { buildFeedPage } from "./pages/feed.ts";
@@ -26,6 +26,7 @@ import { buildTeamDetailPage } from "./pages/team_detail.ts";
 import { Router } from "./router.ts";
 import { SessionStore } from "./session.ts";
 import { buildShell } from "./shell.ts";
+import { NOT_FOUND_MESSAGE, setTitle, showError } from "./view.ts";
 
 /** Build a router with every app route registered. */
 export function buildRouter(): Router {
@@ -40,13 +41,85 @@ export function buildRouter(): Router {
     .add("/teams/:id/knowledge");
 }
 
+/** Document title (before the app name) for each route pattern. */
+const ROUTE_TITLES: Record<string, string> = {
+  "/login": "Log in",
+  "/signup": "Sign up",
+  "/": "Home",
+  "/projects": "Projects",
+  "/projects/:id": "Project",
+  "/account": "Account",
+  "/teams/:id": "Team",
+  "/teams/:id/knowledge": "Knowledge base",
+};
+
+/** The last path rendered into each root, to detect real navigations. */
+const renderedPaths = new WeakMap<HTMLElement, string>();
+
+/**
+ * After a render: set the title and, when the path changed, scroll to the top
+ * and move focus to the page heading so keyboard/screen-reader users land at
+ * the start of the new page.
+ */
+function finishRender(root: HTMLElement, path: string, title: string | undefined): void {
+  setTitle(title);
+  if (renderedPaths.get(root) === path) {
+    return;
+  }
+  renderedPaths.set(root, path);
+  globalThis.scrollTo?.(0, 0);
+  const heading = root.querySelector("h1");
+  if (heading) {
+    heading.setAttribute("tabindex", "-1");
+    heading.focus({ preventScroll: true });
+  }
+}
+
+/** A minimal screen shown while a stored session is being validated. */
+function buildLoadingScreen(): HTMLElement {
+  return el("main", { class: "auth-page" }, [
+    el("h1", { class: "visually-hidden" }, ["Paperstein"]),
+    el("p", { class: "status", "aria-live": "polite" }, ["Loading…"]),
+  ]);
+}
+
+/** The screen shown when the stored session could not be checked (server down). */
+function buildRestoreFailedScreen(session: SessionStore): HTMLElement {
+  const retry = el("button", { type: "button" }, ["Try again"]);
+  retry.addEventListener("click", () => {
+    session.retryRestore();
+    void restoreSession(session);
+  });
+  const logOut = el("button", { type: "button", class: "small" }, ["Log out"]);
+  logOut.addEventListener("click", () => session.signOut());
+  const message = el("div", {});
+  showError(message, session.restoreError);
+  return el("main", { class: "auth-page" }, [
+    el("h1", {}, ["Paperstein 🧟"]),
+    message,
+    el("p", {}, [retry, " ", logOut]),
+  ]);
+}
+
+/** The logged-in "not found" page, with a way back. */
+function buildNotFoundPage(): HTMLElement {
+  return el("section", { class: "page" }, [
+    el("h1", {}, ["Not found"]),
+    el("p", {}, [NOT_FOUND_MESSAGE]),
+    el("p", {}, [link("/", "Back to Home")]),
+  ]);
+}
+
 /**
  * Render the view for the current route and auth state into `root`.
  *
- * Signed-out: only `/login` and `/signup` render their pages; any other path
- * falls back to the login page. Signed-in: the matched page is wrapped in the
- * shell; `/login` and `/signup` redirect to `/`. An unknown path shows a simple
- * not-found inside the shell.
+ * Signed-out: only `/login` and `/signup` render their pages. A protected path
+ * is remembered in `session.returnTo` (so login returns there) and the URL is
+ * swapped to `/login`; an unknown path just goes to `/login`. While a stored
+ * token is being validated a loading screen shows instead of the login form.
+ * Signed-in: the matched page is wrapped in the shell; `/login` and `/signup`
+ * redirect to the remembered path or `/`; an unknown path shows a not-found
+ * page with a link home.
  */
 export function renderRoute(root: HTMLElement, session: SessionStore, router: Router): void {
   const navigate = (path: string) => router.navigate(path);
@@ -57,26 +130,56 @@ export function renderRoute(root: HTMLElement, session: SessionStore, router: Ro
 
   const user = session.currentUser;
   if (user === null) {
+    if (session.isRestoring) {
+      setTitle("Loading");
+      root.append(buildLoadingScreen());
+      return;
+    }
+    if (session.restoreError !== null) {
+      setTitle();
+      root.append(buildRestoreFailedScreen(session));
+      return;
+    }
     if (match?.pattern === "/signup") {
       root.append(buildSignUpPage());
-    } else {
-      root.append(buildLoginPage(session, () => navigate("/")));
+      finishRender(root, path, ROUTE_TITLES["/signup"]);
+      return;
     }
+    if (match !== null && match.pattern !== "/login") {
+      session.returnTo = path;
+    }
+    if (path !== "/login") {
+      router.replace("/login", false);
+    }
+    const login = buildLoginPage(session, () => undefined);
+    if (session.notice !== null) {
+      const notice = el("p", { class: "error", role: "alert" }, [session.notice]);
+      login.querySelector(".card h2")?.after(notice);
+    }
+    root.append(login);
+    finishRender(root, "/login", ROUTE_TITLES["/login"]);
     return;
   }
 
   if (match?.pattern === "/login" || match?.pattern === "/signup") {
-    navigate("/");
+    const target = session.returnTo ?? "/";
+    session.returnTo = null;
+    router.replace(target);
     return;
   }
+  const onSignOut = () => {
+    session.signOut();
+    session.returnTo = null;
+  };
   if (match === null) {
-    const notFound = el("section", { class: "page" }, [el("h1", {}, ["Not found"])]);
-    root.append(buildShell(user, path, notFound, () => session.signOut()));
+    root.append(buildShell(user, path, buildNotFoundPage(), onSignOut));
+    finishRender(root, path, "Not found");
     return;
   }
 
   const page = buildPage(session, match.pattern, match.params, navigate);
-  root.append(buildShell(user, path, page, () => session.signOut()));
+  root.append(buildShell(user, path, page, onSignOut));
+  finishRender(root, path, ROUTE_TITLES[match.pattern]);
 }
 
 /** Build the page element for a matched signed-in route. */
@@ -116,8 +219,15 @@ export async function restoreSession(session: SessionStore): Promise<void> {
   try {
     const user = await api.me(token);
     session.signIn(token, user);
-  } catch {
-    session.signOut();
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      // Only an explicit rejection means the token is bad; keep it otherwise.
+      if (session.accessToken === token) {
+        session.signOut();
+      }
+    } else {
+      session.failRestore(error);
+    }
   }
 }
 
@@ -136,6 +246,12 @@ export function mountApp(
     return Promise.resolve();
   }
   const render = () => renderRoute(root, session, router);
+  setUnauthorizedHandler(() => {
+    // A signed-out session has no token, so a late 401 from an old request is ignored.
+    if (session.accessToken) {
+      session.expire();
+    }
+  });
   router.start(render);
   session.subscribe(render);
   render();

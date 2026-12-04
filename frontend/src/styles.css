@@ -3,7 +3,7 @@
   --bg: #0a0e0c;
   --surface: #141b17;
   --surface-2: #1c2621;
-  --seam: #3f5a49;
+  --seam: #5f826c;
   --text: #dde7df;
   --muted: #9db0a4;
   --accent: #7fff00;
@@ -110,7 +110,6 @@ h3 {
 .content {
   flex: 1;
   padding: 1.5rem 2rem;
-  max-width: 60rem;
 }
 
 /* Pages and cards */
@@ -149,7 +148,7 @@ h3 {
   border-bottom: 1px dotted var(--seam);
 }
 .badge {
-  font-size: 0.75rem;
+  font-size: 0.8rem;
   background: var(--surface-2);
   color: var(--text);
   border: 1px solid var(--seam);
@@ -358,27 +357,8 @@ details summary {
     opacity: 1;
   }
 }
-.sidebar .brand::after {
-  content: "⚡";
-  margin-left: 0.4rem;
-  font-size: 0.9rem;
-  animation: flash 7s steps(1) infinite;
-}
-@keyframes flash {
-  0%,
-  92%,
-  96%,
-  100% {
-    opacity: 0.25;
-  }
-  93%,
-  95% {
-    opacity: 1;
-  }
-}
 @media (prefers-reduced-motion: reduce) {
-  .sidebar::before,
-  .sidebar .brand::after {
+  .sidebar::before {
     animation: none;
   }
 }
@@ -501,5 +481,78 @@ details summary {
   }
   .kb-details {
     max-height: none;
+  }
+}
+
+/* layout & responsive */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+[tabindex="-1"]:focus {
+  outline: none;
+}
+body {
+  overflow-wrap: break-word;
+}
+/* Centre the content column in the space beside the sidebar. */
+.content {
+  min-width: 0;
+  max-width: 64rem;
+  margin-inline: auto;
+}
+.detail-row {
+  flex-wrap: wrap;
+}
+.detail-value,
+.detail-row > :not(.detail-label),
+.card a,
+.list li a {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.list li {
+  flex-wrap: wrap;
+}
+table.metrics {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.sidebar .who {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 700px) {
+  .sidebar {
+    border-right: none;
+    border-bottom: 2px dashed var(--seam);
+  }
+  .content {
+    padding: 1rem;
+    max-width: none;
+    width: 100%;
+  }
+  .detail-row {
+    flex-direction: column;
+    gap: 0;
+  }
+  .detail-label {
+    min-width: 0;
+  }
+  .banner-warning {
+    margin: 0.5rem 0.5rem 0;
+    padding: 0.6rem 0.75rem;
+  }
+  .field input,
+  .field select,
+  .picker select {
+    width: 100%;
+  }
+  .page-head {
+    flex-wrap: wrap;
   }
 }

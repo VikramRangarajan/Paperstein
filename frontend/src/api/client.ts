@@ -75,6 +75,19 @@ export function describeDetail(detail: unknown): string {
   return JSON.stringify(detail);
 }
 
+/** Status used on an {@link ApiError} when the request never got a response. */
+export const NETWORK_ERROR_STATUS = 0;
+
+let unauthorizedHandler: (() => void) | null = null;
+
+/**
+ * Register a hook called when an authenticated request (one that sent a token)
+ * is answered with 401. The app uses it to sign out. Pass null to remove it.
+ */
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
 /** Options for a single API call: the bearer token and request body. */
 export interface RequestOptions {
   method?: string;
@@ -98,20 +111,41 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     headers.Authorization = `Bearer ${options.token}`;
   }
 
-  const response = await fetch(`/api${path}`, {
-    method: options.method ?? "GET",
-    headers,
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
-  });
+  let response: Response;
+  let text: string;
+  try {
+    response = await fetch(`/api${path}`, {
+      method: options.method ?? "GET",
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    });
+    text = await response.text();
+  } catch {
+    // Network failure: no HTTP status exists, so use 0 ("unreachable").
+    throw new ApiError(NETWORK_ERROR_STATUS, "Network request failed");
+  }
 
-  const text = await response.text();
-  const payload = text.length > 0 ? JSON.parse(text) : undefined;
+  let payload: unknown;
+  if (text.length > 0) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      // A non-JSON body (e.g. an HTML 502 page from a proxy): never show it.
+      payload = undefined;
+      if (response.ok) {
+        throw new ApiError(502, "Unexpected response from the server");
+      }
+    }
+  }
 
   if (!response.ok) {
     const detail =
       payload && typeof payload === "object" && "detail" in payload
         ? (payload as { detail: unknown }).detail
         : payload;
+    if (response.status === 401 && options.token) {
+      unauthorizedHandler?.();
+    }
     throw new ApiError(response.status, detail);
   }
 

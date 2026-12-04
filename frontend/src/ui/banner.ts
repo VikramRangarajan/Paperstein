@@ -12,8 +12,9 @@ export const CLUSTER_DOWNTIME_MESSAGE =
 
 /** Build the (non-dismissible, non-focusable) warning banner. */
 export function buildDowntimeBanner(): HTMLElement {
-  return el("aside", { class: "banner-warning", "aria-label": "Cluster downtime warning" }, [
-    el("span", { "aria-hidden": "true" }, ["⚠ "]),
-    CLUSTER_DOWNTIME_MESSAGE,
-  ]);
+  return el(
+    "aside",
+    { class: "banner-warning", "aria-label": "Cluster downtime warning", role: "status" },
+    [el("span", { "aria-hidden": "true" }, ["⚠ "]), CLUSTER_DOWNTIME_MESSAGE],
+  );
 }

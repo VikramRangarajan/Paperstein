@@ -151,7 +151,7 @@ describe("knowledge page", () => {
     const broken = await open(fakeRenderer(), {
       "GET /api/teams/t1/knowledge": () => ({ status: 500, body: { detail: "boom" } }),
     });
-    expect(broken.page.querySelector(".error")?.textContent).toContain("Error 500");
+    expect(broken.page.querySelector(".error")?.textContent).toContain("unreachable");
   });
 
   test("shows an error when the graph library fails to load", async () => {
@@ -211,7 +211,7 @@ describe("knowledge page", () => {
     });
     button(page, "Add paper").dispatchEvent(new Event("click"));
     await settle();
-    expect(page.querySelector(".output .error")?.textContent).toContain("Error 403");
+    expect(page.querySelector(".output .error")?.textContent).toContain("have access");
   });
 
   test("searches, shows names with percentages, and selects on click", async () => {
@@ -263,6 +263,6 @@ describe("knowledge page", () => {
     reply = { status: 422, body: { detail: "bad" } };
     button(page, "Search").dispatchEvent(new Event("click"));
     await settle();
-    expect(page.querySelector(".output .error")?.textContent).toContain("Error 422");
+    expect(page.querySelector(".output .error")?.textContent).toContain("bad");
   });
 });

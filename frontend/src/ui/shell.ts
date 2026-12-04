@@ -20,6 +20,17 @@ const NAV: NavItem[] = [
   { href: "/account", label: "Account" },
 ];
 
+/** Whether a nav entry is the current section (team pages belong to Account). */
+function isNavActive(href: string, activePath: string): boolean {
+  if (href === "/") {
+    return activePath === "/";
+  }
+  if (href === "/account" && activePath.startsWith("/teams/")) {
+    return true;
+  }
+  return activePath === href || activePath.startsWith(`${href}/`);
+}
+
 /** Build the sidebar, marking the entry whose href matches `activePath`. */
 function buildSidebar(
   user: CurrentUserResponse,
@@ -27,8 +38,12 @@ function buildSidebar(
   onSignOut: () => void,
 ): HTMLElement {
   const items = NAV.map((item) => {
-    const isActive = item.href === "/" ? activePath === "/" : activePath.startsWith(item.href);
-    const anchor = link(item.href, item.label, isActive ? { class: "active" } : {});
+    const isActive = isNavActive(item.href, activePath);
+    const anchor = link(
+      item.href,
+      item.label,
+      isActive ? { class: "active", "aria-current": "page" } : {},
+    );
     return el("li", {}, [anchor]);
   });
 

@@ -6,6 +6,7 @@ describe("buildDowntimeBanner", () => {
     const banner = buildDowntimeBanner();
     expect(banner.tagName).toBe("ASIDE");
     expect(banner.getAttribute("aria-label")).toBe("Cluster downtime warning");
+    expect(banner.getAttribute("role")).toBe("status");
     expect(banner.textContent).toContain(CLUSTER_DOWNTIME_MESSAGE);
     expect(banner.querySelector("button, a, [tabindex]")).toBeNull();
   });

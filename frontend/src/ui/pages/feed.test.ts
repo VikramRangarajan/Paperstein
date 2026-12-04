@@ -41,7 +41,7 @@ describe("feed page", () => {
     stubRoutes({ ...TEAMS, "GET /api/feed": () => ({ status: 500, body: { detail: "down" } }) });
     const page = buildFeedPage(signedInStore());
     await settle();
-    expect(page.querySelector(".error")?.textContent).toContain("Error 500");
+    expect(page.querySelector(".error")?.textContent).toContain("unreachable");
   });
 
   const FEED = {
@@ -93,7 +93,7 @@ describe("feed page", () => {
     (page.querySelector("li select") as HTMLSelectElement).value = "t1";
     addButton(page).dispatchEvent(new Event("click"));
     await settle();
-    expect(page.querySelector("li .error")?.textContent).toContain("not public");
+    expect(page.querySelector("li .error")?.textContent).toContain("have access");
   });
 
   test("hints to join a team when the user has none", async () => {

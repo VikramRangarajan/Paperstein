@@ -133,6 +133,38 @@ describe("link interception", () => {
     stop();
   });
 
+  test("ignores a protocol-relative href", () => {
+    const r = router();
+    let calls = 0;
+    const stop = r.start(() => {
+      calls += 1;
+    });
+    clickAnchor({ href: "//evil.example/x", "data-link": "" });
+    expect(calls).toBe(0);
+    stop();
+  });
+
+  test("a malformed percent-escape does not match instead of throwing", () => {
+    const r = new Router().add("/teams/:id");
+    expect(r.resolve("/teams/%E0%A4%A")).toBeNull();
+    expect(r.resolve("/teams/a%20b")?.params.id).toBe("a b");
+  });
+
+  test("replace swaps the path, notifying unless silenced", () => {
+    setPath("/");
+    const r = router();
+    let calls = 0;
+    const stop = r.start(() => {
+      calls += 1;
+    });
+    r.replace("/login");
+    expect(r.currentPath()).toBe("/login");
+    expect(calls).toBe(1);
+    r.replace("/account", false);
+    expect(calls).toBe(1);
+    stop();
+  });
+
   test("popstate triggers a re-render", () => {
     const r = router();
     let calls = 0;

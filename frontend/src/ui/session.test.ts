@@ -86,6 +86,25 @@ describe("SessionStore", () => {
     expect(seen).toEqual([USER]);
   });
 
+  test("tracks restoring, restore failure, retry and expiry", () => {
+    const storage = new FakeStorage();
+    storage.setItem("paperstein.token", "jwt-abc");
+    const store = new SessionStore(storage);
+    expect(store.isRestoring).toBe(true);
+    const failure = new Error("down");
+    store.failRestore(failure);
+    expect(store.isRestoring).toBe(false);
+    expect(store.restoreError).toBe(failure);
+    store.retryRestore();
+    expect(store.isRestoring).toBe(true);
+    expect(store.restoreError).toBeNull();
+    store.expire();
+    expect(store.notice).toContain("session expired");
+    expect(store.isRestoring).toBe(false);
+    store.signIn("t", USER);
+    expect(store.notice).toBeNull();
+  });
+
   test("works without any storage backend", () => {
     const store = new SessionStore(undefined);
     expect(store.accessToken).toBe("");

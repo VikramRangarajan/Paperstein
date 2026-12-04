@@ -11,6 +11,9 @@ import type { CurrentUserResponse } from "../api/types.ts";
 
 const TOKEN_KEY = "paperstein.token";
 
+/** Shown on the login page after the server rejects the session. */
+export const SESSION_EXPIRED_MESSAGE = "Your session expired. Please log in again.";
+
 /** The slice of `Storage` the session uses — just token persistence. */
 export interface TokenStorage {
   getItem(key: string): string | null;
@@ -21,6 +24,11 @@ export interface TokenStorage {
 export class SessionStore {
   private token: string;
   private user: CurrentUserResponse | null = null;
+  private restoreFailure: unknown = null;
+  /** A one-shot message for the login page (e.g. "session expired"). */
+  notice: string | null = null;
+  /** Where to send the user after the next successful login. */
+  returnTo: string | null = null;
   private readonly listeners = new Set<(user: CurrentUserResponse | null) => void>();
   private readonly storage: TokenStorage | undefined;
 
@@ -44,10 +52,40 @@ export class SessionStore {
     return this.user !== null;
   }
 
+  /** True while a stored token is still being validated (no user, no failure). */
+  get isRestoring(): boolean {
+    return this.token !== "" && this.user === null && this.restoreFailure === null;
+  }
+
+  /** The error from the last failed restore (network/5xx), or null. */
+  get restoreError(): unknown {
+    return this.restoreFailure;
+  }
+
+  /** Record that validating the stored token failed without a 401. */
+  failRestore(error: unknown): void {
+    this.restoreFailure = error;
+    this.notify();
+  }
+
+  /** Forget a previous restore failure so the next attempt shows loading. */
+  retryRestore(): void {
+    this.restoreFailure = null;
+    this.notify();
+  }
+
+  /** Sign out because the server rejected the token mid-session. */
+  expire(): void {
+    this.notice = SESSION_EXPIRED_MESSAGE;
+    this.signOut();
+  }
+
   /** Record a successful sign-in: the token and its resolved user. */
   signIn(token: string, user: CurrentUserResponse): void {
     this.token = token;
     this.user = user;
+    this.notice = null;
+    this.restoreFailure = null;
     this.storage?.setItem(TOKEN_KEY, token);
     this.notify();
   }
@@ -56,6 +94,7 @@ export class SessionStore {
   signOut(): void {
     this.token = "";
     this.user = null;
+    this.restoreFailure = null;
     this.storage?.removeItem(TOKEN_KEY);
     this.notify();
   }
