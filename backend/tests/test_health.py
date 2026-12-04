@@ -165,6 +165,25 @@ async def test_lifespan_rejects_missing_database_url(monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.anyio
+async def test_lifespan_refuses_parallel_runs_without_skypilot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@localhost:5432/d")
+    monkeypatch.setenv("JWT_SECRET", "x" * 32)
+    monkeypatch.setenv(main_module.PARALLEL_RUNS_ENV, "2")
+    monkeypatch.delenv("WORKER_BACKEND", raising=False)
+
+    async def _must_not_run() -> None:
+        raise AssertionError("create_tables ran with an invalid PARALLEL_RUNS")
+
+    monkeypatch.setattr(main_module, "create_tables", _must_not_run)
+    built = FastAPI(lifespan=lifespan)
+    with pytest.raises(RuntimeError, match="requires WORKER_BACKEND=skypilot"):
+        async with lifespan(built):
+            pass
+
+
+@pytest.mark.anyio
 async def test_record_transcript_path_persists_on_the_project(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -274,12 +293,32 @@ def test_build_worker_pool_unknown_value_fails_fast(monkeypatch: pytest.MonkeyPa
         main_module.build_worker_pool()
 
 
-@pytest.mark.parametrize(("raw", "expected"), [("", 1), ("3", 3)])
+@pytest.mark.parametrize(("raw", "expected"), [("", 1), ("1", 1), ("3", 3)])
 def test_parallel_runs_reads_the_env(
     monkeypatch: pytest.MonkeyPatch, raw: str, expected: int
 ) -> None:
     monkeypatch.setenv(main_module.PARALLEL_RUNS_ENV, raw)
+    monkeypatch.setenv("WORKER_BACKEND", "skypilot")
     assert main_module.parallel_runs() == expected
+
+
+@pytest.mark.parametrize("backend", [None, "subprocess", "nonsense"])
+def test_parallel_runs_above_one_requires_skypilot(
+    monkeypatch: pytest.MonkeyPatch, backend: str | None
+) -> None:
+    monkeypatch.setenv(main_module.PARALLEL_RUNS_ENV, "2")
+    if backend is None:
+        monkeypatch.delenv("WORKER_BACKEND", raising=False)
+    else:
+        monkeypatch.setenv("WORKER_BACKEND", backend)
+    with pytest.raises(RuntimeError, match="requires WORKER_BACKEND=skypilot"):
+        main_module.parallel_runs()
+
+
+def test_parallel_runs_one_is_fine_without_skypilot(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(main_module.PARALLEL_RUNS_ENV, "1")
+    monkeypatch.delenv("WORKER_BACKEND", raising=False)
+    assert main_module.parallel_runs() == 1
 
 
 @pytest.mark.parametrize("raw", ["0", "two", "-1"])

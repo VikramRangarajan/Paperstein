@@ -1,4 +1,6 @@
 # Frontend (nginx). Proxies /api to the backend over Fly's private network.
+# Deploy from the repo root; the Dockerfile COPYs frontend/... paths:
+#   fly deploy . --config deploy/fly/frontend.fly.toml
 app = "paperstein"
 primary_region = "iad"
 

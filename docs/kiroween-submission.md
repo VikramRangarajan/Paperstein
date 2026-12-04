@@ -38,9 +38,9 @@ search). Example: fastText on AG News, paper 91.5 / 92.5, Paperstein's fixed run
   covers the cluster integration. Each task became one pull request.
 - **Steering.** Six files in `.kiro/steering/` fix the stack (FastAPI, SQLModel, Postgres,
   Vite + TypeScript, Bun), the layout, Python and TypeScript standards, and the workflow:
-  one concern per PR, squash merge, merge only on green CI with 100% coverage.
+  one concern per PR, squash merge, merge only on green CI (100% line coverage on the frontend gate, 100% on the backend).
 - **Hooks.** `.kiro/hooks/block-gh-admin-merge.json` is a PreToolUse hook that refuses any
-  shell command containing `--admin`, so the agent cannot bypass branch protection.
+  shell command containing `--admin`, which blocks `--admin` merges.
 - **Custom agent + MCP.** `.kiro/agents/paperstein.json` is the product's engine. The backend
   serves seven token-gated MCP tools (`write_analysis`, `set_activity`, `declare_experiment`,
   `submit_experiment`, `get_experiment_result`, `record_fix`, `write_report`). The agent
@@ -57,7 +57,7 @@ search). Example: fastText on AG News, paper 91.5 / 92.5, Paperstein's fixed run
 - Specs kept a large backend (auth, teams, projects, knowledge base, pipeline, MCP) coherent
   across 120+ small PRs. <!-- update -->
 - Steering made every PR follow the same conventions without restating them.
-- The hook turned a policy ("never bypass CI") into something enforced.
+- The hook turned a policy ("never merge with `--admin`") into something enforced.
 - Running Kiro headless as the product's agent meant the same tool that wrote the code also
   does the work for users.
 

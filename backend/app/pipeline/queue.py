@@ -1,12 +1,13 @@
-"""The in-process experiment queue, serialized by default.
+"""The in-process experiment queue: serial by default, parallel only with SkyPilot.
 
 :class:`ExperimentQueue` is the single, in-process runner for every
 :class:`~app.models.ExperimentRun`. It is backed by an :class:`asyncio.Queue` of
 run ids fed by ``workers`` consumer tasks, each running one run at a time. With
 the default single consumer *at most one* ExperimentRun is in the ``running``
-state at any instant on a CPU-only node (Req 13.1, 13.3; Property 8). A remote
-pool can raise ``workers`` (``PAPERSTEIN_PARALLEL_RUNS``) so several runs share
-the cluster at once.
+state at any instant on a CPU-only node (Req 13.1, 13.3; Property 8). Up to
+``PAPERSTEIN_PARALLEL_RUNS`` runs may execute concurrently, but only with the SkyPilot
+worker (each run gets its own cluster); startup refuses a value above 1 for the local
+subprocess worker.
 
 Each run is driven through the :class:`~app.pipeline.containers.WorkerPool` seam
 obtained from :mod:`app.pipeline.providers` (never constructed directly, Req
@@ -37,6 +38,7 @@ from collections.abc import Callable
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlmodel import select
 
 from app import db
 from app.models import Experiment, ExperimentRun, Project, utc_now
@@ -64,11 +66,12 @@ here as the configurable orchestration-level default (Req 13.4)."""
 
 
 class ExperimentQueue:
-    """An in-process, strictly serialized queue of :class:`~app.models.ExperimentRun`\\ s.
+    """An in-process queue of :class:`~app.models.ExperimentRun`\\ s: serial by default.
 
-    Backed by an :class:`asyncio.Queue` of run ids and a single consumer task.
-    An :class:`asyncio.Lock` is held across each run's whole execution so at most
-    one run is ``running`` at any instant (Req 13.3). :meth:`enqueue` places a
+    Backed by an :class:`asyncio.Queue` of run ids and ``workers`` consumer tasks
+    (default 1, so at most one run is ``running`` at any instant, Req 13.3). Up to
+    ``workers`` (``PAPERSTEIN_PARALLEL_RUNS``) runs execute concurrently, only with
+    the SkyPilot worker. :meth:`enqueue` places a
     run id on the queue; the consumer pulls one at a time and drives it through
     the :class:`~app.pipeline.containers.WorkerPool` seam, bounding it by the
     configurable wall-clock cap and routing a cap/timeout breach to the owning
@@ -94,8 +97,8 @@ class ExperimentQueue:
         per run; it defaults to :func:`app.db.get_session_factory` so production
         uses the shared engine, and tests pass a fake factory to drive the queue
         without Postgres. ``workers`` is how many runs may execute at once
-        (default 1, strictly serialized). More than one only makes sense for a
-        remote pool such as SkyPilot, where each run gets its own cluster.
+        (default 1, serial). More than one is only valid with the SkyPilot worker, where each
+        run gets its own cluster; ``app.main.parallel_runs`` enforces that at startup.
         """
         if workers < 1:
             raise ValueError("workers must be at least 1")
@@ -149,13 +152,13 @@ class ExperimentQueue:
         await self._queue.join()
 
     async def _consume(self) -> None:
-        """Pull and run one id at a time until cancelled (the single consumer).
+        """Pull and run one id at a time until cancelled (one of ``workers`` consumers).
 
-        Runs forever: each iteration dequeues one run id, executes it under the
-        lock (so no two runs overlap), and marks the queue item done even if the
-        run raised, so :meth:`join` can never hang on a failed item.
+        Runs forever: each iteration dequeues one run id and executes it (a
+        consumer runs one at a time, so ``workers`` bounds the overlap), and marks
+        the queue item done even if the run raised, so :meth:`join` can never hang on a failed item.
 
-        A single bad run must never take down the whole consumer: any
+        A single bad run must never take down its consumer: any
         :class:`Exception` from ``_run_one`` (a worker raising a non-timeout
         error, a DB/commit failure, an illegal-transition bug, ...) is caught,
         logged, and swallowed so the next run still processes. Catching
@@ -182,8 +185,10 @@ class ExperimentQueue:
 
         Opens its own session from the configured factory (the consumer runs
         outside any request), loads the :class:`~app.models.ExperimentRun` and
-        marks it ``running``, then drives it through the
-        :class:`~app.pipeline.containers.WorkerPool` under the wall-clock cap. On
+        marks it ``running``, then closes that session (no transaction stays open
+        during the long worker call) and drives it through the
+        :class:`~app.pipeline.containers.WorkerPool` under the wall-clock cap. The
+        outcome is persisted in a fresh session. On
         a normal return the captured metrics/status/artifact reference are
         persisted; on a cap breach (``cap_exceeded``) or a wall-clock timeout the
         run is recorded ``failed`` and the owning Project is moved to
@@ -210,17 +215,22 @@ class ExperimentQueue:
                 await session.commit()
                 return
             workspace = workspace_path_for(experiment.project_id)
+        # The session is closed here, before the (possibly hours-long) worker call, so no
+        # connection sits idle in a transaction while the experiment runs. ``run`` stays
+        # usable detached (the session factory sets expire_on_commit=False).
 
-            try:
-                outcome = await asyncio.wait_for(
-                    get_worker_pool().run_experiment(run, workspace),
-                    timeout=self.wallclock_seconds,
-                )
-            except TimeoutError:
-                # The worker never returned an outcome, so stamp the run's own
-                # terminal state here (empty metrics, no artifact) so a
-                # timed-out run is not left stuck in ``running`` — consistent
-                # with the cap-exceeded path that persists the outcome first.
+        try:
+            outcome = await asyncio.wait_for(
+                get_worker_pool().run_experiment(run, workspace),
+                timeout=self.wallclock_seconds,
+            )
+        except TimeoutError:
+            # The worker never returned an outcome, so stamp the run's own
+            # terminal state here (empty metrics, no artifact) so a
+            # timed-out run is not left stuck in ``running`` — consistent
+            # with the cap-exceeded path that persists the outcome first.
+            async with self._session_factory()() as session:
+                run = await self._reload_run(session, run_id)
                 run.status = "failed"
                 run.finished_at = utc_now()
                 session.add(run)
@@ -233,17 +243,21 @@ class ExperimentQueue:
                         f"of {self.wallclock_seconds:g}s"
                     ),
                 )
-                return
-            except Exception:
-                # The worker raised (e.g. SkyPilot lost the cluster mid-job). Fail
-                # the run so the agent polling it sees a terminal state instead of
-                # ``running`` forever, then let the consumer log the error.
+            return
+        except Exception:
+            # The worker raised (e.g. SkyPilot lost the cluster mid-job). Fail
+            # the run so the agent polling it sees a terminal state instead of
+            # ``running`` forever, then let the consumer log the error.
+            async with self._session_factory()() as session:
+                run = await self._reload_run(session, run_id)
                 run.status = "failed"
                 run.finished_at = utc_now()
                 session.add(run)
                 await session.commit()
-                raise
+            raise
 
+        async with self._session_factory()() as session:
+            run = await self._reload_run(session, run_id)
             await self._persist_outcome(run, outcome, session)
             if outcome.cap_exceeded:
                 await self._reject(
@@ -254,6 +268,18 @@ class ExperimentQueue:
                         "(wall-clock or memory ceiling)"
                     ),
                 )
+
+    @staticmethod
+    async def _reload_run(session: AsyncSession, run_id: UUID) -> ExperimentRun:
+        """Load ``run_id`` in a fresh session after the worker call.
+
+        The row existed when the run started and nothing deletes runs, so a missing
+        row is a bug; it raises (the consumer logs it) rather than hiding it.
+        """
+        run = await session.get(ExperimentRun, run_id)
+        if run is None:
+            raise LookupError(f"ExperimentRun {run_id} vanished while it was running")
+        return run
 
     async def _persist_outcome(
         self, run: ExperimentRun, outcome: ExperimentOutcome, session: AsyncSession
@@ -304,7 +330,22 @@ class ExperimentQueue:
         experiment = await session.get(Experiment, run.experiment_id)
         if experiment is None:
             return
-        project = await session.get(Project, experiment.project_id)
+        # Lock and re-read the Project row (populate_existing refreshes a stale identity-map
+        # copy) so two parallel runs rejecting the same Project serialize here: the second
+        # sees the first's ``rejected`` status and takes the guarded branch below instead of
+        # attempting an illegal ``rejected -> rejected`` transition.
+        project = (
+            (
+                await session.execute(
+                    select(Project)
+                    .where(Project.id == experiment.project_id)  # type: ignore[arg-type]
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            )
+            .scalars()
+            .first()
+        )
         if project is None:
             return
         project.rejection_reason = reason
