@@ -34,7 +34,7 @@ export const script = [
   },
   {
     id: "scoreboard",
-    text: `We used a batch of quick papers as a test bed for the agent. So far, ${papers} papers have gone through the pipeline, and ${reproduced} of ${experiments} experiments reproduced. Every failure taught us something, and each one became a pull request.`,
+    text: `We used a batch of quick papers as a test bed for the agent. So far, ${papers} papers have gone through the pipeline, and ${reproduced} of ${experiments} experiments reproduced. Most failures pointed to a fix in Paperstein itself, and each fix became a pull request.`,
   },
   {
     id: "kiro",

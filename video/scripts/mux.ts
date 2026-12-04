@@ -11,5 +11,6 @@ const padded = script.map(({ id }) => {
 });
 const inputs = padded.flatMap((p) => ["-i", p]);
 ff(...inputs, "-filter_complex", `${padded.map((_, i) => `[${i}:a]`).join("")}concat=n=${padded.length}:v=0:a=1[a]`, "-map", "[a]", "out/narration.wav");
-ff("-i", "out/paperstein.mp4", "-i", "out/narration.wav", "-c:v", "copy", "-c:a", "aac", "-shortest", "out/paperstein-final.mp4");
+// The render carries its own silent audio track, so pick the narration explicitly.
+ff("-i", "out/paperstein.mp4", "-i", "out/narration.wav", "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-shortest", "out/paperstein-final.mp4");
 console.log("wrote out/paperstein-final.mp4");
