@@ -44,6 +44,23 @@ _WORKER_BACKEND_ENV = "WORKER_BACKEND"
 _DEFAULT_WORKER_BACKEND = "subprocess"
 
 
+PARALLEL_RUNS_ENV = "PAPERSTEIN_PARALLEL_RUNS"
+
+
+def parallel_runs() -> int:
+    """How many experiment runs may execute at once (``PAPERSTEIN_PARALLEL_RUNS``, default 1).
+
+    Raises:
+        ValueError: when the variable is set but not a positive integer.
+    """
+    raw = os.environ.get(PARALLEL_RUNS_ENV, "").strip()
+    if not raw:
+        return 1
+    if not raw.isdigit() or int(raw) < 1:
+        raise ValueError(f"{PARALLEL_RUNS_ENV}={raw!r} must be a positive integer")
+    return int(raw)
+
+
 def build_worker_pool() -> WorkerPool:
     """Return the :class:`~app.pipeline.containers.WorkerPool` named by ``WORKER_BACKEND``.
 
@@ -152,7 +169,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     get_jwt_secret()
     await create_tables()
     await _recover_interrupted_work()
-    queue = ExperimentQueue()
+    queue = ExperimentQueue(workers=parallel_runs())
     queue.start()
     restores = [
         use_experiment_queue(queue),

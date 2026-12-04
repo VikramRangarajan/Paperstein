@@ -551,6 +551,42 @@ async def test_runs_execute_strictly_sequentially() -> None:
 
 
 @pytest.mark.anyio
+async def test_parallel_workers_overlap_up_to_their_count() -> None:
+    store = _Store()
+    runs = [_seed_run(store) for _ in range(4)]
+
+    class _OverlapPool:
+        """Records the peak number of runs executing at once."""
+
+        def __init__(self) -> None:
+            self.active = 0
+            self.peak = 0
+
+        async def run_experiment(self, run: ExperimentRun, repo_dir: Path) -> ExperimentOutcome:
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+            await asyncio.sleep(0.01)
+            self.active -= 1
+            return ExperimentOutcome(metrics={}, status="succeeded")
+
+    pool = _OverlapPool()
+    queue = _make_queue(store, pool, workers=2)
+    queue.start()
+    for run in runs:
+        await queue.enqueue(run.id)
+    await queue.join()
+    await queue.stop()
+
+    assert pool.peak == 2
+    assert all(store.runs[run.id].status == "succeeded" for run in runs)
+
+
+def test_workers_must_be_positive() -> None:
+    with pytest.raises(ValueError, match="at least 1"):
+        ExperimentQueue(workers=0)
+
+
+@pytest.mark.anyio
 async def test_unknown_run_id_is_skipped() -> None:
     store = _Store()
     pool = FakeWorkerPool()
@@ -642,9 +678,9 @@ async def test_start_is_idempotent_and_stop_before_start_is_safe() -> None:
     await queue.stop()
 
     queue.start()
-    first = queue._consumer
+    first = list(queue._consumers)
     queue.start()  # second start must not spawn a second consumer
-    assert queue._consumer is first
+    assert queue._consumers == first
 
     await queue.enqueue(run.id)
     await queue.join()
