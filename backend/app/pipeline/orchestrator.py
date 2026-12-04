@@ -54,7 +54,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import db
-from app.models import AgentSession, Paper, Project, utc_now
+from app.models import AgentSession, Paper, Project, Repository_Reference, utc_now
 from app.pipeline.agent import AgentContext
 from app.pipeline.agent_runner import mcp_endpoint
 from app.pipeline.providers import get_agent_runner
@@ -197,11 +197,17 @@ async def _launch(
 
     paper = await session.get(Paper, project.paper_id)
     source_ref = paper.source_ref if paper is not None else ""
+    repository = (
+        await session.get(Repository_Reference, paper.repository_reference_id)
+        if paper is not None and paper.repository_reference_id is not None
+        else None
+    )
     ctx = AgentContext(
         project_id=project.id,
         paper_source_ref=source_ref,
         agent_token=token,
         mount_path=str(workspace),
+        repository_url=repository.host_url if repository is not None else None,
     )
 
     # --- invoke the agent once under the end-to-end budget (Req 2.4) ---------

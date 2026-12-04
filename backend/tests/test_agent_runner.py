@@ -163,6 +163,17 @@ def test_render_agent_prompt_includes_context_and_endpoint_and_envelope() -> Non
     assert "GITHUB_TOKEN" not in prompt
 
 
+def test_render_agent_prompt_names_the_linked_repository() -> None:
+    plain = render_agent_prompt(_ctx(), "http://host:9000/mcp")
+    assert "The submitter linked" not in plain
+    ctx = _ctx().model_copy(update={"repository_url": "https://github.com/tkipf/pygcn"})
+    prompt = render_agent_prompt(ctx, "http://host:9000/mcp")
+    assert (
+        "The submitter linked this repository for the paper: https://github.com/tkipf/pygcn"
+        in prompt
+    )
+
+
 def test_render_agent_prompt_explains_the_workspace_layout() -> None:
     ctx = _ctx()
     prompt = render_agent_prompt(ctx, "http://host:9000/mcp")

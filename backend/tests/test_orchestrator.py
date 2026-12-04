@@ -30,7 +30,7 @@ import pytest
 
 from app import db
 from app.mcp_server import write_report
-from app.models import Paper, Project
+from app.models import Paper, Project, Repository_Reference
 from app.pipeline import orchestrator, providers
 from app.pipeline.agent import AgentContext, AgentResult, AnalysisResultInput
 from app.pipeline.agent_runner import mcp_endpoint
@@ -173,6 +173,7 @@ async def test_happy_path_launches_and_agent_terminalizes_to_completed(
     ctx = runner.contexts[0]
     assert ctx.project_id == project.id
     assert ctx.paper_source_ref == "arxiv:1234.5678"
+    assert ctx.repository_url is None
     assert ctx.mount_path
     assert ctx.agent_token
     assert store.projects[project.id].project_metadata["agent_token"] == ctx.agent_token
@@ -469,3 +470,22 @@ async def test_agent_budget_env_override_trips_timeout(
 def test_agent_budget_from_env(monkeypatch: pytest.MonkeyPatch, raw: str, expected: float) -> None:
     monkeypatch.setenv(orchestrator.AGENT_BUDGET_ENV, raw)
     assert orchestrator.agent_budget_from_env() == expected
+
+
+@pytest.mark.anyio
+async def test_linked_repository_is_passed_to_the_agent(
+    store: Store, _both_credentials: None
+) -> None:
+    # The repository the submitter linked reaches the agent's context.
+    project, submitter = _seed_project(store)
+    repo = Repository_Reference(
+        host_url="https://github.com/tkipf/pygcn", owner="tkipf", name="pygcn"
+    )
+    store.repositories[repo.id] = repo
+    store.papers[project.paper_id].repository_reference_id = repo.id
+    runner = _ReportingAgentRunner(reproduced=[])
+    providers.use_agent_runner(runner)
+
+    await run_pipeline(project.id, submitter)
+
+    assert runner.contexts[0].repository_url == "https://github.com/tkipf/pygcn"
