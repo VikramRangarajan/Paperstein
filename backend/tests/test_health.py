@@ -272,3 +272,18 @@ def test_build_worker_pool_unknown_value_fails_fast(monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("WORKER_BACKEND", "nonsense")
     with pytest.raises(RuntimeError, match="Unknown WORKER_BACKEND='nonsense'"):
         main_module.build_worker_pool()
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("", 1), ("3", 3)])
+def test_parallel_runs_reads_the_env(
+    monkeypatch: pytest.MonkeyPatch, raw: str, expected: int
+) -> None:
+    monkeypatch.setenv(main_module.PARALLEL_RUNS_ENV, raw)
+    assert main_module.parallel_runs() == expected
+
+
+@pytest.mark.parametrize("raw", ["0", "two", "-1"])
+def test_parallel_runs_rejects_bad_values(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    monkeypatch.setenv(main_module.PARALLEL_RUNS_ENV, raw)
+    with pytest.raises(ValueError, match="positive integer"):
+        main_module.parallel_runs()

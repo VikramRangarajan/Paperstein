@@ -1,12 +1,12 @@
-"""The in-process, strictly serialized experiment queue.
+"""The in-process experiment queue, serialized by default.
 
 :class:`ExperimentQueue` is the single, in-process runner for every
 :class:`~app.models.ExperimentRun`. It is backed by an :class:`asyncio.Queue` of
-run ids fed by a **single consumer task**, with an :class:`asyncio.Lock` held
-across the whole execution of one run, so that *at most one* ExperimentRun is in
-the ``running`` state at any instant on this CPU-only demo node (Req 13.1, 13.3;
-Property 8). Agent fixup may keep *waiting* runs queued, but run *execution* is
-strictly one-at-a-time.
+run ids fed by ``workers`` consumer tasks, each running one run at a time. With
+the default single consumer *at most one* ExperimentRun is in the ``running``
+state at any instant on a CPU-only node (Req 13.1, 13.3; Property 8). A remote
+pool can raise ``workers`` (``PAPERSTEIN_PARALLEL_RUNS``) so several runs share
+the cluster at once.
 
 Each run is driven through the :class:`~app.pipeline.containers.WorkerPool` seam
 obtained from :mod:`app.pipeline.providers` (never constructed directly, Req
@@ -84,6 +84,7 @@ class ExperimentQueue:
         wallclock_seconds: float = DEFAULT_EXPERIMENT_WALLCLOCK_SECONDS,
         memory_mb: int = DEFAULT_EXPERIMENT_MEMORY_MB,
         session_factory: Callable[[], async_sessionmaker[AsyncSession]] | None = None,
+        workers: int = 1,
     ) -> None:
         """Build a queue bound by ``wallclock_seconds`` / ``memory_mb``.
 
@@ -92,23 +93,28 @@ class ExperimentQueue:
         supplies the async session factory the consumer uses for its own session
         per run; it defaults to :func:`app.db.get_session_factory` so production
         uses the shared engine, and tests pass a fake factory to drive the queue
-        without Postgres.
+        without Postgres. ``workers`` is how many runs may execute at once
+        (default 1, strictly serialized). More than one only makes sense for a
+        remote pool such as SkyPilot, where each run gets its own cluster.
         """
+        if workers < 1:
+            raise ValueError("workers must be at least 1")
+        self.workers = workers
         self.wallclock_seconds = wallclock_seconds
         self.memory_mb = memory_mb
         self._session_factory = session_factory or db.get_session_factory
         self._queue: asyncio.Queue[UUID] = asyncio.Queue()
-        self._lock = asyncio.Lock()
-        self._consumer: asyncio.Task[None] | None = None
+        self._consumers: list[asyncio.Task[None]] = []
 
     def start(self) -> None:
-        """Launch the single consumer task if it is not already running.
+        """Launch the ``workers`` consumer tasks if they are not already running.
 
-        Idempotent: calling it twice does not start a second consumer, so the
-        one-at-a-time invariant is preserved even if startup wiring runs twice.
+        Idempotent: calling it twice does not start more consumers, so the
+        concurrency bound holds even if startup wiring runs twice. Each consumer
+        runs one experiment at a time, so at most ``workers`` run at once.
         """
-        if self._consumer is None:
-            self._consumer = asyncio.create_task(self._consume())
+        if not self._consumers:
+            self._consumers = [asyncio.create_task(self._consume()) for _ in range(self.workers)]
 
     async def stop(self) -> None:
         """Drain in-flight work and stop the consumer cleanly.
@@ -117,15 +123,13 @@ class ExperimentQueue:
         then cancels the idle consumer task and awaits its exit, so no run is
         abandoned mid-flight and no task leaks on shutdown.
         """
-        if self._consumer is None:
+        if not self._consumers:
             return
         await self._queue.join()
-        self._consumer.cancel()
-        try:
-            await self._consumer
-        except asyncio.CancelledError:
-            pass
-        self._consumer = None
+        for consumer in self._consumers:
+            consumer.cancel()
+        await asyncio.gather(*self._consumers, return_exceptions=True)
+        self._consumers = []
 
     async def enqueue(self, run_id: UUID) -> None:
         """Place ``run_id`` on the queue for the consumer to run (Req 13.1).
@@ -163,8 +167,7 @@ class ExperimentQueue:
         while True:
             run_id = await self._queue.get()
             try:
-                async with self._lock:
-                    await self._run_one(run_id)
+                await self._run_one(run_id)
             except Exception:
                 # Contain the failure to this run; keep the single consumer
                 # alive so subsequent runs still process and shutdown cannot
