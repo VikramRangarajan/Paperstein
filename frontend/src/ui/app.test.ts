@@ -119,6 +119,13 @@ describe("renderRoute (signed in)", () => {
     expect(root.querySelector(".page h1")?.textContent).toBe("Team");
   });
 
+  test("renders the knowledge base on /teams/:id/knowledge", () => {
+    stubCommon();
+    const root = document.createElement("div");
+    renderRoute(root, signedInStore(), routerAt("/teams/t1/knowledge"));
+    expect(root.querySelector(".page h1")?.textContent).toBe("Knowledge base");
+  });
+
   test("shows a not-found page inside the shell for an unknown signed-in path", () => {
     stubCommon();
     const root = document.createElement("div");

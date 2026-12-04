@@ -63,6 +63,25 @@ export interface ReportResponse {
   rejection_reason: string | null;
   summary: string;
 }
+export interface ExperimentRun {
+  id: UUID;
+  variant: RunVariant;
+  status: string;
+  metrics: Record<string, number>;
+  created_at: string;
+  finished_at: string | null;
+}
+export interface Experiment {
+  id: UUID;
+  name: string;
+  number: number;
+  hyperparameters: Record<string, unknown>;
+  config_found: boolean;
+  paper_metrics: Record<string, number>;
+  reproduced: boolean | null;
+  // Ordered oldest first.
+  runs: ExperimentRun[];
+}
 export interface ProjectDetailResponse {
   id: UUID;
   name: string;
@@ -77,6 +96,17 @@ export interface ProjectDetailResponse {
   // Team-private; null for non-members.
   activity: string | null;
   transcript_path: string | null;
+  paper_source_ref: string;
+  analysis: Record<string, unknown> | null;
+  // Always present, possibly empty.
+  experiments: Experiment[];
+}
+
+// GET /api/projects/{project_id}/transcript (403 non-member, 404 none)
+export interface TranscriptResponse {
+  path: string;
+  content: string;
+  truncated: boolean;
 }
 
 // GET /api/teams/{team_id}/projects

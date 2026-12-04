@@ -1,0 +1,135 @@
+/**
+ * Rendering of experiment results and the paper analysis on the project page.
+ * Everything is built with `el` (textContent), never innerHTML.
+ */
+
+import type { Experiment, ExperimentRun, RunVariant } from "../../api/types.ts";
+import { el } from "../dom.ts";
+import { formatNumber } from "../format.ts";
+
+/** The most recent run of `variant`, or undefined (runs are oldest first). */
+function latestRun(runs: ExperimentRun[], variant: RunVariant): ExperimentRun | undefined {
+  return runs.filter((run) => run.variant === variant).at(-1);
+}
+
+/** The most recent succeeded run of `variant`, or undefined. */
+function latestSucceeded(runs: ExperimentRun[], variant: RunVariant): ExperimentRun | undefined {
+  return runs.filter((run) => run.variant === variant && run.status === "succeeded").at(-1);
+}
+
+/** A table cell for a metric value, or "—" when absent. */
+function metricCell(value: number | undefined): HTMLElement {
+  return el("td", {}, [value === undefined ? "—" : formatNumber(value)]);
+}
+
+/** A table cell for a run variant, adding the latest run's status when it did not succeed. */
+function runCell(experiment: Experiment, variant: RunVariant, metric: string): HTMLElement {
+  const cell = metricCell(latestSucceeded(experiment.runs, variant)?.metrics[metric]);
+  const latest = latestRun(experiment.runs, variant);
+  if (latest !== undefined && latest.status !== "succeeded") {
+    cell.append(" ", el("small", { class: "run-status" }, [`(latest run: ${latest.status})`]));
+  }
+  return cell;
+}
+
+/** Union of metric names across the paper's and every run's metrics. */
+function metricNames(experiment: Experiment): string[] {
+  const names = new Set(Object.keys(experiment.paper_metrics));
+  for (const run of experiment.runs) {
+    for (const name of Object.keys(run.metrics)) {
+      names.add(name);
+    }
+  }
+  return [...names];
+}
+
+/** The reproduced / not reproduced / pending badge. */
+function reproducedBadge(reproduced: boolean | null): HTMLElement {
+  if (reproduced === null) {
+    return el("span", { class: "badge pending" }, ["pending"]);
+  }
+  return reproduced
+    ? el("span", { class: "badge reproduced" }, ["reproduced"])
+    : el("span", { class: "badge not-reproduced" }, ["not reproduced"]);
+}
+
+/** Metrics table: rows are metrics; columns are Paper, Baseline, Fixed. */
+function metricsTable(experiment: Experiment): HTMLElement {
+  const rows = metricNames(experiment).map((name) =>
+    el("tr", {}, [
+      el("th", {}, [name]),
+      metricCell(experiment.paper_metrics[name]),
+      runCell(experiment, "baseline", name),
+      runCell(experiment, "fixed", name),
+    ]),
+  );
+  const head = el(
+    "tr",
+    {},
+    ["Metric", "Paper", "Baseline", "Fixed"].map((label) => el("th", {}, [label])),
+  );
+  return el("table", { class: "metrics" }, [el("thead", {}, [head]), el("tbody", {}, rows)]);
+}
+
+/** Collapsible hyperparameters block. */
+function hyperparameters(experiment: Experiment): HTMLElement {
+  const entries = Object.entries(experiment.hyperparameters);
+  const body =
+    entries.length === 0
+      ? el("p", { class: "muted" }, ["None recorded."])
+      : renderValue(experiment.hyperparameters);
+  return el("details", { class: "hyperparameters" }, [
+    el("summary", {}, ["Hyperparameters"]),
+    body,
+  ]);
+}
+
+/** One experiment block. */
+function renderExperiment(experiment: Experiment): HTMLElement {
+  const children: Array<HTMLElement> = [
+    el("h3", {}, [`#${experiment.number} ${experiment.name}`]),
+    reproducedBadge(experiment.reproduced),
+  ];
+  if (!experiment.config_found) {
+    children.push(el("p", { class: "muted" }, ["No config found for this experiment."]));
+  }
+  children.push(metricsTable(experiment), hyperparameters(experiment));
+  return el("div", { class: "experiment" }, children);
+}
+
+/** The Results section: one block per experiment. */
+export function renderResults(experiments: Experiment[]): HTMLElement {
+  const body =
+    experiments.length === 0
+      ? [el("p", { class: "empty" }, ["No experiments yet."])]
+      : experiments.map(renderExperiment);
+  return el("section", { class: "card results" }, [el("h2", {}, ["Results"]), ...body]);
+}
+
+/** Render any JSON value readably: text, lists, and nested definition lists. */
+export function renderValue(value: unknown): HTMLElement {
+  if (Array.isArray(value)) {
+    return el(
+      "ul",
+      {},
+      value.map((item) => el("li", {}, [renderValue(item)])),
+    );
+  }
+  if (value !== null && typeof value === "object") {
+    const children = Object.entries(value).flatMap(([key, child]) => [
+      el("dt", {}, [key]),
+      el("dd", {}, [renderValue(child)]),
+    ]);
+    return el("dl", {}, children);
+  }
+  return el("span", {}, [value === null ? "—" : String(value)]);
+}
+
+/** The Analysis section: top-level keys as headings. */
+export function renderAnalysis(analysis: Record<string, unknown>): HTMLElement {
+  const blocks = Object.entries(analysis).flatMap(([key, value]) => [
+    el("h3", {}, [key]),
+    renderValue(value),
+  ]);
+  return el("section", { class: "card analysis" }, [el("h2", {}, ["Analysis"]), ...blocks]);
+}

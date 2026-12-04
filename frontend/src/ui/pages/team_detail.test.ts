@@ -30,6 +30,13 @@ describe("team detail page", () => {
     expect(buttons).toEqual([null, "Remove"]);
   });
 
+  test("links to the team's knowledge base", async () => {
+    stub();
+    const page = buildTeamDetailPage(signedInStore(), "t1", () => {});
+    await settle();
+    expect(page.querySelector('a[href="/teams/t1/knowledge"]')).not.toBeNull();
+  });
+
   test("adding a member POSTs by username and refreshes", async () => {
     const { calls } = stub({
       "POST /api/teams/t1/members": () => ({

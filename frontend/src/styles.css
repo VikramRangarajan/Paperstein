@@ -182,3 +182,31 @@ hr {
   border-top: 1px solid #eee;
   margin: 0.75rem 0;
 }
+
+/* Results, analysis, transcript */
+table.metrics {
+  border-collapse: collapse;
+  margin: 0.5rem 0;
+}
+table.metrics th,
+table.metrics td {
+  border: 1px solid #ddd;
+  padding: 0.25rem 0.6rem;
+  text-align: left;
+}
+.experiment {
+  margin-bottom: 1.25rem;
+}
+.analysis dl {
+  margin: 0 0 0.5rem 1rem;
+}
+.analysis dt {
+  font-weight: 600;
+}
+pre.transcript {
+  max-height: 24rem;
+  overflow: auto;
+  background: #f4f4f6;
+  padding: 0.75rem;
+  white-space: pre-wrap;
+}

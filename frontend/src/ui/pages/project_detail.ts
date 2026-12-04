@@ -4,19 +4,26 @@
  * on the backend; a non-leader simply gets a 403 shown inline.
  */
 
-import { api } from "../../api/client.ts";
+import { ApiError, api } from "../../api/client.ts";
 import type { ProjectDetailResponse, Visibility } from "../../api/types.ts";
-import { clear, el, type Option, select } from "../dom.ts";
+import { clear, el, externalLink, type Option, select } from "../dom.ts";
 import { field } from "../field.ts";
 import type { SessionStore } from "../session.ts";
-import { loadInto, runMutation } from "../view.ts";
+import { errorMessage, loadInto, runMutation } from "../view.ts";
+import { renderAnalysis, renderResults } from "./results.ts";
 
 /** A labelled read-only detail row (value rendered as text). */
-function detailRow(label: string, value: string): HTMLElement {
+function detailRow(label: string, value: string | HTMLElement): HTMLElement {
   return el("div", { class: "detail-row" }, [
     el("span", { class: "detail-label" }, [label]),
-    el("span", {}, [value]),
+    typeof value === "string" ? el("span", {}, [value]) : value,
   ]);
+}
+
+/** Experiment names for report ids (falls back to the id when unknown). */
+function experimentNames(ids: string[], project: ProjectDetailResponse): string {
+  const names = new Map(project.experiments.map((e) => [e.id, e.name]));
+  return ids.length === 0 ? "—" : ids.map((id) => names.get(id) ?? id).join(", ");
 }
 
 /** Render the read-only facts of a project. */
@@ -25,7 +32,8 @@ function renderFacts(project: ProjectDetailResponse): HTMLElement {
     detailRow("Name", project.name),
     detailRow("Status", project.status),
     detailRow("Visibility", project.visibility),
-    detailRow("Repo URL", project.repo_url ?? "—"),
+    detailRow("Paper", externalLink(project.paper_source_ref)),
+    detailRow("Repo URL", project.repo_url === null ? "—" : externalLink(project.repo_url)),
   ];
   if (project.repository_reference !== null) {
     rows.push(detailRow("Source repo", project.repository_reference.host_url));
@@ -43,7 +51,14 @@ function renderFacts(project: ProjectDetailResponse): HTMLElement {
     rows.push(detailRow("Rejected", project.rejection_reason));
   }
   if (project.report !== null) {
-    rows.push(detailRow("Report", project.report.summary));
+    rows.push(
+      detailRow("Report", project.report.summary),
+      detailRow("Reproduced", experimentNames(project.report.reproduced, project)),
+      detailRow("Not reproduced", experimentNames(project.report.not_reproduced, project)),
+    );
+    if (project.report.repo_url !== null) {
+      rows.push(detailRow("Report repo", externalLink(project.report.repo_url)));
+    }
   }
   if (project.fix_records !== null && project.fix_records.length > 0) {
     rows.push(
@@ -58,6 +73,33 @@ function renderFacts(project: ProjectDetailResponse): HTMLElement {
     );
   }
   return el("section", { class: "card" }, [el("h2", {}, ["Details"]), ...rows]);
+}
+
+/** A "Show transcript" button that fetches the transcript only on click. */
+function buildTranscript(session: SessionStore, projectId: string): HTMLElement {
+  const output = el("div", { class: "output" });
+  const button = el("button", { type: "button" }, ["Show transcript"]);
+  button.addEventListener("click", () => {
+    clear(output);
+    void api
+      .getTranscript(session.accessToken, projectId)
+      .then((transcript) => {
+        output.append(el("pre", { class: "transcript" }, [transcript.content]));
+        if (transcript.truncated) {
+          output.append(el("p", { class: "muted" }, ["Transcript truncated."]));
+        }
+      })
+      .catch((error: unknown) => {
+        output.append(
+          el("p", { class: "error" }, [
+            error instanceof ApiError && error.status === 403
+              ? "Only team members can view the transcript."
+              : errorMessage(error),
+          ]),
+        );
+      });
+  });
+  return el("section", { class: "card" }, [el("h2", {}, ["Transcript"]), button, output]);
 }
 
 /** Build the edit form (name + visibility) and the delete control. */
@@ -128,7 +170,8 @@ export function buildProjectDetailPage(
   navigate: (path: string) => void,
 ): HTMLElement {
   const region = el("div", {}, []);
-  const page = el("section", { class: "page" }, [el("h1", {}, ["Project"]), region]);
+  const reload = el("button", { type: "button", class: "small" }, ["Reload"]);
+  const page = el("section", { class: "page" }, [el("h1", {}, ["Project"]), reload, region]);
 
   const render = (): void => {
     void loadInto(
@@ -137,10 +180,14 @@ export function buildProjectDetailPage(
       (project) =>
         el("div", {}, [
           renderFacts(project),
+          renderResults(project.experiments),
+          ...(project.analysis === null ? [] : [renderAnalysis(project.analysis)]),
+          ...(project.transcript_path === null ? [] : [buildTranscript(session, project.id)]),
           buildManage(session, project, render, () => navigate("/projects")),
         ]),
     );
   };
+  reload.addEventListener("click", render);
   render();
   return page;
 }

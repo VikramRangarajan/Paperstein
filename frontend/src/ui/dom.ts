@@ -6,6 +6,8 @@
  * demo UI, not a component library.
  */
 
+import { externalHref } from "./format.ts";
+
 type Child = Node | string;
 
 /** Create an element, apply attributes/props, and append children. */
@@ -75,4 +77,16 @@ export function select(options: Option[], placeholder?: string): HTMLSelectEleme
     node.append(opt);
   }
   return node;
+}
+
+/**
+ * Show `ref` as a new-tab link when it resolves to a safe URL (see
+ * {@link externalHref}), otherwise as plain text. Always set via textContent.
+ */
+export function externalLink(ref: string): HTMLElement {
+  const href = externalHref(ref);
+  if (href === null) {
+    return el("span", {}, [ref]);
+  }
+  return el("a", { href, target: "_blank", rel: "noopener noreferrer" }, [ref]);
 }
