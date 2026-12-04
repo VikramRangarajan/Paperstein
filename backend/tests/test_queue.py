@@ -429,6 +429,9 @@ async def test_worker_raising_non_timeout_does_not_crash_the_consumer() -> None:
     await queue.stop()
 
     assert pool.calls == 2
+    # The errored run is failed, not left running for the agent to wait on.
+    assert boom.status == "failed"
+    assert boom.finished_at is not None
     # The subsequent run completed, proving the consumer survived the exception.
     assert follow_up.status == "succeeded"
 

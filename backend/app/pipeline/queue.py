@@ -234,6 +234,15 @@ class ExperimentQueue:
                     ),
                 )
                 return
+            except Exception:
+                # The worker raised (e.g. SkyPilot lost the cluster mid-job). Fail
+                # the run so the agent polling it sees a terminal state instead of
+                # ``running`` forever, then let the consumer log the error.
+                run.status = "failed"
+                run.finished_at = utc_now()
+                session.add(run)
+                await session.commit()
+                raise
 
             await self._persist_outcome(run, outcome, session)
             if outcome.cap_exceeded:
