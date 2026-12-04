@@ -17,22 +17,27 @@ function buildAddAction(
   projectId: string,
   teams: MembershipResponse[],
 ): HTMLElement {
-  const status = el("span", { class: "output" });
+  const status = el("span", { class: "output", role: "status", "aria-live": "polite" });
   const picker = select(
     teams.map((t) => ({ value: t.team_id, label: t.team_name })),
     "Choose a team…",
   );
+  picker.setAttribute("aria-label", "Team to add this paper to");
   const add = el("button", { type: "button", class: "small" }, ["Add to my team's knowledge base"]);
   add.addEventListener("click", () => {
     if (picker.value === "") {
       status.replaceChildren(el("span", { class: "error" }, ["Choose a team first."]));
       return;
     }
+    add.disabled = true;
     void runMutation(status, async () => {
       await api.addKnowledgePaper(session.accessToken, picker.value, {
         public_project_id: projectId,
       });
       status.append(el("span", { class: "status" }, ["Added to knowledge base."]));
+    }).then(() => {
+      add.disabled = false;
+      status.setAttribute("role", status.querySelector(".error") === null ? "status" : "alert");
     });
   });
   return el("span", { class: "actions" }, [picker, add, status]);

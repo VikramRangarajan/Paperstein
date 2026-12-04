@@ -73,3 +73,8 @@ export async function settle(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
+
+/** Submit the form that contains `control` (what Enter or a submit click does). */
+export function submitFormOf(control: Element | null | undefined): void {
+  control?.closest("form")?.dispatchEvent(new Event("submit", { cancelable: true }));
+}

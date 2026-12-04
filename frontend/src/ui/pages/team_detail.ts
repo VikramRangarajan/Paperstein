@@ -6,8 +6,8 @@
 
 import { api } from "../../api/client.ts";
 import type { MemberResponse, TeamDetailResponse } from "../../api/types.ts";
-import { clear, el, link } from "../dom.ts";
-import { field } from "../field.ts";
+import { el, link } from "../dom.ts";
+import { buildForm, field, trimmed } from "../field.ts";
 import type { SessionStore } from "../session.ts";
 import { loadInto, runMutation } from "../view.ts";
 
@@ -24,47 +24,56 @@ function buildMembers(
   onChanged: () => void,
 ): HTMLElement {
   const token = session.accessToken;
-  const status = el("div", { class: "output" });
+  const removeStatus = el("div", { class: "output", role: "status", "aria-live": "polite" });
 
   const rows = members.map((member) => {
-    const remove = el("button", { type: "button", class: "small" }, ["Remove"]);
-    remove.addEventListener("click", () => {
-      void runMutation(
-        status,
-        async () => api.removeMember(token, teamId, member.user_id),
-        onChanged,
-      );
-    });
-    const controls: HTMLElement[] = member.role === "leader" ? [] : [remove];
+    const controls: HTMLElement[] = [];
+    if (member.role !== "leader") {
+      const remove = el("button", { type: "button", class: "small" }, ["Remove"]);
+      remove.addEventListener("click", () => {
+        remove.disabled = true;
+        void runMutation(
+          removeStatus,
+          async () => api.removeMember(token, teamId, member.user_id),
+          onChanged,
+        ).then(() => {
+          remove.disabled = false;
+          removeStatus.setAttribute(
+            "role",
+            removeStatus.querySelector(".error") ? "alert" : "status",
+          );
+        });
+      });
+      controls.push(remove);
+    }
     return el("li", {}, [
-      el("span", {}, [`${member.name} (${member.username})`]),
+      el("span", {}, [member.name, " ", el("span", { class: "muted" }, [`@${member.username}`])]),
       el("span", { class: "badge" }, [member.role]),
       ...controls,
     ]);
   });
 
-  const username = field("Username to add", "bob");
-  const add = el("button", { type: "button" }, ["Add member"]);
-  add.addEventListener("click", () => {
-    void runMutation(
-      status,
-      async () => {
-        await api.addMember(token, teamId, { username: username.input.value });
-      },
-      () => {
-        username.input.value = "";
-        onChanged();
-      },
-    );
+  const username = field("Username to add", "their username", "", {
+    autocomplete: "off",
+    required: true,
+  });
+  const form = buildForm([username.row], {
+    submitLabel: "Add member",
+    onSubmit: async () => {
+      const added = trimmed(username.input);
+      await api.addMember(token, teamId, { username: added });
+      username.input.value = "";
+      onChanged();
+      return `Added ${added}.`;
+    },
   });
 
   return el("section", { class: "card" }, [
     el("h2", {}, ["Members"]),
     el("ul", { class: "list" }, rows),
+    removeStatus,
     el("hr", {}, []),
-    username.row,
-    add,
-    status,
+    form,
   ]);
 }
 
@@ -76,40 +85,32 @@ function buildManage(
   goToAccount: () => void,
 ): HTMLElement {
   const token = session.accessToken;
-  const status = el("div", { class: "output" });
-
-  const name = field("Team name", "", team.name);
-  const save = el("button", { type: "button" }, ["Rename team"]);
-  save.addEventListener("click", () => {
-    void runMutation(
-      status,
-      async () => {
-        await api.updateTeam(token, team.id, { name: name.input.value });
-      },
-      onChanged,
-    );
+  const name = field("Team name", "", team.name, { required: true });
+  const rename = buildForm([name.row], {
+    submitLabel: "Rename team",
+    onSubmit: async () => {
+      await api.updateTeam(token, team.id, { name: trimmed(name.input) });
+      return undefined;
+    },
+    onDone: onChanged,
   });
-
-  const confirm = el("input", { type: "checkbox" });
-  const deleteButton = el("button", { type: "button", class: "danger" }, ["Delete team"]);
-  deleteButton.addEventListener("click", () => {
-    if (!confirm.checked) {
-      clear(status);
-      status.append(el("p", { class: "error" }, ["Tick the confirm box to delete."]));
-      return;
-    }
-    void runMutation(status, async () => api.deleteTeam(token, team.id), goToAccount);
+  const remove = buildForm([], {
+    submitLabel: "Delete team",
+    confirmLabel: "Really delete?",
+    danger: true,
+    onSubmit: async () => {
+      await api.deleteTeam(token, team.id);
+      return undefined;
+    },
+    onDone: goToAccount,
   });
 
   return el("section", { class: "card" }, [
     el("h2", {}, ["Manage (leader only)"]),
-    name.row,
-    save,
+    rename,
     el("hr", {}, []),
     el("p", { class: "hint" }, ["Deleting a team removes its projects and data."]),
-    el("label", { class: "inline" }, [confirm, el("span", {}, [" Confirm delete"])]),
-    deleteButton,
-    status,
+    remove,
   ]);
 }
 

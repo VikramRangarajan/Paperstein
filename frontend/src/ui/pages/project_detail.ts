@@ -7,10 +7,10 @@
 import { ApiError, api } from "../../api/client.ts";
 import type { ProjectDetailResponse, Visibility } from "../../api/types.ts";
 import { clear, el, externalLink, type Option, select } from "../dom.ts";
-import { field } from "../field.ts";
+import { buildForm, field, trimmed } from "../field.ts";
 import type { SessionStore } from "../session.ts";
 import { statusBadge } from "../status_label.ts";
-import { errorMessage, loadInto, runMutation } from "../view.ts";
+import { errorMessage, loadInto } from "../view.ts";
 import { renderAnalysis, renderResults } from "./results.ts";
 
 /** A labelled read-only detail row (value rendered as text). */
@@ -113,12 +113,10 @@ function buildManage(
   goToProjects: () => void,
 ): HTMLElement {
   const token = session.accessToken;
-  const status = el("div", { class: "output" });
-
-  const name = field("Name", "", project.name);
+  const name = field("Name", "", project.name, { required: true });
   const visibilityOptions: Option[] = [
-    { value: "private", label: "private" },
-    { value: "public", label: "public" },
+    { value: "private", label: "Private" },
+    { value: "public", label: "Public" },
   ];
   const visibility = select(visibilityOptions);
   // Default the dropdown to the project's current visibility, not the first
@@ -129,40 +127,33 @@ function buildManage(
     visibility,
   ]);
 
-  const save = el("button", { type: "button" }, ["Save changes"]);
-  save.addEventListener("click", () => {
-    void runMutation(
-      status,
-      async () => {
-        await api.updateProject(token, project.id, {
-          name: name.input.value,
-          visibility: visibility.value as Visibility,
-        });
-      },
-      onChanged,
-    );
+  const edit = buildForm([name.row, visibilityRow], {
+    submitLabel: "Save changes",
+    onSubmit: async () => {
+      await api.updateProject(token, project.id, {
+        name: trimmed(name.input),
+        visibility: visibility.value as Visibility,
+      });
+      return undefined;
+    },
+    onDone: onChanged,
   });
-
-  const confirm = el("input", { type: "checkbox", id: "confirm-delete" });
-  const deleteButton = el("button", { type: "button", class: "danger" }, ["Delete project"]);
-  deleteButton.addEventListener("click", () => {
-    if (!confirm.checked) {
-      clear(status);
-      status.append(el("p", { class: "error" }, ["Tick the confirm box to delete."]));
-      return;
-    }
-    void runMutation(status, async () => api.deleteProject(token, project.id), goToProjects);
+  const remove = buildForm([], {
+    submitLabel: "Delete project",
+    confirmLabel: "Really delete?",
+    danger: true,
+    onSubmit: async () => {
+      await api.deleteProject(token, project.id);
+      return undefined;
+    },
+    onDone: goToProjects,
   });
 
   return el("section", { class: "card" }, [
     el("h2", {}, ["Manage (team leaders only)"]),
-    name.row,
-    visibilityRow,
-    save,
+    edit,
     el("hr", {}, []),
-    el("label", { class: "inline" }, [confirm, el("span", {}, [" Confirm delete"])]),
-    deleteButton,
-    status,
+    remove,
   ]);
 }
 

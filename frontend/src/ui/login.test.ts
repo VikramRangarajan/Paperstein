@@ -2,6 +2,7 @@ import { afterEach, describe, expect, mock, test } from "bun:test";
 import type { CurrentUserResponse } from "../api/types.ts";
 import { buildLoginPage, buildSignUpPage, doLogin, SIGNUP_DISABLED_MESSAGE } from "./login.ts";
 import { SessionStore } from "./session.ts";
+import { submitFormOf } from "./test_support.ts";
 
 class FakeStorage implements Storage {
   private readonly map = new Map<string, string>();
@@ -59,16 +60,12 @@ describe("doLogin", () => {
       }),
     });
     const store = newStore();
-    let went = false;
-    await doLogin(store, "alice", "pw", document.createElement("div"), () => {
-      went = true;
-    });
+    await doLogin(store, "alice", "pw");
     expect(store.isSignedIn).toBe(true);
     expect(store.accessToken).toBe("jwt");
-    expect(went).toBe(true);
   });
 
-  test("shows an error and does not navigate on 401", async () => {
+  test("rejects on 401 and stays signed out", async () => {
     stubRoutes({
       "POST /api/sessions": () => ({
         status: 401,
@@ -76,14 +73,8 @@ describe("doLogin", () => {
       }),
     });
     const store = newStore();
-    const status = document.createElement("div");
-    let went = false;
-    await doLogin(store, "alice", "bad", status, () => {
-      went = true;
-    });
+    await expect(doLogin(store, "alice", "bad")).rejects.toThrow();
     expect(store.isSignedIn).toBe(false);
-    expect(went).toBe(false);
-    expect(status.querySelector(".error")?.textContent).toContain("Incorrect");
   });
 });
 
@@ -109,9 +100,32 @@ describe("buildLoginPage", () => {
     const inputs = page.querySelectorAll("input");
     (inputs[0] as HTMLInputElement).value = "alice";
     (inputs[1] as HTMLInputElement).value = "pw";
-    page.querySelector("button")?.dispatchEvent(new Event("click"));
+    submitFormOf(page.querySelector("button"));
     await new Promise((r) => setTimeout(r, 0));
     expect(store.isSignedIn).toBe(true);
+  });
+
+  test("is a real form with autocomplete hints and required fields", () => {
+    const page = buildLoginPage(newStore(), () => {});
+    expect(page.querySelector("form button[type=submit]")).not.toBeNull();
+    const inputs = page.querySelectorAll("input");
+    expect(inputs[0]?.getAttribute("autocomplete")).toBe("username");
+    expect(inputs[1]?.getAttribute("autocomplete")).toBe("current-password");
+    expect(inputs[0]?.required).toBe(true);
+  });
+
+  test("a failed login shows an alert and re-enables the button", async () => {
+    stubRoutes({
+      "POST /api/sessions": () => ({ status: 401, body: { detail: "Incorrect username" } }),
+    });
+    const page = buildLoginPage(newStore(), () => {});
+    const button = page.querySelector("button") as HTMLButtonElement;
+    submitFormOf(button);
+    expect(button.disabled).toBe(true);
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(button.disabled).toBe(false);
+    expect(page.querySelector('[role="alert"] .error')?.textContent).toContain("Incorrect");
   });
 });
 

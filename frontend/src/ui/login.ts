@@ -9,38 +9,34 @@
 
 import { api } from "../api/client.ts";
 import { el, link } from "./dom.ts";
-import { field } from "./field.ts";
+import { buildForm, field, trimmed } from "./field.ts";
 import type { SessionStore } from "./session.ts";
-import { runMutation } from "./view.ts";
 
-/** Log in and, on success, store the session and go home. */
+/** Log in; on success store the session. Throws the API error on failure. */
 export async function doLogin(
   session: SessionStore,
   username: string,
   password: string,
-  status: HTMLElement,
-  onSuccess: () => void,
 ): Promise<void> {
-  await runMutation(
-    status,
-    async () => {
-      const result = await api.login({ username, password });
-      session.signIn(result.access_token, result.user);
-    },
-    onSuccess,
-  );
+  const result = await api.login({ username, password });
+  session.signIn(result.access_token, result.user);
 }
 
 /** Build the `/login` page. */
 export function buildLoginPage(session: SessionStore, goHome: () => void): HTMLElement {
-  const status = el("div", { class: "output" });
-  const username = field("Username", "alice");
-  const password = field("Password", "");
-  password.input.type = "password";
-
-  const button = el("button", { type: "button" }, ["Log in"]);
-  button.addEventListener("click", () => {
-    void doLogin(session, username.input.value, password.input.value, status, goHome);
+  const username = field("Username", "", "", { autocomplete: "username", required: true });
+  const password = field("Password", "", "", {
+    type: "password",
+    autocomplete: "current-password",
+    required: true,
+  });
+  const form = buildForm([username.row, password.row], {
+    submitLabel: "Log in",
+    onSubmit: async () => {
+      await doLogin(session, trimmed(username.input), password.input.value);
+      return undefined;
+    },
+    onDone: goHome,
   });
 
   return el("main", { class: "auth-page" }, [
@@ -48,10 +44,7 @@ export function buildLoginPage(session: SessionStore, goHome: () => void): HTMLE
     el("p", { class: "tagline" }, ["Bring dead research code back to life."]),
     el("section", { class: "card" }, [
       el("h2", {}, ["Log in"]),
-      username.row,
-      password.row,
-      button,
-      status,
+      form,
       el("p", {}, ["No account? ", link("/signup", "Sign up")]),
     ]),
   ]);

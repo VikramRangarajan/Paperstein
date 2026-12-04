@@ -556,3 +556,21 @@ table.metrics {
     flex-wrap: wrap;
   }
 }
+/* pages */
+.form .actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.25rem;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+button:disabled:hover {
+  background: var(--surface-2);
+  color: var(--accent);
+}
+.list li .muted + .badge {
+  margin-left: 0.2rem;
+}
