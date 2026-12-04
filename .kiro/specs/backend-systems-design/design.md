@@ -19,7 +19,7 @@ Decisions that shape the code:
 - **Fixed value sets are `Literal` aliases** (`Role`, `Visibility`, `ProjectStatus`, `FixCategory`, `RunVariant`, `RunStatus`), stored as plain strings.
 - **Postgres everywhere**, with pgvector for Knowledge Base embeddings. No SQLite. (Req 6)
 - **Real authentication.** Passwords are hashed with bcrypt and sessions are JWTs. (Req 9, 21)
-- **No durability, but no zombies.** The agent subprocess and the experiment queue live in the backend process. On startup the backend fails whatever a previous process left in flight. (Req 24)
+- **No durability, but no zombies.** The agent subprocess and the experiment queue live in the backend process. On startup the backend fails the queued or running runs and launched, running projects a previous process left behind. (Req 24)
 - **Two independent wall-clock caps**, both defaulting to 3600 seconds: the end-to-end agent budget (`failed` on breach) and the per-experiment cap (`rejected` on breach). (Req 2.4, 13.4)
 - **One fork per upstream repository, one branch per project.** Forks live in one GitHub organization (`PAPERSTEIN_GITHUB_ORG`, default `Paperstein`). The agent works on `paperstein/<project_id>`. (Req 3)
 - **UUID4 primary keys** and UTC `created_at` timestamps.
@@ -148,7 +148,7 @@ stateDiagram-v2
 ### Experiments and workers
 
 - **Submitting.** `submit_experiment` checks that the Experiment belongs to the authorized Project, builds a `RunSpec`, creates a `queued` `ExperimentRun` with the `run_spec` column set, and enqueues its id.
-- **Queue.** `ExperimentQueue` has one consumer task and a lock, so at most one run is `running`. An exception in one run is logged and does not stop the consumer. `stop()` drains the queue before cancelling the consumer.
+- **Queue.** `ExperimentQueue` is serial by default (one consumer task, so at most one run is `running`); up to `PAPERSTEIN_PARALLEL_RUNS` consumers run concurrently, only with the SkyPilot worker. The run's DB session is closed before the worker call and the outcome is saved in a fresh one. `_reject` locks the Project row (`FOR UPDATE`) before checking the transition. An exception in one run is logged and does not stop the consumer. `stop()` drains the queue before cancelling the consumer.
 - **Per-run flow.** The queue marks the run `running`, resolves the project workspace, and calls `get_worker_pool().run_experiment(run, workspace)` under `asyncio.wait_for(wallclock)`. It then stores `metrics`, `status`, `artifact_ref` (the log file path), and `finished_at`.
 - **Resource breach.** A timeout, or `cap_exceeded` in the outcome, marks the run `failed` and calls `_reject`. `_reject` moves a `running` Project to `rejected` and persists the Report. If the Project is already terminal it records the reason and leaves the status alone, because moving out of a terminal state is illegal and would kill the consumer.
 - **`SubprocessWorkerPool`** (default). A run with a `RunSpec` executes its `setup` lines and then its `run` lines through a shell in the workspace, then reads `metrics_path`. A run without one executes `python experiment.py --experiment-id <id> --variant <v>` without a shell. Stdout and stderr go to one log file per run. On Linux the memory ceiling uses `RLIMIT_AS`; on macOS it is not enforced.
@@ -379,9 +379,9 @@ After a successful persist an entity is retrievable by its UUID with equal field
 
 Every persisted Project has a `created_by_user_id` that references a User, and every AgentSession a `started_by_user_id` that references a User. **Validates: Requirements 9.3, 11.1, 18.1**
 
-### Property 8: Experiments execute strictly sequentially
+### Property 8: Experiments execute serially by default
 
-At no instant are two ExperimentRuns `running`. **Validates: Requirement 13.3**
+With the default single consumer, at no instant are two ExperimentRuns `running`. Up to `PAPERSTEIN_PARALLEL_RUNS` runs may be concurrent, only with the SkyPilot worker. **Validates: Requirement 13.3**
 
 ## Error Handling
 

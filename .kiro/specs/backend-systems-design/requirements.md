@@ -14,7 +14,7 @@ This document specifies the backend of Paperstein, a hackathon-scale service tha
 - Experiments run through the **WorkerPool** interface. Two implementations exist: `SubprocessWorkerPool` (local CPU subprocess, the default) and `SkyPilotWorkerPool` (a SkyPilot job on a Slurm cluster, selected with `WORKER_BACKEND=skypilot`; see `.kiro/specs/skypilot-slurm`). A single in-process queue runs one experiment at a time.
 - Whether an experiment reproduced is the **agent's verdict**, delivered with `write_report`.
 - Forks go to **one fork per upstream repository** in a configurable GitHub organization, with **one branch per project** (`paperstein/<project_id>`).
-- On startup the Backend fails the Projects and runs that a previous process left in flight.
+- On startup the Backend fails the queued or running experiment runs and the launched, running Projects that a previous process left behind.
 - Authentication is real: password sign-up, login, and JWT bearer tokens.
 
 The ownership and access boundary is the Team; the actor is the User. Every artifact (projects, analysis results, fix records, experiments, runs, reports, agent sessions, the knowledge base) is owned by a Team. A User belongs to many Teams. Access depends on whether the acting User is a member of the owning Team (and, for leader-only actions, the Team's leader). Attribution is a User reference stamped on the created record.
@@ -233,7 +233,7 @@ Supersedes the original "opaque auth reference" requirement. A User no longer ha
 
 1. WHEN the Agent calls `submit_experiment` with an Experiment id declared for its Project, a variant (`baseline` or `fixed`), `setup` lines, `run` lines, and a `metrics_path`, THE Backend SHALL persist a `queued` ExperimentRun carrying that RunSpec and enqueue it. THE Backend SHALL NOT accept resource settings from the Agent.
 2. WHEN a run finishes, THE Backend SHALL persist its `metrics` map, status, `finished_at`, and `artifact_ref`, which is the path of a per-run log file. THE Backend SHALL NOT store log text in the Database.
-3. THE Backend SHALL execute ExperimentRuns strictly one at a time, through a single consumer of an in-process queue, so that at no instant are two runs `running`. A failing run SHALL NOT stop the consumer.
+3. THE Backend SHALL execute ExperimentRuns serially by default, through a single consumer of an in-process queue, so that at no instant are two runs `running`. THE Backend MAY run up to `PAPERSTEIN_PARALLEL_RUNS` runs concurrently, only with the SkyPilot worker, and SHALL refuse to start with a value above 1 under any other `WORKER_BACKEND`. A failing run SHALL NOT stop the consumer.
 4. THE Backend SHALL run each ExperimentRun in the Project's Workspace under the Resource_Envelope. The queue additionally bounds each worker call by a configurable wall-clock cap (default 3600 seconds), independent of the end-to-end budget in Requirement 2.4.
 5. WHEN the Agent calls `get_experiment_result` for a run of its own Project, THE Backend SHALL return the run's status, metrics, `log_path`, and the last 20 lines of the log (or null when the log is unreadable). The Backend SHALL NOT return the full log inline. A run of another Project SHALL be a tool error.
 6. WHERE `WORKER_BACKEND=skypilot`, THE Backend SHALL run each ExperimentRun as a SkyPilot job against `SKYPILOT_INFRA` (for example `slurm/scholar`), with an optional GPU from `SKYPILOT_ACCELERATOR`, a time limit enforced on the cluster, and a per-run cluster that is torn down afterwards. Requirements for that path are in `.kiro/specs/skypilot-slurm`.
