@@ -11,6 +11,7 @@ describe("format", () => {
   test("externalHref links arXiv ids and http(s) URLs only", () => {
     expect(externalHref("arXiv:1607.01759")).toBe("https://arxiv.org/abs/1607.01759");
     expect(externalHref("https://example.com/a")).toBe("https://example.com/a");
+    expect(externalHref("1607.01759v2")).toBe("https://arxiv.org/abs/1607.01759v2");
     expect(externalHref("javascript:alert(1)")).toBeNull();
     expect(externalHref("some title")).toBeNull();
   });

@@ -154,7 +154,30 @@ export interface KnowledgeSearchRequest {
 export interface KnowledgeSearchResultResponse {
   node_id: UUID;
   paper_id: UUID;
+  source_ref: string;
+  title: string | null;
   score: number;
+}
+
+// GET /api/teams/{team_id}/knowledge
+export type KnowledgeRelationship = "author" | "keyword" | "semantic";
+export interface KnowledgeNodeResponse {
+  node_id: UUID;
+  paper_id: UUID;
+  source_ref: string;
+  title: string | null;
+  project_id: UUID | null;
+}
+export interface KnowledgeEdgeResponse {
+  id: UUID;
+  source: UUID;
+  target: UUID;
+  relationship: KnowledgeRelationship;
+  weight: number | null;
+}
+export interface KnowledgeGraphResponse {
+  nodes: KnowledgeNodeResponse[];
+  edges: KnowledgeEdgeResponse[];
 }
 
 // POST /api/internal/experiments

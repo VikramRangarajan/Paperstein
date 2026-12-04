@@ -14,6 +14,7 @@ import type {
   CurrentUserResponse,
   FeedItemResponse,
   HealthResponse,
+  KnowledgeGraphResponse,
   KnowledgePaperAddRequest,
   KnowledgePaperAddResponse,
   KnowledgeSearchResultResponse,
@@ -233,6 +234,10 @@ export const api = {
       token,
       body,
     });
+  },
+
+  getKnowledgeGraph(token: string, teamId: UUID): Promise<KnowledgeGraphResponse> {
+    return request<KnowledgeGraphResponse>(`/teams/${teamId}/knowledge`, { token });
   },
 
   searchKnowledge(
