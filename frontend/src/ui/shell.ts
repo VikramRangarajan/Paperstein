@@ -17,16 +17,23 @@ interface NavItem {
 const NAV: NavItem[] = [
   { href: "/", label: "Home" },
   { href: "/projects", label: "Projects" },
+  { href: "/knowledge", label: "Knowledge base" },
   { href: "/account", label: "Account" },
 ];
 
-/** Whether a nav entry is the current section (team pages belong to Account). */
+/** A team's knowledge base page, e.g. `/teams/t1/knowledge`. */
+const TEAM_KNOWLEDGE = /^\/teams\/[^/]+\/knowledge\/?$/;
+
+/** Whether a nav entry is the current section (other team pages belong to Account). */
 function isNavActive(href: string, activePath: string): boolean {
   if (href === "/") {
     return activePath === "/";
   }
-  if (href === "/account" && activePath.startsWith("/teams/")) {
+  if (href === "/knowledge" && TEAM_KNOWLEDGE.test(activePath)) {
     return true;
+  }
+  if (href === "/account" && activePath.startsWith("/teams/")) {
+    return !TEAM_KNOWLEDGE.test(activePath);
   }
   return activePath === href || activePath.startsWith(`${href}/`);
 }

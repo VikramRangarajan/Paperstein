@@ -20,6 +20,7 @@ import { buildLoginPage, buildSignUpPage } from "./login.ts";
 import { buildAccountPage } from "./pages/account.ts";
 import { buildFeedPage } from "./pages/feed.ts";
 import { buildKnowledgePage } from "./pages/knowledge.ts";
+import { buildKnowledgeIndexPage } from "./pages/knowledge_index.ts";
 import { buildProjectDetailPage } from "./pages/project_detail.ts";
 import { buildProjectsPage } from "./pages/projects.ts";
 import { buildTeamDetailPage } from "./pages/team_detail.ts";
@@ -36,6 +37,7 @@ export function buildRouter(): Router {
     .add("/")
     .add("/projects")
     .add("/projects/:id")
+    .add("/knowledge")
     .add("/account")
     .add("/teams/:id")
     .add("/teams/:id/knowledge");
@@ -48,6 +50,7 @@ const ROUTE_TITLES: Record<string, string> = {
   "/": "Home",
   "/projects": "Projects",
   "/projects/:id": "Project",
+  "/knowledge": "Knowledge base",
   "/account": "Account",
   "/teams/:id": "Team",
   "/teams/:id/knowledge": "Knowledge base",
@@ -123,6 +126,7 @@ function buildNotFoundPage(): HTMLElement {
  */
 export function renderRoute(root: HTMLElement, session: SessionStore, router: Router): void {
   const navigate = (path: string) => router.navigate(path);
+  const replace = (path: string) => router.replace(path);
   const path = router.currentPath();
   const match = router.resolve(path);
   clear(root);
@@ -177,7 +181,7 @@ export function renderRoute(root: HTMLElement, session: SessionStore, router: Ro
     return;
   }
 
-  const page = buildPage(session, match.pattern, match.params, navigate);
+  const page = buildPage(session, match.pattern, match.params, navigate, replace);
   root.append(buildShell(user, path, page, onSignOut));
   finishRender(root, path, ROUTE_TITLES[match.pattern]);
 }
@@ -188,12 +192,15 @@ function buildPage(
   pattern: string,
   params: Record<string, string>,
   navigate: (path: string) => void,
+  replace: (path: string) => void,
 ): HTMLElement {
   switch (pattern) {
     case "/projects":
       return buildProjectsPage(session);
     case "/projects/:id":
       return buildProjectDetailPage(session, params.id, navigate);
+    case "/knowledge":
+      return buildKnowledgeIndexPage(session, replace);
     case "/account":
       return buildAccountPage(session, navigate);
     case "/teams/:id":
