@@ -307,7 +307,13 @@ Unchanged in intent. The implemented behavior:
 4. WHEN a member calls the same route with a `public_project_id`, THE Backend SHALL add that public Project's Paper as a KB_Node.
 5. WHEN a Paper is added, THE Backend SHALL compute KB_Edges against existing nodes through the EdgeBuilder and persist them.
 6. WHEN a member calls `POST /api/teams/{team_id}/knowledge/search`, THE Backend SHALL return KB_Nodes ranked by semantic relevance.
-7. IF the acting User is not a member of the Team, THEN THE Backend SHALL return `403` on both routes.
+7. IF the acting User is not a member of the Team, THEN THE Backend SHALL return `403` on all Knowledge Base routes.
+8. WHEN a member calls `GET /api/teams/{team_id}/knowledge`, THE Backend SHALL return `{nodes, edges}` for the Team's Knowledge_Base only, or empty lists when it has no KB_Nodes.
+9. THE Backend SHALL return each node as `node_id`, `paper_id`, `source_ref`, `title` and `project_id`, ordered case-insensitively by `title`, or by `source_ref` when `title` is null.
+10. THE Backend SHALL set `title` to the Paper's `extracted_metadata["title"]` when it is a non-empty string, else null.
+11. THE Backend SHALL set `project_id` to the id of a Project of the requesting Team for the Paper, else the id of a public Project of another Team for the Paper, else null.
+12. THE Backend SHALL return each edge as `id`, `source` (`src_node_id`), `target` (`dst_node_id`), `relationship` and `weight`.
+13. THE Backend SHALL include `source_ref` and `title` (as above) in every search result, alongside `node_id`, `paper_id` and `score`.
 
 ### Requirement 20: Serve a Global Home Feed of Public Projects
 

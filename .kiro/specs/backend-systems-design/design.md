@@ -282,7 +282,8 @@ All routes are under `/api` except `/mcp`. "Auth" means a bearer JWT. The OpenAP
 | `GET /api/projects/{id}/transcript` | Tail of the agent transcript (last 200,000 bytes). | member |
 | `GET /api/sessions/{session_id}` | Read an AgentSession | member of its Team |
 | `POST /api/teams/{id}/knowledge/papers` | Add a Paper (raw source or `public_project_id`) | member |
-| `POST /api/teams/{id}/knowledge/search` | Semantic search | member |
+| `POST /api/teams/{id}/knowledge/search` | Semantic search; results carry `node_id`, `paper_id`, `source_ref`, `title`, `score` | member |
+| `GET /api/teams/{id}/knowledge` | The Team's KB graph: `nodes` (`node_id`, `paper_id`, `source_ref`, `title`, `project_id`) and `edges` (`id`, `source`, `target`, `relationship`, `weight`) | member |
 | `GET /api/feed` | Public Projects ranked by `kb_add_count` | auth |
 | `POST /api/internal/experiments` | Legacy per-project experiment enqueue | agent token |
 | `/mcp` | MCP tools | agent token |
@@ -341,6 +342,8 @@ type RunStatus = Literal["queued", "running", "succeeded", "failed"]
 ### Knowledge Base
 
 The Knowledge Base is a low-priority feature kept thin. Embeddings live in pgvector on `KB_Node.embedding`; relationships live in `KB_Edge`. `EmbeddingService` and `EdgeBuilder` are Protocols, and startup registers a network-free hashing embedder and a semantic edge builder. A Project's Paper is added to its Team's Knowledge Base when the Project is created. `LLM_API_KEY` is read only by an embedding provider that needs it.
+
+`GET /api/teams/{id}/knowledge` returns the graph (`KnowledgeGraphResponse`). `title` is `Paper.extracted_metadata["title"]` when a non-empty string, else null. `project_id` prefers a Project of the requesting Team for the Paper, then a public Project of another Team, else null. Nodes sort case-insensitively by title or `source_ref`. Queries use equality filters only (one per Paper and Paper's Projects).
 
 ## Correctness Properties
 

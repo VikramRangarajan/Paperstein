@@ -167,6 +167,26 @@ def _store_with_team_kb() -> _Store:
     return store
 
 
+def _seed_papers_for_nodes(store: _Store) -> None:
+    """Seed a Paper (``source_ref`` ``ref-<n>``) for every node lacking one."""
+    known = {paper.id for paper in store.papers}
+    for index, node in enumerate(store.kb_nodes):
+        if node.paper_id not in known:
+            store.papers.append(Paper(id=node.paper_id, source_ref=f"ref-{index}"))
+
+
+async def _get(path: str, session: _FakeSession) -> httpx2.Response:
+    """Drive a member-guarded KB GET against the given fake session."""
+    app.dependency_overrides[get_session] = _override_session(session)
+    app.dependency_overrides[deps.require_team_member] = _override_membership()
+    try:
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
+            return await client.get(path)
+    finally:
+        app.dependency_overrides.clear()
+
+
 async def _post(path: str, session: _FakeSession, json: object) -> httpx2.Response:
     """Drive a member-guarded KB POST against the given fake session."""
     app.dependency_overrides[get_session] = _override_session(session)
@@ -506,6 +526,10 @@ async def test_search_ranks_nodes_by_semantic_relevance(
         embedding=[0.0] * 8,
     )
     store.kb_nodes.extend([far_node, zero_node, close_node])
+    store.papers.append(
+        Paper(id=close_node.paper_id, source_ref="close-ref", extracted_metadata={"title": "Close"})
+    )
+    _seed_papers_for_nodes(store)
     session = _FakeSession(store)
 
     response = await _post(
@@ -521,6 +545,9 @@ async def test_search_ranks_nodes_by_semantic_relevance(
     # orthogonal and zero-magnitude nodes both score 0.
     assert results[0]["node_id"] == str(close_node.id)
     assert results[0]["score"] > 0.0
+    assert results[0]["source_ref"] == "close-ref"
+    assert results[0]["title"] == "Close"
+    assert {r["title"] for r in results[1:]} == {None}
     scores_by_id = {result["node_id"]: result["score"] for result in results}
     assert scores_by_id[str(far_node.id)] == pytest.approx(0.0)
     assert scores_by_id[str(zero_node.id)] == pytest.approx(0.0)
@@ -542,6 +569,7 @@ async def test_search_respects_limit(
                 embedding=await embedding_service.embed(f"paper-{index}"),
             )
         )
+    _seed_papers_for_nodes(store)
     session = _FakeSession(store)
 
     response = await _post(
@@ -602,10 +630,11 @@ class _SimpleUser:
     [
         ("papers", {"source_ref": "arxiv:1234.5678"}),
         ("search", {"query": "anything"}),
+        ("graph", None),
     ],
 )
 async def test_non_member_is_forbidden(
-    seams: tuple[FakeEmbeddingService, FakeEdgeBuilder], path: str, body: dict[str, str]
+    seams: tuple[FakeEmbeddingService, FakeEdgeBuilder], path: str, body: dict[str, str] | None
 ) -> None:
     async def _current_user() -> _SimpleUser:
         return _SimpleUser()
@@ -616,7 +645,10 @@ async def test_non_member_is_forbidden(
     try:
         transport = httpx2.ASGITransport(app=app)
         async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
-            response = await client.post(f"/api/teams/{_TEAM_ID}/knowledge/{path}", json=body)
+            if body is None:
+                response = await client.get(f"/api/teams/{_TEAM_ID}/knowledge")
+            else:
+                response = await client.post(f"/api/teams/{_TEAM_ID}/knowledge/{path}", json=body)
     finally:
         app.dependency_overrides.clear()
 
@@ -673,3 +705,140 @@ async def test_submission_auto_add_then_search_surfaces_the_paper(
     results = search_response.json()
     result_node_ids = {result["node_id"] for result in results}
     assert str(submitted_node.id) in result_node_ids
+
+
+def _node(paper: Paper, kb_id: UUID = _KB_ID) -> KB_Node:
+    return KB_Node(knowledge_base_id=kb_id, paper_id=paper.id, embedding=[1.0])
+
+
+def _project(paper: Paper, team_id: UUID, visibility: str, seconds: int = 0) -> Project:
+    project = Project(
+        team_id=team_id,
+        paper_id=paper.id,
+        created_by_user_id=_USER_ID,
+        name="p",
+        visibility=visibility,  # type: ignore[arg-type]
+    )
+    project.created_at = project.created_at.replace(second=seconds)
+    return project
+
+
+@pytest.mark.anyio
+async def test_graph_empty_team_returns_empty_lists() -> None:
+    response = await _get(f"/api/teams/{_TEAM_ID}/knowledge", _FakeSession(_store_with_team_kb()))
+
+    assert response.status_code == 200
+    assert response.json() == {"nodes": [], "edges": []}
+
+
+@pytest.mark.anyio
+async def test_graph_missing_team_kb_returns_500() -> None:
+    response = await _get(f"/api/teams/{_TEAM_ID}/knowledge", _FakeSession(_Store()))
+
+    assert response.status_code == 500
+
+
+@pytest.mark.anyio
+async def test_graph_nodes_titles_ordering_and_edges() -> None:
+    store = _store_with_team_kb()
+    store.knowledge_bases.append(Knowledge_Base(id=_OTHER_KB_ID, team_id=_OTHER_TEAM_ID))
+    zebra = Paper(source_ref="z-ref", extracted_metadata={"title": "zebra"})
+    alpha = Paper(source_ref="a-ref", extracted_metadata={"title": "Alpha"})
+    empty = Paper(source_ref="b-ref", extracted_metadata={"title": ""})
+    non_string = Paper(source_ref="Cc-ref", extracted_metadata={"title": 7})
+    absent = Paper(source_ref="d-ref")
+    papers = [zebra, alpha, empty, non_string, absent]
+    store.papers.extend(papers)
+    nodes = [_node(paper) for paper in papers]
+    store.kb_nodes.extend(nodes)
+    # A node with no Paper row is skipped defensively.
+    store.kb_nodes.append(KB_Node(knowledge_base_id=_KB_ID, paper_id=uuid4(), embedding=[1.0]))
+    foreign = _node(alpha, _OTHER_KB_ID)
+    store.kb_nodes.append(foreign)
+    own_edge = KB_Edge(
+        knowledge_base_id=_KB_ID,
+        src_node_id=nodes[0].id,
+        dst_node_id=nodes[1].id,
+        relationship="semantic",
+        weight=0.5,
+    )
+    keyword_edge = KB_Edge(
+        knowledge_base_id=_KB_ID,
+        src_node_id=nodes[1].id,
+        dst_node_id=nodes[2].id,
+        relationship="keyword",
+    )
+    foreign_edge = KB_Edge(
+        knowledge_base_id=_OTHER_KB_ID,
+        src_node_id=foreign.id,
+        dst_node_id=foreign.id,
+        relationship="author",
+    )
+    store.kb_edges.extend([own_edge, keyword_edge, foreign_edge])
+
+    response = await _get(f"/api/teams/{_TEAM_ID}/knowledge", _FakeSession(store))
+
+    assert response.status_code == 200
+    body = response.json()
+    assert [(n["title"], n["source_ref"]) for n in body["nodes"]] == [
+        ("Alpha", "a-ref"),
+        (None, "b-ref"),
+        (None, "Cc-ref"),
+        (None, "d-ref"),
+        ("zebra", "z-ref"),
+    ]
+    assert {n["project_id"] for n in body["nodes"]} == {None}
+    assert body["nodes"][0]["node_id"] == str(nodes[1].id)
+    assert body["nodes"][0]["paper_id"] == str(alpha.id)
+    assert {e["id"] for e in body["edges"]} == {str(own_edge.id), str(keyword_edge.id)}
+    by_id = {e["id"]: e for e in body["edges"]}
+    assert by_id[str(own_edge.id)] == {
+        "id": str(own_edge.id),
+        "source": str(nodes[0].id),
+        "target": str(nodes[1].id),
+        "relationship": "semantic",
+        "weight": 0.5,
+    }
+    assert by_id[str(keyword_edge.id)]["weight"] is None
+
+
+@pytest.mark.anyio
+async def test_graph_project_id_prefers_own_team_then_public_other_team() -> None:
+    store = _store_with_team_kb()
+    own = Paper(source_ref="own")
+    both = Paper(source_ref="both")
+    public_other = Paper(source_ref="public")
+    private_other = Paper(source_ref="private")
+    store.papers.extend([own, both, public_other, private_other])
+    store.kb_nodes.extend(_node(p) for p in (own, both, public_other, private_other))
+    own_project = _project(own, _TEAM_ID, "private")
+    own_both = _project(both, _TEAM_ID, "private", seconds=2)
+    other_both = _project(both, _OTHER_TEAM_ID, "public", seconds=1)
+    other_public = _project(public_other, _OTHER_TEAM_ID, "public")
+    other_private = _project(private_other, _OTHER_TEAM_ID, "private")
+    store.projects.extend([other_both, own_both, own_project, other_public, other_private])
+
+    response = await _get(f"/api/teams/{_TEAM_ID}/knowledge", _FakeSession(store))
+
+    by_ref = {n["source_ref"]: n["project_id"] for n in response.json()["nodes"]}
+    assert by_ref == {
+        "own": str(own_project.id),
+        "both": str(own_both.id),
+        "public": str(other_public.id),
+        "private": None,
+    }
+
+
+@pytest.mark.anyio
+async def test_search_skips_node_without_paper(
+    seams: tuple[FakeEmbeddingService, FakeEdgeBuilder],
+) -> None:
+    store = _store_with_team_kb()
+    store.kb_nodes.append(KB_Node(knowledge_base_id=_KB_ID, paper_id=uuid4(), embedding=[1.0] * 8))
+
+    response = await _post(
+        f"/api/teams/{_TEAM_ID}/knowledge/search", _FakeSession(store), {"query": "a"}
+    )
+
+    assert response.status_code == 200
+    assert response.json() == []
