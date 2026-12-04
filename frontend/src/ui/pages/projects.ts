@@ -7,10 +7,10 @@
 import { api } from "../../api/client.ts";
 import type { MembershipResponse, MyProjectResponse } from "../../api/types.ts";
 import { el, link, type Option, select } from "../dom.ts";
-import { field, optionalText } from "../field.ts";
+import { buildForm, field, optionalText, trimmed } from "../field.ts";
 import type { SessionStore } from "../session.ts";
 import { statusBadge } from "../status_label.ts";
-import { loadInto, runMutation } from "../view.ts";
+import { loadInto } from "../view.ts";
 
 interface ProjectsData {
   projects: MyProjectResponse[];
@@ -61,48 +61,60 @@ function renderGrouped(data: ProjectsData): Node {
   );
 }
 
-/** Build the submit-a-project form; calls `onSubmitted` after a successful create. */
+/** Go to an in-app path without a reload (the router listens for popstate). */
+function defaultNavigate(path: string): void {
+  globalThis.history.pushState({}, "", path);
+  globalThis.dispatchEvent(new PopStateEvent("popstate"));
+}
+
+/** Build the submit-a-project form; calls `onSubmitted` with the new project's id. */
 function buildSubmitForm(
   session: SessionStore,
   teams: MembershipResponse[],
-  onSubmitted: () => void,
+  onSubmitted: (projectId: string) => void,
 ): HTMLElement {
-  const status = el("div", { class: "output" });
-  const name = field("Project name", "My Reproduction");
-  const sourceRef = field("Source ref", "https://arxiv.org/abs/1706.03762");
+  const name = field("Project name", "A short name for this reproduction", "", { required: true });
+  const sourceRef = field(
+    "Paper (arXiv ID or URL)",
+    "e.g. 1706.03762 or https://arxiv.org/abs/1706.03762",
+  );
   const repoUrl = field("Repository URL", "https://github.com/owner/name");
 
   const options: Option[] = teams.map((t) => ({ value: t.team_id, label: t.team_name }));
   const teamSelect = select(options, "Choose a team…");
+  teamSelect.required = true;
   const teamRow = el("label", { class: "field" }, [el("span", {}, ["Team"]), teamSelect]);
 
-  const button = el("button", { type: "button" }, ["Submit project"]);
-  button.addEventListener("click", () => {
-    void runMutation(
-      status,
-      async () => {
-        if (teamSelect.value === "") {
-          throw new Error("Pick a team.");
-        }
-        await api.submitProject(session.accessToken, teamSelect.value, {
-          name: name.input.value,
-          source_ref: optionalText(sourceRef.input),
-          repository_url: optionalText(repoUrl.input),
-        });
-      },
-      onSubmitted,
-    );
+  let createdId = "";
+  const form = buildForm([teamRow, name.row, sourceRef.row, repoUrl.row], {
+    submitLabel: "Submit project",
+    onSubmit: async () => {
+      if (teamSelect.value === "") {
+        throw new Error("Pick a team.");
+      }
+      const created = await api.submitProject(session.accessToken, teamSelect.value, {
+        name: trimmed(name.input),
+        source_ref: optionalText(sourceRef.input),
+        repository_url: optionalText(repoUrl.input),
+      });
+      createdId = created.id;
+      return "Project submitted.";
+    },
+    onDone: () => onSubmitted(createdId),
   });
 
-  const fields: HTMLElement[] =
+  const body: HTMLElement[] =
     teams.length === 0
       ? [el("p", { class: "hint" }, ["Create a team first (in Account) to submit a project."])]
-      : [teamRow, name.row, sourceRef.row, repoUrl.row, button, status];
-  return el("section", { class: "card" }, [el("h2", {}, ["Submit a project"]), ...fields]);
+      : [form];
+  return el("section", { class: "card" }, [el("h2", {}, ["Submit a project"]), ...body]);
 }
 
 /** Build the projects page. */
-export function buildProjectsPage(session: SessionStore): HTMLElement {
+export function buildProjectsPage(
+  session: SessionStore,
+  navigate: (path: string) => void = defaultNavigate,
+): HTMLElement {
   const token = session.accessToken;
   const listRegion = el("div", {}, []);
   const submitRegion = el("div", {}, []);
@@ -117,7 +129,9 @@ export function buildProjectsPage(session: SessionStore): HTMLElement {
     void loadInto(listRegion, load, (data) =>
       grouped ? renderGrouped(data) : renderFlat(data.projects),
     );
-    void loadInto(submitRegion, load, (data) => buildSubmitForm(session, data.teams, refresh));
+    void loadInto(submitRegion, load, (data) =>
+      buildSubmitForm(session, data.teams, (id) => navigate(`/projects/${id}`)),
+    );
   };
 
   const toggle = el("button", { type: "button" }, ["Group by team"]);

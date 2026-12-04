@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import type { Experiment, ProjectDetailResponse, ProjectStatus } from "../../api/types.ts";
-import { settle, signedInStore, stubRoutes } from "../test_support.ts";
+import { settle, signedInStore, stubRoutes, submitFormOf } from "../test_support.ts";
 import { buildProjectDetailPage } from "./project_detail.ts";
 
 const FULL: ProjectDetailResponse = {
@@ -183,9 +183,9 @@ describe("project detail page", () => {
     ) as HTMLElement;
     (manage.querySelector('input[type="text"]') as HTMLInputElement).value = "Edited";
     (manage.querySelector("select") as HTMLSelectElement).value = "public";
-    [...manage.querySelectorAll("button")]
-      .find((b) => b.textContent === "Save changes")
-      ?.dispatchEvent(new Event("click"));
+    submitFormOf(
+      [...manage.querySelectorAll("button")].find((b) => b.textContent === "Save changes"),
+    );
     await settle();
     const patch = calls.find(
       ([url, init]) => url === "/api/projects/p1" && init.method === "PATCH",
@@ -209,11 +209,11 @@ describe("project detail page", () => {
     const del = [...manage.querySelectorAll("button")].find(
       (b) => b.textContent === "Delete project",
     ) as HTMLButtonElement;
-    del.dispatchEvent(new Event("click"));
+    submitFormOf(del);
     await settle();
-    expect(manage.querySelector(".error")?.textContent).toContain("Tick the confirm");
-    (manage.querySelector('input[type="checkbox"]') as HTMLInputElement).checked = true;
-    del.dispatchEvent(new Event("click"));
+    expect(del.textContent).toBe("Really delete?");
+    expect(calls.some(([, init]) => init.method === "DELETE")).toBe(false);
+    submitFormOf(del);
     await settle();
     expect(
       calls.some(([url, init]) => url === "/api/projects/p1" && init.method === "DELETE"),

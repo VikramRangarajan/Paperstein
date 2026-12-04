@@ -10,6 +10,7 @@ import {
   signedInStore,
   signedOutStore,
   stubRoutes,
+  submitFormOf,
   TEST_USER,
 } from "./test_support.ts";
 
@@ -460,7 +461,7 @@ describe("mountApp", () => {
     const inputs = root.querySelectorAll("input");
     (inputs[0] as HTMLInputElement).value = "alice";
     (inputs[1] as HTMLInputElement).value = "pw";
-    root.querySelector(".auth-page button")?.dispatchEvent(new Event("click"));
+    submitFormOf(root.querySelector(".auth-page button"));
     await settle();
     // Signed in → navigated to "/" and the shell is shown.
     expect(router.currentPath()).toBe("/");

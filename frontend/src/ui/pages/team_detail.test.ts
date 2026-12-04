@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { settle, signedInStore, stubRoutes } from "../test_support.ts";
+import { settle, signedInStore, stubRoutes, submitFormOf } from "../test_support.ts";
 import { buildTeamDetailPage } from "./team_detail.ts";
 
 const TEAM = { id: "t1", name: "Vision Lab", role: "leader" };
@@ -50,9 +50,9 @@ describe("team detail page", () => {
       (c) => c.querySelector("h2")?.textContent === "Members",
     ) as HTMLElement;
     (addCard.querySelector("input") as HTMLInputElement).value = "carol";
-    [...addCard.querySelectorAll("button")]
-      .find((b) => b.textContent === "Add member")
-      ?.dispatchEvent(new Event("click"));
+    submitFormOf(
+      [...addCard.querySelectorAll("button")].find((b) => b.textContent === "Add member"),
+    );
     await settle();
     expect(
       calls.some(([url, init]) => url === "/api/teams/t1/members" && init.method === "POST"),
@@ -82,9 +82,9 @@ describe("team detail page", () => {
       c.querySelector("h2")?.textContent?.startsWith("Manage"),
     ) as HTMLElement;
     (manage.querySelector("input") as HTMLInputElement).value = "Renamed";
-    [...manage.querySelectorAll("button")]
-      .find((b) => b.textContent === "Rename team")
-      ?.dispatchEvent(new Event("click"));
+    submitFormOf(
+      [...manage.querySelectorAll("button")].find((b) => b.textContent === "Rename team"),
+    );
     await settle();
     expect(calls.some(([url, init]) => url === "/api/teams/t1" && init.method === "PATCH")).toBe(
       true,
@@ -104,13 +104,12 @@ describe("team detail page", () => {
     const deleteBtn = [...manage.querySelectorAll("button")].find(
       (b) => b.textContent === "Delete team",
     ) as HTMLButtonElement;
-    // First click without confirm → error.
-    deleteBtn.dispatchEvent(new Event("click"));
+    // First click only asks for confirmation.
+    submitFormOf(deleteBtn);
     await settle();
-    expect(manage.querySelector(".error")?.textContent).toContain("Tick the confirm");
-    // Confirm then delete.
-    (manage.querySelector('input[type="checkbox"]') as HTMLInputElement).checked = true;
-    deleteBtn.dispatchEvent(new Event("click"));
+    expect(deleteBtn.textContent).toBe("Really delete?");
+    expect(calls.some(([, init]) => init.method === "DELETE")).toBe(false);
+    submitFormOf(deleteBtn);
     await settle();
     expect(calls.some(([url, init]) => url === "/api/teams/t1" && init.method === "DELETE")).toBe(
       true,

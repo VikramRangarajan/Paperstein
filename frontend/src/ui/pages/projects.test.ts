@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { settle, signedInStore, stubRoutes } from "../test_support.ts";
+import { settle, signedInStore, stubRoutes, submitFormOf } from "../test_support.ts";
 import { buildProjectsPage } from "./projects.ts";
 
 const TEAMS = [
@@ -56,26 +56,49 @@ describe("projects page", () => {
         body: { id: "p3", status: "submitted" },
       }),
     });
-    const page = buildProjectsPage(signedInStore());
+    const went: string[] = [];
+    const page = buildProjectsPage(signedInStore(), (p) => went.push(p));
     await settle();
     const teamSelect = page.querySelector("select") as HTMLSelectElement;
     teamSelect.value = "t-vis";
     const nameInput = page.querySelectorAll('input[type="text"]')[0] as HTMLInputElement;
     nameInput.value = "New Project";
-    [...page.querySelectorAll("button")]
-      .find((b) => b.textContent === "Submit project")
-      ?.dispatchEvent(new Event("click"));
+    submitFormOf(
+      [...page.querySelectorAll("button")].find((b) => b.textContent === "Submit project"),
+    );
     await settle();
     expect(calls.some(([url]) => url === "/api/teams/t-vis/projects")).toBe(true);
+    expect(went).toEqual(["/projects/p3"]);
+  });
+
+  test("the default navigation pushes the path and fires popstate", async () => {
+    stub({
+      "POST /api/teams/t-vis/projects": () => ({
+        status: 201,
+        body: { id: "p3", status: "submitted" },
+      }),
+    });
+    const page = buildProjectsPage(signedInStore());
+    await settle();
+    let popped = false;
+    globalThis.addEventListener("popstate", () => {
+      popped = true;
+    });
+    (page.querySelector("select") as HTMLSelectElement).value = "t-vis";
+    submitFormOf(
+      [...page.querySelectorAll("button")].find((b) => b.textContent === "Submit project"),
+    );
+    await settle();
+    expect(popped).toBe(true);
   });
 
   test("submitting without a team shows an error", async () => {
     stub();
     const page = buildProjectsPage(signedInStore());
     await settle();
-    [...page.querySelectorAll("button")]
-      .find((b) => b.textContent === "Submit project")
-      ?.dispatchEvent(new Event("click"));
+    submitFormOf(
+      [...page.querySelectorAll("button")].find((b) => b.textContent === "Submit project"),
+    );
     await settle();
     expect(page.querySelector(".error")?.textContent).toContain("Pick a team");
   });

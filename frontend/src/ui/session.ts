@@ -90,6 +90,11 @@ export class SessionStore {
     this.notify();
   }
 
+  /** Replace the resolved user without notifying subscribers (no re-render). */
+  updateUser(user: CurrentUserResponse): void {
+    this.user = user;
+  }
+
   /** Clear the session (forgets the token and user). */
   signOut(): void {
     this.token = "";

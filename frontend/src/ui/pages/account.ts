@@ -7,89 +7,79 @@
 
 import { api } from "../../api/client.ts";
 import type { CurrentUserResponse, MembershipResponse } from "../../api/types.ts";
-import { clear, el, link } from "../dom.ts";
-import { field } from "../field.ts";
+import { el, link } from "../dom.ts";
+import { buildForm, field, trimmed } from "../field.ts";
 import type { SessionStore } from "../session.ts";
-import { loadInto, runMutation } from "../view.ts";
+import { loadInto } from "../view.ts";
 
 /** Profile card: show identity, edit display name. */
 function buildProfileCard(session: SessionStore, user: CurrentUserResponse): HTMLElement {
-  const status = el("div", { class: "output" });
-  const name = field("Display name", "", user.name);
-  const save = el("button", { type: "button" }, ["Save name"]);
-  save.addEventListener("click", () => {
-    void runMutation(status, async () => {
-      const updated = await api.updateProfile(session.accessToken, { name: name.input.value });
-      session.signIn(session.accessToken, updated);
-    });
+  const name = field("Display name", "", user.name, { required: true });
+  const form = buildForm([name.row], {
+    submitLabel: "Save name",
+    onSubmit: async () => {
+      const updated = await api.updateProfile(session.accessToken, { name: trimmed(name.input) });
+      // Update quietly: signIn would re-render the page and wipe this message.
+      session.updateUser(updated);
+      const who = document.querySelector(".sidebar .who");
+      if (who?.firstChild) {
+        who.firstChild.textContent = updated.name;
+      }
+      return "Saved";
+    },
   });
   return el("section", { class: "card" }, [
     el("h2", {}, ["Profile"]),
     el("p", { class: "muted" }, [`Username: ${user.username} (cannot be changed)`]),
-    name.row,
-    save,
-    status,
+    form,
   ]);
 }
 
 /** Change-password card. */
 function buildPasswordCard(session: SessionStore): HTMLElement {
-  const status = el("div", { class: "output" });
-  const current = field("Current password", "");
-  current.input.type = "password";
-  const next = field("New password (min 8)", "");
-  next.input.type = "password";
-  const change = el("button", { type: "button" }, ["Change password"]);
-  change.addEventListener("click", () => {
-    void runMutation(
-      status,
-      async () =>
-        api.changePassword(session.accessToken, {
-          current_password: current.input.value,
-          new_password: next.input.value,
-        }),
-      () => {
-        current.input.value = "";
-        next.input.value = "";
-        status.append(el("p", { class: "status" }, ["Password changed."]));
-      },
-    );
+  const current = field("Current password", "", "", {
+    type: "password",
+    autocomplete: "current-password",
+    required: true,
   });
-  return el("section", { class: "card" }, [
-    el("h2", {}, ["Change password"]),
-    current.row,
-    next.row,
-    change,
-    status,
-  ]);
+  const next = field("New password (at least 8 characters)", "", "", {
+    type: "password",
+    autocomplete: "new-password",
+    required: true,
+  });
+  next.input.minLength = 8;
+  const form = buildForm([current.row, next.row], {
+    submitLabel: "Change password",
+    onSubmit: async () => {
+      await api.changePassword(session.accessToken, {
+        current_password: current.input.value,
+        new_password: next.input.value,
+      });
+      current.input.value = "";
+      next.input.value = "";
+      return "Password changed.";
+    },
+  });
+  return el("section", { class: "card" }, [el("h2", {}, ["Change password"]), form]);
 }
 
 /** Delete-account card (blocked by the backend while leading a team → 409). */
 function buildDeleteCard(session: SessionStore, onDeleted: () => void): HTMLElement {
-  const status = el("div", { class: "output" });
-  const confirm = el("input", { type: "checkbox" });
-  const button = el("button", { type: "button", class: "danger" }, ["Delete my account"]);
-  button.addEventListener("click", () => {
-    if (!confirm.checked) {
-      clear(status);
-      status.append(el("p", { class: "error" }, ["Tick the confirm box to delete."]));
-      return;
-    }
-    void runMutation(
-      status,
-      async () => {
-        await api.deleteAccount(session.accessToken);
-        session.signOut();
-      },
-      onDeleted,
-    );
+  const form = buildForm([], {
+    submitLabel: "Delete my account",
+    confirmLabel: "Really delete?",
+    danger: true,
+    onSubmit: async () => {
+      await api.deleteAccount(session.accessToken);
+      session.signOut();
+      return undefined;
+    },
+    onDone: onDeleted,
   });
   return el("section", { class: "card" }, [
     el("h2", {}, ["Delete account"]),
     el("p", { class: "hint" }, ["You must leave or delete any teams you lead first."]),
-    el("label", { class: "inline" }, [confirm, el("span", {}, [" Confirm delete"])]),
-    button,
-    status,
+    form,
   ]);
 }
 
@@ -97,7 +87,6 @@ function buildDeleteCard(session: SessionStore, onDeleted: () => void): HTMLElem
 function buildTeamsCard(session: SessionStore): HTMLElement {
   const token = session.accessToken;
   const listRegion = el("div", {}, []);
-  const createStatus = el("div", { class: "output" });
 
   const renderTeams = (teams: MembershipResponse[]): Node => {
     if (teams.length === 0) {
@@ -118,19 +107,16 @@ function buildTeamsCard(session: SessionStore): HTMLElement {
     void loadInto(listRegion, () => api.myTeams(token), renderTeams);
   };
 
-  const name = field("New team name", "My Lab");
-  const create = el("button", { type: "button" }, ["Create team"]);
-  create.addEventListener("click", () => {
-    void runMutation(
-      createStatus,
-      async () => {
-        await api.createTeam(token, { name: name.input.value });
-      },
-      () => {
-        name.input.value = "";
-        refresh();
-      },
-    );
+  const name = field("New team name", "e.g. Vision lab", "", { required: true });
+  const form = buildForm([name.row], {
+    submitLabel: "Create team",
+    onSubmit: async () => {
+      const teamName = trimmed(name.input);
+      await api.createTeam(token, { name: teamName });
+      name.input.value = "";
+      refresh();
+      return `Created team "${teamName}".`;
+    },
   });
 
   refresh();
@@ -138,9 +124,7 @@ function buildTeamsCard(session: SessionStore): HTMLElement {
     el("h2", {}, ["Teams"]),
     listRegion,
     el("hr", {}, []),
-    name.row,
-    create,
-    createStatus,
+    form,
   ]);
 }
 
