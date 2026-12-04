@@ -379,3 +379,18 @@ details summary {
     animation: none;
   }
 }
+
+/* Cluster downtime warning, shown above every page */
+.banner-warning {
+  background: var(--surface-2);
+  color: var(--text);
+  border: 2px solid var(--pumpkin);
+  border-left-width: 8px;
+  border-radius: 4px;
+  margin: 0.5rem;
+  padding: 0.75rem 1rem;
+  line-height: 1.4;
+}
+.banner-warning span {
+  color: var(--pumpkin);
+}
