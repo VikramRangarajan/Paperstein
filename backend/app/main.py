@@ -35,7 +35,19 @@ from app.pipeline.providers import (
 from app.pipeline.queue import ExperimentQueue
 from app.pipeline.recovery import recover_interrupted_work
 from app.pipeline.skypilot_worker import SkyPilotWorkerPool
-from app.routes import auth, feed, health, internal, knowledge, me, projects, sessions, teams
+from app.routes import (
+    auth,
+    config,
+    feed,
+    health,
+    internal,
+    knowledge,
+    me,
+    projects,
+    sessions,
+    teams,
+)
+from app.routes.config import submissions_enabled
 from app.security import get_jwt_secret
 
 logger = logging.getLogger(__name__)
@@ -179,6 +191,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     """
     get_database_url()
     get_jwt_secret()
+    submissions_enabled()  # fail fast on an unrecognised PAPERSTEIN_SUBMISSIONS_ENABLED
     workers = parallel_runs()  # fail fast on a bad value, before touching the database
     await create_tables()
     await _recover_interrupted_work()
@@ -207,6 +220,7 @@ def create_app() -> FastAPI:
     """Build the FastAPI application with routers mounted under ``/api``."""
     app = FastAPI(title="Paperstein", lifespan=lifespan)
     app.include_router(health.router, prefix="/api")
+    app.include_router(config.router, prefix="/api")
     app.include_router(auth.router, prefix="/api")
     app.include_router(me.router, prefix="/api")
     app.include_router(projects.router, prefix="/api")

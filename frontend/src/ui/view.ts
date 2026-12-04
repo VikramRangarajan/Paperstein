@@ -24,6 +24,10 @@ export function setTitle(title?: string): void {
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     const { status, detail } = error;
+    if (status === 503 && typeof detail === "string") {
+      // A 503 that carries a reason (e.g. submissions disabled) is shown as-is.
+      return describeDetail(detail);
+    }
     if (status === NETWORK_ERROR_STATUS || status >= 500) {
       return UNREACHABLE_MESSAGE;
     }

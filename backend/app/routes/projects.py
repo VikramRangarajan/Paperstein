@@ -81,6 +81,7 @@ from app.models import (
     Visibility,
 )
 from app.pipeline.launch import launch_pipeline
+from app.routes.config import SUBMISSIONS_DISABLED_MESSAGE, submissions_enabled
 
 router = APIRouter(tags=["projects"])
 
@@ -193,10 +194,16 @@ async def submit_project(
     (and its KB add) is durably persisted.
 
     Raises:
+        HTTPException: ``503`` before anything is created when submissions are disabled
+            (``PAPERSTEIN_SUBMISSIONS_ENABLED=false``, the hosted demo).
         HTTPException: ``500`` when persisting the submission (or its KB add)
             fails; the transaction is rolled back first so no partial data is
             left behind (Req 1.6).
     """
+    if not submissions_enabled():
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, detail=SUBMISSIONS_DISABLED_MESSAGE
+        )
     repository: Repository_Reference | None = None
     if payload.repository_url is not None:
         repository = _parse_github_repo(payload.repository_url)

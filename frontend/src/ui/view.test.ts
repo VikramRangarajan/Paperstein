@@ -15,6 +15,14 @@ describe("errorMessage", () => {
   test("maps network failures and 5xx to the unreachable message", () => {
     expect(errorMessage(new ApiError(0, "x"))).toBe(UNREACHABLE_MESSAGE);
     expect(errorMessage(new ApiError(502, "<html>"))).toBe(UNREACHABLE_MESSAGE);
+    expect(errorMessage(new ApiError(503, undefined))).toBe(UNREACHABLE_MESSAGE);
+    expect(errorMessage(new ApiError(503, { not: "text" }))).toBe(UNREACHABLE_MESSAGE);
+  });
+
+  test("shows the server's text for a 503 that carries one", () => {
+    expect(errorMessage(new ApiError(503, "Submissions are closed."))).toBe(
+      "Submissions are closed.",
+    );
   });
   test("maps 403 to the access message", () => {
     expect(errorMessage(new ApiError(403, "nope"))).toBe("You don't have access to this.");

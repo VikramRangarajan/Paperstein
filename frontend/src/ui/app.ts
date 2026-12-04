@@ -14,7 +14,7 @@
  */
 
 import { ApiError, api, setUnauthorizedHandler } from "../api/client.ts";
-import { buildDowntimeBanner } from "./banner.ts";
+import { buildSubmissionsNotice, loadAppConfig } from "./config.ts";
 import { clear, el, link } from "./dom.ts";
 import { buildLoginPage, buildSignUpPage } from "./login.ts";
 import { buildAccountPage } from "./pages/account.ts";
@@ -130,7 +130,10 @@ export function renderRoute(root: HTMLElement, session: SessionStore, router: Ro
   const path = router.currentPath();
   const match = router.resolve(path);
   clear(root);
-  root.append(buildDowntimeBanner());
+  const notice = buildSubmissionsNotice();
+  if (notice !== null) {
+    root.append(notice);
+  }
 
   const user = session.currentUser;
   if (user === null) {
@@ -262,5 +265,10 @@ export function mountApp(
   router.start(render);
   session.subscribe(render);
   render();
+  void loadAppConfig().then((changed) => {
+    if (changed) {
+      render();
+    }
+  });
   return restoreSession(session);
 }

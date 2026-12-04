@@ -130,6 +130,12 @@ shows a notice. Set `PAPERSTEIN_SIGNUP_ENABLED=true` (also accepts `1`/`yes`) to
 back on; the local Compose stack sets it for you, a public deployment should not. The example
 users from `app.seed` exist only in local databases, since the seed refuses non-local hosts.
 
+New submissions are on by default. A host that cannot run the Kiro agent (the free-tier hosted demo)
+sets `PAPERSTEIN_SUBMISSIONS_ENABLED=false` (`render.yaml` and `deploy/fly/backend.fly.toml` do):
+`POST /api/teams/{id}/projects` then returns 503 before creating anything, `GET /api/config` reports
+the state, and the UI shows a notice on every page. Accepts `1/true/yes` or `0/false/no`; any other
+value stops the backend at startup. Compose leaves it unset.
+
 The operator creates the judge account, optionally adding it to an existing team as a member:
 
 ```bash

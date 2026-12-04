@@ -61,7 +61,7 @@ The agent and the experiment workers read and write the same per-project workspa
 | `security.py`, `deps.py` | bcrypt hashing and HS256 JWTs (12 hour lifetime); `get_current_user`, `require_team_member`, `require_team_leader`. |
 | `agent_auth.py` | The shared per-project token gate used by the MCP tools and the internal route. |
 | `mcp_server.py` | The seven MCP tools. |
-| `routes/` | `health`, `auth` (sign-up, login), `me`, `teams`, `projects`, `sessions`, `knowledge`, `feed`, `internal`. |
+| `routes/` | `health`, `config`, `auth` (sign-up, login), `me`, `teams`, `projects`, `sessions`, `knowledge`, `feed`, `internal`. |
 | `knowledge.py`, `embeddings.py` | Knowledge Base helpers; `EmbeddingService` and `EdgeBuilder` seams with default network-free implementations. |
 | `seed.py` | Dev seed (`python -m app.seed`); writes rows directly and never launches the pipeline. |
 | `pipeline/launch.py` | Schedules `run_pipeline` as a background task. |
@@ -264,6 +264,7 @@ All routes are under `/api` except `/mcp`. "Auth" means a bearer JWT. The OpenAP
 | Method and path | Purpose | Access |
 | --- | --- | --- |
 | `GET /api/health` | Database-backed health check | none |
+| `GET /api/config` | Whether submissions are enabled (`PAPERSTEIN_SUBMISSIONS_ENABLED`) and the reason when not | none |
 | `POST /api/users` | Sign up | none |
 | `POST /api/sessions` | Log in; returns a JWT | none |
 | `GET /api/me`, `PATCH /api/me`, `DELETE /api/me` | Read, rename, or delete the account | auth |
@@ -275,7 +276,7 @@ All routes are under `/api` except `/mcp`. "Auth" means a bearer JWT. The OpenAP
 | `GET /api/teams/{id}/members` | List members | member |
 | `POST /api/teams/{id}/members` | Add a member | leader |
 | `DELETE /api/teams/{id}/members/{user_id}` | Remove a member (leader: any non-leader; others: only themselves) | member |
-| `POST /api/teams/{id}/projects` | Submit a paper; launches the pipeline | member |
+| `POST /api/teams/{id}/projects` | Submit a paper; launches the pipeline (`503` when submissions are disabled) | member |
 | `GET /api/teams/{id}/projects` | List the Team's Projects | member |
 | `GET /api/projects/{id}` | Project detail | member (full); anyone authenticated for public (limited) |
 | `PATCH /api/projects/{id}`, `DELETE /api/projects/{id}` | Edit name or visibility; delete with cascade | Team leader |

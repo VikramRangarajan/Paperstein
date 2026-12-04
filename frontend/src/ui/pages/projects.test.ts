@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
+import { setSubmissionsDisabledReason } from "../config.ts";
 import { settle, signedInStore, stubRoutes, submitFormOf } from "../test_support.ts";
 import { buildProjectsPage } from "./projects.ts";
 
@@ -19,7 +20,10 @@ function stub(extra: Record<string, () => { status: number; body: unknown }> = {
   });
 }
 
-afterEach(() => mock.restore());
+afterEach(() => {
+  setSubmissionsDisabledReason(null);
+  mock.restore();
+});
 
 describe("projects page", () => {
   test("lists all my projects as links", async () => {
@@ -171,5 +175,49 @@ describe("projects page", () => {
     toggle.dispatchEvent(new Event("click"));
     await settle();
     expect(page.querySelector(".empty")).not.toBeNull();
+  });
+});
+
+describe("projects page when submissions are disabled", () => {
+  const MESSAGE = "New reproductions can't run here. Browse them on Home.";
+
+  test("replaces the form with a card that links Home", async () => {
+    setSubmissionsDisabledReason(MESSAGE);
+    const page = buildProjectsPage(signedInStore());
+    stub();
+    await settle();
+    expect(page.querySelector("form")).toBeNull();
+    const card = page.querySelector(".submit-region .card");
+    expect(card?.textContent).toContain(MESSAGE);
+    const home = card?.querySelector("a");
+    expect(home?.textContent).toBe("Home");
+    expect(home?.getAttribute("href")).toBe("/");
+  });
+
+  test("shows a reason without a trailing Home as plain text", async () => {
+    setSubmissionsDisabledReason("Closed.");
+    stub();
+    const page = buildProjectsPage(signedInStore());
+    await settle();
+    expect(page.querySelector(".submit-region .card")?.textContent).toContain("Closed.");
+    expect(page.querySelector(".submit-region .card a")).toBeNull();
+  });
+
+  test("a 503 from submit shows the server's detail, not the unreachable copy", async () => {
+    stub({
+      "POST /api/teams/t-vis/projects": () => ({
+        status: 503,
+        body: { detail: "Submissions are closed." },
+      }),
+    });
+    const page = buildProjectsPage(signedInStore());
+    await settle();
+    (page.querySelector("select") as HTMLSelectElement).value = "t-vis";
+    (page.querySelectorAll('input[type="text"]')[0] as HTMLInputElement).value = "P";
+    submitFormOf(
+      [...page.querySelectorAll("button")].find((b) => b.textContent === "Submit project"),
+    );
+    await settle();
+    expect(page.querySelector(".error")?.textContent).toBe("Submissions are closed.");
   });
 });
