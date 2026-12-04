@@ -1,5 +1,11 @@
 """Example data for manual testing on a local development database.
 
+Everything this module writes is invented: the projects, fixes, experiments
+and metrics are illustrative, not real reproductions. Every seeded Project name
+ends in :data:`EXAMPLE_SUFFIX`, and seeded Projects have no cleaned-repository
+URL (``repo_url``), because no agent ever produced one; their source repository
+links point at the real upstream repositories.
+
 Run it inside the Compose stack::
 
     docker compose exec backend python -m app.seed          # add the example data
@@ -13,8 +19,8 @@ Seeding is idempotent: every row has a fixed id, and a second run is a no-op
 while the seed users exist. It refuses to run unless ``DATABASE_URL`` points at
 a local host, so it cannot write example data into a hosted database.
 
-Log in as a seeded user by sending ``X-Auth-Reference: <ref>`` with any of the
-refs in :data:`SEED_USERS`.
+Log in as any user in :data:`SEED_USERS` (by username) with the password
+:data:`SEED_PASSWORD`.
 """
 
 import argparse
@@ -69,6 +75,9 @@ SEED_USERS: dict[str, str] = {
 
 SEED_PASSWORD = "paperstein"
 """The password every seeded user logs in with (demo only, never for real use)."""
+
+EXAMPLE_SUFFIX = "(example data)"
+"""Appended to every seeded Project name: their fixes and metrics are invented."""
 
 _TEAMS: dict[str, str] = {"vision": "Vision Lab", "nlp": "NLP Group"}
 
@@ -146,7 +155,8 @@ def _project(
     )
     project = Project(
         id=seed_id(f"project:{key}"),
-        name=title,
+        # Seed projects are made up, so label them as such wherever they show.
+        name=f"{title} {EXAMPLE_SUFFIX}",
         team_id=seed_id(f"team:{team}"),
         paper_id=seed_id(f"paper:{key}"),
         created_by_user_id=seed_id(f"user:{user}"),
@@ -272,7 +282,6 @@ def _add_projects(tiers: _Tiers) -> None:
         status="completed",
         visibility="public",
         day=0,
-        repo_url="https://github.com/paperstein-bot/tensor2tensor",
     )
     _started(
         tiers,
@@ -324,7 +333,6 @@ def _add_projects(tiers: _Tiers) -> None:
         status="completed",
         visibility="public",
         day=1,
-        repo_url="https://github.com/paperstein-bot/deep-residual-networks",
     )
     _started(
         tiers,
@@ -423,7 +431,6 @@ def _add_projects(tiers: _Tiers) -> None:
         status="running",
         visibility="private",
         day=4,
-        repo_url="https://github.com/paperstein-bot/bert",
         project_metadata={"agent_token": "dev-agent-token-bert"},
         activity="running baseline for GLUE MRPC fine-tuning",
     )
