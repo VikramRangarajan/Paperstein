@@ -49,7 +49,7 @@ from sqlmodel import select
 from app.db import get_session
 from app.deps import require_team_member
 from app.knowledge import add_paper_to_kb, get_team_knowledge_base
-from app.models import KB_Node, Membership, Paper, Project
+from app.models import KB_Edge, KB_Node, Membership, Paper, Project, Relationship
 from app.pipeline.providers import get_embedding_service
 
 router = APIRouter(tags=["knowledge"])
@@ -130,11 +130,73 @@ class KnowledgeSearchRequest(BaseModel):
 
 
 class KnowledgeSearchResultResponse(BaseModel):
-    """One ranked search hit: a KB_Node and its relevance score (Req 14.7)."""
+    """One ranked search hit: a KB_Node, its Paper's name and its relevance score.
+
+    ``source_ref`` and ``title`` come from the node's Paper (``title`` per
+    :func:`_paper_title`).
+    """
 
     node_id: UUID
     paper_id: UUID
+    source_ref: str
+    title: str | None
     score: float
+
+
+class KnowledgeNodeResponse(BaseModel):
+    """One graph node: a KB_Node, its Paper's name and a linked Project, if any."""
+
+    node_id: UUID
+    paper_id: UUID
+    source_ref: str
+    title: str | None
+    project_id: UUID | None
+
+
+class KnowledgeEdgeResponse(BaseModel):
+    """One graph edge between two KB_Nodes of the same Knowledge_Base."""
+
+    id: UUID
+    source: UUID
+    target: UUID
+    relationship: Relationship
+    weight: float | None
+
+
+class KnowledgeGraphResponse(BaseModel):
+    """A Team's Knowledge Base as a graph of nodes and edges."""
+
+    nodes: list[KnowledgeNodeResponse]
+    edges: list[KnowledgeEdgeResponse]
+
+
+def _paper_title(paper: Paper) -> str | None:
+    """Return ``extracted_metadata["title"]`` when it is a non-empty string, else ``None``."""
+    title = paper.extracted_metadata.get("title")
+    return title if isinstance(title, str) and title else None
+
+
+async def _load_paper(session: AsyncSession, paper_id: UUID) -> Paper | None:
+    """Return the Paper with ``paper_id`` (one equality query per id), or ``None``."""
+    result = await session.execute(select(Paper).where(Paper.id == paper_id))
+    return result.scalars().first()
+
+
+async def _linked_project_id(session: AsyncSession, paper_id: UUID, team_id: UUID) -> UUID | None:
+    """Return the Project id to link a Paper to for ``team_id``'s graph.
+
+    A Project owned by the Team wins; otherwise a public Project of another Team;
+    otherwise ``None``.
+    """
+    result = await session.execute(select(Project).where(Project.paper_id == paper_id))
+    projects = sorted(result.scalars().all(), key=lambda project: (project.created_at, project.id))
+    for project in projects:
+        if project.team_id == team_id:
+            return project.id
+    for project in projects:
+        if project.visibility == "public":
+            return project.id
+    return None
 
 
 @router.post("/teams/{team_id}/knowledge/papers", status_code=status.HTTP_201_CREATED)
@@ -246,13 +308,70 @@ async def search_knowledge(
         select(KB_Node).where(KB_Node.knowledge_base_id == knowledge_base.id)
     )
     nodes = list(nodes_result.scalars().all())
-    scored = [
-        KnowledgeSearchResultResponse(
-            node_id=node.id,
-            paper_id=node.paper_id,
-            score=_cosine_similarity(query_embedding, node.embedding),
+    scored: list[KnowledgeSearchResultResponse] = []
+    for node in nodes:
+        paper = await _load_paper(session, node.paper_id)
+        if paper is None:  # unreachable under the paper_id FK
+            continue
+        scored.append(
+            KnowledgeSearchResultResponse(
+                node_id=node.id,
+                paper_id=node.paper_id,
+                source_ref=paper.source_ref,
+                title=_paper_title(paper),
+                score=_cosine_similarity(query_embedding, node.embedding),
+            )
         )
-        for node in nodes
-    ]
     scored.sort(key=lambda result: (-result.score, result.node_id.bytes))
     return scored[: payload.limit]
+
+
+@router.get("/teams/{team_id}/knowledge", status_code=status.HTTP_200_OK)
+async def get_knowledge_graph(
+    team_id: UUID,
+    _membership: Annotated[Membership, Depends(require_team_member)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> KnowledgeGraphResponse:
+    """Return the Team's Knowledge Base as nodes and edges.
+
+    Member-guarded (``403`` for a non-member). Nodes are ordered by title (or
+    ``source_ref``) case-insensitively; only edges of this Team's Knowledge_Base
+    are returned. A node's ``project_id`` is the Team's own Project for the Paper,
+    else a public Project of another Team, else ``None``.
+
+    Raises:
+        HTTPException: ``500`` when the Team has no Knowledge_Base.
+    """
+    knowledge_base = await get_team_knowledge_base(session, team_id)
+    nodes_result = await session.execute(
+        select(KB_Node).where(KB_Node.knowledge_base_id == knowledge_base.id)
+    )
+    nodes: list[KnowledgeNodeResponse] = []
+    for node in nodes_result.scalars().all():
+        paper = await _load_paper(session, node.paper_id)
+        if paper is None:  # unreachable under the paper_id FK
+            continue
+        nodes.append(
+            KnowledgeNodeResponse(
+                node_id=node.id,
+                paper_id=node.paper_id,
+                source_ref=paper.source_ref,
+                title=_paper_title(paper),
+                project_id=await _linked_project_id(session, node.paper_id, team_id),
+            )
+        )
+    nodes.sort(key=lambda item: ((item.title or item.source_ref).casefold(), item.node_id.bytes))
+    edges_result = await session.execute(
+        select(KB_Edge).where(KB_Edge.knowledge_base_id == knowledge_base.id)
+    )
+    edges = [
+        KnowledgeEdgeResponse(
+            id=edge.id,
+            source=edge.src_node_id,
+            target=edge.dst_node_id,
+            relationship=edge.relationship,
+            weight=edge.weight,
+        )
+        for edge in edges_result.scalars().all()
+    ]
+    return KnowledgeGraphResponse(nodes=nodes, edges=edges)
